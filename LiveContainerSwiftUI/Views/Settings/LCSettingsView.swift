@@ -82,6 +82,11 @@ struct LCSettingsView: View {
     var body: some View {
         NavigationView {
             Form {
+                Section {
+                    Text("RafiSign — رافي رعد (DEV RAFI) · dev-rafi.me")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                }
                 if sharedModel.multiLCStatus != 2 {
                     Section{
                         if !certificateDataFound {
