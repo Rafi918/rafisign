@@ -87,6 +87,13 @@ struct LCSettingsView: View {
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                 }
+                Section {
+                    NavigationLink {
+                        RafiSignGuideView()
+                    } label: {
+                        Text("دليل البداية والإصلاح")
+                    }
+                }
                 if sharedModel.multiLCStatus != 2 {
                     Section{
                         if !certificateDataFound {
