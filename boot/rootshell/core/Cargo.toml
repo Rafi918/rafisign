@@ -1,0 +1,33 @@
+[package]
+name = "rafiboot-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "RafiBoot core for rootshell (WASI) — pairs, signs in, signs and installs RafiSign on-device."
+
+[[bin]]
+name = "rafiboot"
+path = "src/main.rs"
+
+# ---------------------------------------------------------------------------
+# Vendored dependencies — laid in by ci/build-rafiboot.sh at build time.
+# The CI script clones FrizzleM/SideInstaller and copies its submodule-pinned
+# rust-core/vendor/idevice and rust-core/vendor/isideload into ./vendor/,
+# then uncomments these lines (the script does this mechanically; they are
+# commented out here so this scaffold parses standalone).
+#
+# [dependencies]
+# idevice = { path = "vendor/idevice", features = [
+#     "remote_pairing", "tunnel_tcp_stack", "rsd", "xpc", "tcp",
+#     "afc", "installation_proxy", "house_arrest", "amfi",
+# ] }
+# isideload = { path = "vendor/isideload" }
+#
+# Crypto note (CORE.md): aws-lc does not come along — the wasm build uses
+# the pure-Rust set BariStore proves on rootshell (RustCrypto + dalek +
+# rsa), selected inside the vendored crates' feature graph at CI time.
+# ---------------------------------------------------------------------------
+
+[profile.release]
+opt-level = 2
+lto = false

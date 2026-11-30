@@ -1,0 +1,7 @@
+# rootshell runs WASI Preview 1 programs. Reference: BariStore's
+# .cargo/config.toml (barismd/BariStore, MIT) and CORE.md.
+[build]
+target = "wasm32-wasip1"
+
+[target.wasm32-wasip1]
+rustflags = ["-C", "link-arg=-zstack-size=8388608"]

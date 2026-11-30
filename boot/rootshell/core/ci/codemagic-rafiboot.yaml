@@ -1,0 +1,29 @@
+# Codemagic workflow: build rafiboot.wasm on a macOS machine.
+# Add this as a second workflow in the rafisign repo's codemagic.yaml
+# (or keep it standalone here). It clones the MIT upstreams on the CI
+# machine, vendors idevice/isideload, applies the RafiBoot overlay and
+# publishes rafiboot.wasm + its SHA-256 as build artifacts.
+workflows:
+  rafiboot-wasm:
+    name: RafiBoot Wasm Core
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+    scripts:
+      - name: Install Rust + wasip1 target
+        script: |
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup target add wasm32-wasip1
+      - name: Build rafiboot.wasm
+        script: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          # This repo's core tree is expected at ./rafiboot-core
+          # (copied from Rafi918/rafisign:boot/rootshell/core once the
+          # scaffold is committed there).
+          sh rafiboot-core/ci/build-rafiboot.sh
+    artifacts:
+      - rafiboot-core/dist/rafiboot.wasm
+      - rafiboot-core/dist/rafiboot.wasm.sha256
+      - rafiboot-core/dist/build-manifest.txt
