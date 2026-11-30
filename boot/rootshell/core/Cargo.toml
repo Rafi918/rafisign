@@ -12,9 +12,14 @@ path = "src/main.rs"
 # ---------------------------------------------------------------------------
 # Vendored dependencies — laid in by ci/build-rafiboot.sh at build time.
 # The CI script clones FrizzleM/SideInstaller and copies its submodule-pinned
-# rust-core/vendor/idevice and rust-core/vendor/isideload into ./vendor/,
-# then uncomments these lines (the script does this mechanically; they are
-# commented out here so this scaffold parses standalone).
+# rust-core/vendor/idevice and rust-core/vendor/isideload into ./vendor/.
+# NOTE: the script does NOT edit this file's comments into live config —
+# at overlay time it OVERWRITES Cargo.toml wholesale with a generated
+# final manifest (deterministic heredoc in ci/build-rafiboot.sh) that
+# carries a real [dependencies] table plus an empty [workspace] table.
+# That generated manifest is the source of truth for CI builds; this
+# committed copy stays a standalone-parseable scaffold, which is why the
+# dependency lines below remain commented out.
 #
 # [dependencies]
 # idevice = { path = "vendor/idevice", features = [
