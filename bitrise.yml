@@ -1,0 +1,32 @@
+---
+format_version: '11'
+default_step_lib_source: https://github.com/bitrise-io/bitrise-steplib.git
+project_type: ios
+trigger_map:
+- push_branch: main
+  workflow: rafisign-build
+workflows:
+  rafisign-build:
+    description: RafiSign Build (mirrors codemagic.yaml)
+    steps:
+    - git-clone@8: {}
+    - script@1:
+        title: Build RafiSign IPA
+        inputs:
+        - content: |
+            #!/usr/bin/env bash
+            set -euxo pipefail
+            cd "$BITRISE_SOURCE_DIR"
+            git submodule update --init --recursive
+            sh .github/prepare_dependencies.sh
+            export scheme=LiveContainer
+            export archive_path="$BITRISE_SOURCE_DIR/archive"
+            xcodebuild archive -archivePath "$archive_path" -scheme "$scheme" -project LiveContainer.xcodeproj -sdk iphoneos -arch arm64 -configuration Release
+            sh .github/build_github.sh
+            ls -la ./*.ipa
+    - deploy-to-bitrise-io@2:
+        inputs:
+        - deploy_path: "$BITRISE_SOURCE_DIR/LiveContainer+SideStore.ipa"
+    - deploy-to-bitrise-io@2:
+        inputs:
+        - deploy_path: "$BITRISE_SOURCE_DIR/LiveContainer.ipa"
