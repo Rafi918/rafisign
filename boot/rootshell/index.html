@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RafiBoot — تثبيت RafiSign</title>
+<style>
+  :root{
+    --palm:#14562C; --clay:#A8310D; --ivory:#ECE6DA; --ink:#17120E; --card:#F6F2EA;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--ivory);color:var(--ink);
+       font-family:-apple-system,"Segoe UI",Tahoma,Arial,sans-serif;line-height:1.8}
+  .wrap{max-width:640px;margin:0 auto;padding:24px 18px 48px}
+  header{text-align:center;padding:18px 0 6px}
+  header .mark{font-size:44px}
+  h1{margin:4px 0 0;font-size:30px;color:var(--palm)}
+  .by{color:var(--clay);font-weight:700;margin:2px 0 0}
+  .card{background:var(--card);border:1px solid #ddd3bf;border-radius:14px;
+        padding:16px 18px;margin:16px 0}
+  .status{border:2px solid var(--clay)}
+  .status b{color:var(--clay)}
+  h2{font-size:20px;color:var(--palm);margin:6px 0 8px}
+  ol,ul{margin:6px 0;padding-inline-start:22px}
+  code.cmd{display:block;background:var(--ink);color:var(--ivory);direction:ltr;
+           text-align:left;font-size:13px;line-height:1.6;border-radius:10px;
+           padding:12px 14px;overflow-x:auto;white-space:nowrap;margin:10px 0}
+  button.copy{background:var(--palm);color:#fff;border:0;border-radius:10px;
+              padding:10px 18px;font-size:16px;font-weight:700;width:100%}
+  button.copy:active{opacity:.85}
+  a{color:var(--palm);font-weight:700}
+  .small{font-size:14px;opacity:.85}
+  footer{text-align:center;margin-top:26px;font-size:14px;opacity:.8}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="mark">✍️</div>
+    <h1>RafiBoot</h1>
+    <p class="by">مثبّت RafiSign — رافي رعد · DEV RAFI</p>
+  </header>
+
+  <div class="card status">
+    <b>حالة النسخة:</b>
+    محرك التثبيت الداخلي (rafiboot.wasm) قيد البناء حالياً وما نُشرت نسخته
+    الأولى — من تجهز، هذا السطر نفسه يثبّت RafiSign كاملاً. لحد ذاك اليوم
+    الطريق المؤقت المجرّب مكتوب بالدليل. ما نكتب «جاهز» على شي ما اكتمل.
+  </div>
+
+  <div class="card">
+    <h2>شنو يسوي؟</h2>
+    <p>
+      يثبّت <b>RafiSign</b> على آيفونك بحساب Apple الخاص بيك، من الآيفون
+      نفسه وبدون كمبيوتر: إقران، تسجيل دخول، توقيع، تثبيت — وبعدها RafiSign
+      يجدّد نفسه تلقائياً. الإعدادات المهمة مضبوطة منّا مسبقاً جوّا
+      التطبيق، ما تحتاج تعدّل أي شي.
+    </p>
+  </div>
+
+  <div class="card">
+    <h2>قبل ما تبدأ (مرة وحدة)</h2>
+    <ol>
+      <li>ثبّت من متجر التطبيقات:
+        <a href="https://apps.apple.com/app/id6755794662">rootshell</a> و
+        <a href="https://apps.apple.com/app/id6755608044">LocalDevVPN</a> (مجاني).</li>
+      <li>افتح LocalDevVPN واضغط <b>Connect</b>، وخلّيك على الواي فاي.</li>
+      <li>افتح rootshell واسمح له بالشبكة المحلية والموقع
+        (<b>Allow While Using App</b>) من يطلب.</li>
+      <li>من إعدادات rootshell:
+        <b>General ← Location Diary Mode: شغّله</b>، و
+        <b>Terminal Notifications: شغّلها</b>، و
+        <b>Terminal ← Open Links from Programs: شغّله</b>.</li>
+      <li>شغّل <b>وضع المطوّر</b>: الإعدادات ← الخصوصية والأمان ← وضع المطوّر
+        (إذا ما ظهر هسه، يظهر من يبدأ الإقران).</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <h2>سطر واحد — والصقه بـ rootshell</h2>
+    <p>افتح تبويب <b>Local shell</b> جديد بـ rootshell، والصق هذا السطر واضغط إدخال:</p>
+    <code class="cmd" id="cmd">sh -c "$(curl -fsSL https://raw.githubusercontent.com/Rafi918/rafisign/main/boot/rootshell/install.sh)"</code>
+    <button class="copy" onclick="copyCmd()">انسخ السطر</button>
+    <p class="small">
+      السطر ينزّل المحرك من مستودعنا الرسمي ويتأكد من بصمته الرقمية قبل ما
+      يشغّل أي شي. حساب Apple يُكتب جوّا المحرك نفسه بس — ما يمر بهذا
+      السطر ولا بهاي الصفحة.
+    </p>
+  </div>
+
+  <div class="card">
+    <h2>شنو يصير بعدها؟</h2>
+    <ol>
+      <li><b>إقران:</b> تفتح صفحة RafiBoot، ومن الإعدادات ← الخصوصية والأمان
+        ← وضع المطوّر تختار <b>Pair with RafiBoot</b> وتدخل رمز تلفونك
+        والرمز اللي يظهر بالصفحة.</li>
+      <li><b>دخول:</b> تكتب حساب Apple مالتك ورمز التحقق — عند المحرك نفسه.</li>
+      <li><b>تثبيت:</b> هو يوقّع RafiSign ويثبّته. خلّي rootshell مفتوح
+        لحد ما تطلع صفحة النجاح.</li>
+      <li><b>خلص:</b> افتح RafiSign من الشاشة الرئيسية وسجّل دخولك مرة
+        وحدة — وبعدها التجديد تلقائي.</li>
+    </ol>
+  </div>
+
+  <footer>
+    النسخة الرسمية الوحيدة من مستودع
+    <span dir="ltr">Rafi918/rafisign</span> على GitHub ومن
+    <a href="https://dev-rafi.me">dev-rafi.me</a> —
+    أي نسخة من مكان ثاني لا تثق بيها بحسابك.
+  </footer>
+
+</div>
+<script>
+function copyCmd(){
+  var t=document.getElementById('cmd').textContent.trim();
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    navigator.clipboard.writeText(t);
+  }
+}
+</script>
+</body>
+</html>
