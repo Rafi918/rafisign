@@ -1,0 +1,32 @@
+workflows:
+  rafisign-build:
+    name: RafiSign Build
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+      vars:
+        scheme: LiveContainer
+        archive_path: archive
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+          source: true
+    scripts:
+      - name: Initialize git submodules
+        script: |
+          git submodule update --init --recursive
+      - name: Prepare Dependencies
+        script: |
+          sh .github/prepare_dependencies.sh
+      - name: Archive
+        script: |
+          xcodebuild archive -archivePath "$archive_path" -scheme "$scheme" -project LiveContainer.xcodeproj -sdk iphoneos -arch arm64 -configuration Release
+      - name: Create IPA
+        script: |
+          sh .github/build_github.sh
+    artifacts:
+      - LiveContainer.ipa
+      - LiveContainer+SideStore.ipa
