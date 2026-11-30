@@ -20,6 +20,13 @@
 # siboot's minis crate is the base; this repo's src/ replaces its CLI /
 # identity surface, and the tokio multi-thread runtime is swapped for
 # the single-thread WASI executor patterned on BariStore's src/rt.
+# Port round 1 (manifest layer) HAS landed in the overlay below:
+# ci/patch_wasm_port.py constrains every tokio spec in the build's
+# reach to the wasm-supported feature set and removes aws-lc from the
+# graph (rustls provider features + defaults, direct aws-lc deps) —
+# the two blockers Codemagic build #2 hit. The source-level swaps
+# (executor, CryptoProvider install, call sites) are later rounds;
+# the report-only scan at the end of the overlay lists their inputs.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -75,6 +82,37 @@ cp "$ROOT/src/identity.rs" "$WORK/core-crate/src/identity.rs"
 # (main.rs / pipeline.rs replace their siboot counterparts during the
 #  porting stage; their step bodies call the same idevice/isideload
 #  APIs siboot's steps call.)
+
+echo "== port patches (round 1: tokio features + aws-lc out) =="
+# Deterministic manifest surgery on every manifest that can feed this
+# build — the vendored copies under $ROOT/vendor, the submodule
+# originals inside the SideInstaller clone (core-crate's path deps may
+# resolve there), and the core-crate itself. The patcher constrains
+# tokio to the wasm-supported features (sync, macros, io-util, rt,
+# time), scrubs [features] forwards that would re-enable forbidden
+# tokio features, strips the rustls aws-lc/ring providers together
+# with the default features that smuggle aws-lc in, and removes
+# direct aws-lc-rs/aws-lc-sys dependencies. It fails the build loudly
+# on anything it cannot parse or prove clean — never a silent skip.
+command -v python3 >/dev/null 2>&1 || {
+  echo "ERROR: python3 is required for the overlay port-patch step." >&2
+  exit 4
+}
+test -f "$ROOT/ci/patch_wasm_port.py"
+python3 "$ROOT/ci/patch_wasm_port.py" \
+  "$ROOT/vendor" \
+  "$WORK/sideinstaller/rust-core/vendor" \
+  "$WORK/core-crate"
+
+echo "== port scan (report only: source call sites for the next rounds) =="
+# Compilation itself will fail loudly at any call site that uses a
+# vanished API; this scan just prints the map up front — tokio::net /
+# multi-thread builders whose APIs the feature patch removed, and
+# direct aws-lc / ring usage that the manifest patch orphaned. It
+# never fails the build.
+find "$ROOT/vendor" "$WORK/core-crate" -name '*.rs' -type f \
+  -exec grep -nE 'tokio::(net|fs|process|signal)::|new_multi_thread|flavor *= *"multi_thread"|aws_lc_(rs|sys)::|rustls::crypto::(aws_lc_rs|ring)|aws_lc_rs *=|use aws_lc' {} + \
+  | head -50 || true
 
 # --- final manifest ---------------------------------------------------------
 # The build script writes the FINAL $ROOT/Cargo.toml itself, here at
