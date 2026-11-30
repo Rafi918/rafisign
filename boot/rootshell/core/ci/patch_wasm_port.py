@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""patch_wasm_port.py — RafiBoot CI overlay patcher, port round 2.
+"""patch_wasm_port.py — RafiBoot CI overlay patcher, port rounds 1–3.
 
 Deterministically rewrites Cargo.toml files in the CI overlay trees so
 the wasm32-wasip1 build can proceed past the blockers Codemagic
@@ -56,6 +56,27 @@ only `forbidden literal "aws_lc_rs" still present`):
     role still fails, and every failure prints file, line number and
     the full offending line.
 
+Round 3 (after Codemagic build #4, 6b0ddb6bae3def2365e7459c, failed
+closed on the ONE remaining enabler, line-precise this time):
+
+    vendor/isideload/Cargo.toml:50:
+      rcgen = { version = "0.14.7", default-features = false,
+                features = ["aws_lc_rs", "pem"] }
+
+  The verifier already flagged provider features on ANY crate (feature
+  unification forwards them into the graph verbatim), but the
+  TRANSFORM only stripped them from rustls specs — rcgen, which
+  carries the same provider feature names, fell through untouched.
+  Round 3 closes that asymmetry: provider features (aws_lc_rs / ring)
+  are now stripped from EVERY dependency spec — entry and
+  [dependencies.<crate>] table forms, all dep kinds, target tables,
+  renamed deps included — with all other features and the rest of
+  the spec preserved. default-features is NOT forced off for crates
+  other than rustls: there is no evidence their defaults pull a
+  provider (rcgen's spec already sets default-features = false), and
+  the verifier does not flag bare default reliance outside rustls
+  either — transform and verification stay exact mirror images.
+
 Rules of the house (same as the rest of the overlay): every rewrite is
 deterministic and idempotent, every change is reported, and anything
 the patcher cannot parse or cannot prove clean FAILS the build —
@@ -82,6 +103,11 @@ TOKIO_ALLOWED = ["sync", "macros", "io-util", "rt", "time"]
 TOKIO_MAP = {"rt-multi-thread": "rt"}  # multi-thread runtime -> single-thread rt
 
 RUSTLS_STRIP = {"aws_lc_rs", "ring"}
+# The same two names are crypto-PROVIDER features on every crate that
+# exposes them (rustls, rcgen, ...). The verifier flags them in any
+# crate's dep spec, so the transform strips them from any crate's dep
+# spec — one shared set keeps the two sides symmetric by construction.
+PROVIDER_FEATURES = RUSTLS_STRIP
 # rustls 0.23: default = ["aws_lc_rs", "logging", "std", "tls12"].
 # When we force default-features off, these benign defaults are
 # re-added explicitly so behaviour is unchanged apart from the
@@ -591,6 +617,35 @@ def xform_rustls_spec(value_text, ctx, res):
     return (fmt_inline_table(pairs) if changed else value_text), changed
 
 
+def xform_provider_strip_spec(value_text, ctx, res):
+    """Strip crypto-provider features (aws_lc_rs / ring) from ANY
+    crate's inline-table dep spec. Returns (new_text, changed).
+
+    Round 3: the verifier flags a provider feature in any crate's
+    spec — feature unification forwards it into the graph verbatim —
+    so the transform strips it from any crate's spec, rcgen being the
+    proven case (build #4). All other features are preserved, in
+    order, and the rest of the spec is untouched. String-form specs
+    carry no features: nothing to strip. default-features is left
+    alone — outside rustls there is no evidence a crate's defaults
+    pull a provider, and the verifier does not flag bare default
+    reliance outside rustls either (exact symmetry)."""
+    v = value_text.strip()
+    if not v.startswith("{"):
+        return value_text, False
+    pairs = parse_inline_table(v, ctx)
+    feats_raw = pairs_get(pairs, "features")
+    if feats_raw is None:
+        return value_text, False
+    old = parse_string_array(feats_raw, ctx)
+    new = [f for f in old if f not in PROVIDER_FEATURES]
+    if new == old:
+        return value_text, False
+    pairs_set(pairs, "features", fmt_array(new))
+    res.aws_touched += 1
+    return fmt_inline_table(pairs), True
+
+
 def xform_table_section(crate, kv_lines, ctx, res):
     """Rewrite a [dependencies.<crate>] table section's kv lines.
     Returns new list of lines, or None to delete the section."""
@@ -642,7 +697,25 @@ def xform_table_section(crate, kv_lines, ctx, res):
     if pkg_raw is not None:
         crate = parse_string(pkg_raw)
     if crate not in TARGET_CRATES:
-        return kv_lines
+        # Any other crate's table form: strip crypto-provider
+        # features from its features entry — the same trap as the
+        # inline form (the verifier flags them on ANY crate; rcgen's
+        # table form enables exactly what its inline form does).
+        # Nothing else in the section is touched, and default-features
+        # is left alone (no evidence, no verifier flag — symmetry).
+        feats_raw = get("features")
+        if feats_raw is not None:
+            old = parse_string_array(feats_raw, ctx)
+            new = [f for f in old if f not in PROVIDER_FEATURES]
+            if new != old:
+                set_entry("features", fmt_array(new))
+                res.aws_touched += 1
+                res.actions.append(
+                    f"{ctx}: [{crate}] table provider features "
+                    f"{[f for f in old if f in PROVIDER_FEATURES]} stripped")
+        if not state["changed"]:
+            return kv_lines
+        return [ln for e in entries for ln in e[2]]
 
     if crate in AWSLC_CRATES:
         res.aws_touched += 1
@@ -891,7 +964,18 @@ def process_text(text, path):
                         out.extend(lines[i:end])
                     i = end
                     continue
-                out.extend(lines[i:end])
+                # Any other crate (round 3): strip crypto-provider
+                # features from its spec — the verifier flags them on
+                # ANY crate, so the transform strips them on any crate
+                # (rcgen, build #4). Renamed deps land here too:
+                # spec_crate_for_entry only claims TARGET_CRATES.
+                new_text, changed = xform_provider_strip_spec(vtext, ctx, res)
+                if changed:
+                    out.append(f"{indent}{key} = {new_text}")
+                    res.actions.append(
+                        f"{ctx}: dep {key}: crypto-provider features stripped")
+                else:
+                    out.extend(lines[i:end])
                 i = end
                 continue
         out.append(line)
