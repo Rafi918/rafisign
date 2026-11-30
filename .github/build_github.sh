@@ -37,11 +37,18 @@ mv ./tmp/SideStoreSupport.framework Payload/LiveContainer.app/Frameworks
 /usr/libexec/PlistBuddy -c "Add :PreferenceSpecifiers:3:Type string PSToggleSwitchSpecifier" ./Payload/LiveContainer.app/Settings.bundle/Root.plist
 /usr/libexec/PlistBuddy -c "Add :PreferenceSpecifiers:3:Title string Open SideStore" ./Payload/LiveContainer.app/Settings.bundle/Root.plist
 /usr/libexec/PlistBuddy -c "Add :PreferenceSpecifiers:3:Key string LCOpenSideStore" ./Payload/LiveContainer.app/Settings.bundle/Root.plist
-/usr/libexec/PlistBuddy -c "Add :PreferenceSpecifiers:3:DefaultValue bool false" ./Payload/LiveContainer.app/Settings.bundle/Root.plist
+/usr/libexec/PlistBuddy -c "Add :PreferenceSpecifiers:3:DefaultValue bool true" ./Payload/LiveContainer.app/Settings.bundle/Root.plist
 
 # download SideStore
 cd tmp
 wget https://github.com/LiveContainer/SideStore/releases/download/nightly/SideStore.ipa
+# RafiSign pin: SideStore 0.7.0-20261107.512+044bd72a (verified 2026-11-30). If the floating nightly ever changes, fail loudly instead of shipping an untested build.
+EXPECTED_SIDESTORE_SHA256="f65f5a5e1adca962e663563bc8ade90f64da98dd7f1d1b51f2d5b33002ced00e"
+ACTUAL_SIDESTORE_SHA256="$(shasum -a 256 SideStore.ipa | awk '{print $1}')"
+if [ "$ACTUAL_SIDESTORE_SHA256" != "$EXPECTED_SIDESTORE_SHA256" ]; then
+  echo "ERROR: SideStore.ipa checksum mismatch (expected $EXPECTED_SIDESTORE_SHA256, got $ACTUAL_SIDESTORE_SHA256). The nightly build changed; verify the new build before updating this pin."
+  exit 1
+fi
 unzip SideStore.ipa
 cd ..
 
