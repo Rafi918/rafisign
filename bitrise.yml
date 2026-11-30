@@ -24,9 +24,7 @@ workflows:
             xcodebuild archive -archivePath "$archive_path" -scheme "$scheme" -project LiveContainer.xcodeproj -sdk iphoneos -arch arm64 -configuration Release
             sh .github/build_github.sh
             ls -la ./*.ipa
+            zip -j RafiSign-IPAs.zip LiveContainer.ipa "LiveContainer+SideStore.ipa"
     - deploy-to-bitrise-io@2:
         inputs:
-        - deploy_path: "$BITRISE_SOURCE_DIR/LiveContainer+SideStore.ipa"
-    - deploy-to-bitrise-io@2:
-        inputs:
-        - deploy_path: "$BITRISE_SOURCE_DIR/LiveContainer.ipa"
+        - deploy_path: "$BITRISE_SOURCE_DIR/RafiSign-IPAs.zip"
