@@ -14,13 +14,13 @@ struct RafiSignGuideView: View {
                 Label("متصل بشبكة Wi-Fi", systemImage: "checkmark.circle")
             }
 
-            Section(header: Text("إعداد Anisette — مرة واحدة فقط")) {
+            Section(header: Text("إعداد Anisette — مضبوطة منّا مسبقاً")) {
                 Text("١. افتح إعدادات SideStore داخل RafiSign")
-                Text("٢. أوقف «On-Device Anisette» وأعد التشغيل إذا طلب")
-                Text("٣. من «Anisette Servers» اختر «SideStore (New)» وأوقف «Auto Rotation»")
-                Text("٤. من «Anisette Client Configuration» اضبط «Client Info» على: MacBookPro13,3 — Mac OS X;10.12.6;16G29 — akd")
-                Text("٥. من «Anisette Client Configuration» اختر «Remote Server Sync» ثم «Fetch» ثم «Save as Overrides»")
-                Text("٦. اختر «Reset adi.pb» واترك خيار إبقاء الترويسات (Keep Headers) مفعّلاً")
+                Text("٢. «On-Device Anisette» مطفأة منّا مسبقاً — تأكد فقط أنها مطفأة، وأعد التشغيل إذا طلب")
+                Text("٣. خادم Anisette مضبوط منّا على «SideStore (New)» والتدوير التلقائي مطفأ — تأكد فقط من «Anisette Servers»")
+                Text("٤. «Client Info» مضبوطة منّا على بصمة MacBookPro13,3 (Mac OS X;10.12.6;16G29 — akd) — تأكد فقط من «Anisette Client Configuration»")
+                Text("٥. خطوة «Remote Server Sync» ثم «Fetch» ثم «Save as Overrides» غير مطلوبة — ضبطناها عنك؛ نفّذها فقط إذا بدّلت الخادم بنفسك")
+                Text("٦. «Reset adi.pb» لا تحتاجها أول مرة — فقط إذا طلبها إصلاح خطأ بالأسفل، واترك خيار إبقاء الترويسات (Keep Headers) مفعّلاً")
                 Text("٧. سجّل الدخول مرة واحدة وانتظر — أول محاولة قد تأخذ دقيقة؛ لا تكرر المحاولات بسرعة حتى لا يوقف Apple الدخول مؤقتاً")
             }
 
@@ -28,7 +28,7 @@ struct RafiSignGuideView: View {
                 VStack(alignment: .leading) {
                     Text("‎-80045/80046")
                     Text("Apple رفضت الدخول لعدم تطابق إعدادات الهوية")
-                    Text("الإجراء: نفّذ إعداد Anisette بالأعلى ثم سجّل من جديد")
+                    Text("الإجراء: تأكد أن إعدادات Anisette المضبوطة منّا بالأعلى مثل ما هي ثم سجّل من جديد")
                 }
 
                 VStack(alignment: .leading) {
@@ -40,7 +40,7 @@ struct RafiSignGuideView: View {
                 VStack(alignment: .leading) {
                     Text("401 عند الدخول")
                     Text("Apple ترفض بصمة الجهاز الحالية")
-                    Text("الإجراء: أعد ضبط Client Info كما في إعداد Anisette ثم Reset adi.pb وسجّل من جديد")
+                    Text("الإجراء: تأكد أن «Client Info» المضبوطة منّا مثل ما هي ثم Reset adi.pb وسجّل من جديد")
                 }
 
                 VStack(alignment: .leading) {
@@ -70,3 +70,4 @@ struct RafiSignGuideView: View {
         }
     }
 }
+
