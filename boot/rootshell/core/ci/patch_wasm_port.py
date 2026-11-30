@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""patch_wasm_port.py — RafiBoot CI overlay patcher, port round 1.
+"""patch_wasm_port.py — RafiBoot CI overlay patcher, port round 2.
 
 Deterministically rewrites Cargo.toml files in the CI overlay trees so
-the wasm32-wasip1 build can proceed past the two blockers Codemagic
+the wasm32-wasip1 build can proceed past the blockers Codemagic
 build #2 (6b0dd230ae3def2365e7412e) hit:
 
   1. tokio — features beyond the wasm-supported set were requested by
@@ -28,6 +28,34 @@ build #2 (6b0dd230ae3def2365e7412e) hit:
      and direct aws-lc-rs / aws-lc-sys dependency entries are removed
      outright, together with any [features] forwards referencing them.
 
+Round 2 (after Codemagic build #3, 6b0dd6d9ae3def2365e7435d, failed
+closed on vendor/isideload/Cargo.toml with the round-1 sweep reporting
+only `forbidden literal "aws_lc_rs" still present`):
+
+  * [features] is now processed as a whole table, as a graph. Round 1
+    scrubbed entries one by one, so a provider-named LOCAL feature
+    (e.g. `aws_lc_rs = ["rustls/aws_lc_rs"]`) lost its forward but the
+    feature itself — and bare references to it, `default =
+    ["aws_lc_rs"]` — survived with the quoted literal in code
+    position. Now: forwards are scrubbed rename-aware (a dep renamed
+    via package = "rustls" resolves before judging `tls/aws_lc_rs`),
+    bare items naming removed aws-lc deps are dropped (they would
+    dangle), and a feature whose list is emptied BY SCRUBBING is
+    dropped from the table unless another surviving feature depends
+    on it by bare name (or it is `default`) — then it is kept as an
+    explicit empty list, which enables nothing.
+  * Verification is STRUCTURE-aware. The patched manifest is re-parsed
+    and a violation exists only where a dependency spec or a feature
+    path can still ENABLE aws_lc_rs / ring / aws-lc-rs / aws-lc-sys
+    (feature taint is computed as a fixpoint over the local feature
+    graph, through bare references and dep:/dep-name forwards,
+    renames resolved). Leftover literals that are structurally inert
+    — inside comments, or a provider-named feature that now enables
+    nothing and references to it — are logged as WARNINGS, never
+    failures. Any literal in code position with no inert structural
+    role still fails, and every failure prints file, line number and
+    the full offending line.
+
 Rules of the house (same as the rest of the overlay): every rewrite is
 deterministic and idempotent, every change is reported, and anything
 the patcher cannot parse or cannot prove clean FAILS the build —
@@ -52,7 +80,6 @@ from pathlib import Path
 
 TOKIO_ALLOWED = ["sync", "macros", "io-util", "rt", "time"]
 TOKIO_MAP = {"rt-multi-thread": "rt"}  # multi-thread runtime -> single-thread rt
-TOKIO_FORBIDDEN_AFTER = set()  # computed in verification from the allowed set
 
 RUSTLS_STRIP = {"aws_lc_rs", "ring"}
 # rustls 0.23: default = ["aws_lc_rs", "logging", "std", "tls12"].
@@ -67,6 +94,10 @@ AWSLC_CRATES = {"aws-lc-rs", "aws-lc-sys"}
 TARGET_CRATES = {"tokio", "rustls"} | AWSLC_CRATES
 DEP_KINDS = {"dependencies", "dev-dependencies", "build-dependencies"}
 
+# Literals the verification accounts for, occurrence by occurrence.
+ACCOUNT_LITERALS = ["aws_lc_rs", "aws-lc-rs", "aws-lc-sys", "ring"]
+COMMENT_LITERALS = ACCOUNT_LITERALS + ["rt-multi-thread"]
+
 
 class PatchError(Exception):
     pass
@@ -78,7 +109,8 @@ class PatchError(Exception):
 # ---------------------------------------------------------------------------
 
 def strip_comment(line):
-    """Remove a trailing # comment, respecting basic/literal strings."""
+    """Remove a trailing # comment, respecting basic/literal strings.
+    Returns the code prefix (so line[len(result):] is the comment)."""
     out = []
     i = 0
     in_str = None
@@ -276,6 +308,117 @@ def pairs_insert_after(pairs, after_key, key, value):
 
 
 # ---------------------------------------------------------------------------
+# Section classification + dependency map
+# ---------------------------------------------------------------------------
+
+HEADER_RE = re.compile(r'^\s*\[{1,2}(?P<name>[^\]]+)\]{1,2}\s*(?:#.*)?$')
+ENTRY_RE = re.compile(r'^(?P<indent>\s*)(?P<key>"[^"]+"|[A-Za-z0-9_.-]+)\s*=\s*(?P<rest>.*)$')
+
+
+def section_kind(name):
+    """Classify a section header name (dots, possibly quoted parts)."""
+    parts = [p.strip().strip('"').strip("'") for p in name.split(".")]
+    last = parts[-1]
+    if last in DEP_KINDS:
+        return ("deps", None)
+    if len(parts) >= 2 and parts[-2] in DEP_KINDS:
+        # Any [*.dependencies.<name>] table — the effective crate is
+        # resolved later through package = "..." (renamed dep tables).
+        return ("dep_table", last)
+    if name.strip() == "features":
+        return ("features", None)
+    if parts[0] == "patch":
+        return ("deps", None)  # [patch.*] entries are dependency specs
+    return ("other", None)
+
+
+def is_target_gated(name):
+    parts = [p.strip().strip('"').strip("'") for p in name.split(".")]
+    return parts[0] == "target"
+
+
+def iter_sections(lines):
+    """Yield (header_index, name, body_start, body_end) for each section.
+    The preamble before the first header is yielded with name None."""
+    headers = []
+    for idx, line in enumerate(lines):
+        code = strip_comment(line)
+        if code.strip().startswith("["):
+            hm = HEADER_RE.match(code)
+            if hm:
+                headers.append((idx, hm.group("name")))
+    if not headers:
+        yield (None, None, 0, len(lines))
+        return
+    if headers[0][0] > 0:
+        yield (None, None, 0, headers[0][0])
+    for k, (idx, name) in enumerate(headers):
+        end = headers[k + 1][0] if k + 1 < len(headers) else len(lines)
+        yield (idx, name, idx + 1, end)
+
+
+def collect_dep_map(lines):
+    """Map every dependency name in the manifest to the crate it
+    resolves to (itself, or its package = "..." rename target).
+    Lenient: entries it cannot parse are skipped — the strict passes
+    will judge them later."""
+    dep_map = {}
+    for _hidx, name, start, end in iter_sections(lines):
+        if name is None:
+            continue
+        kind, crate = section_kind(name)
+        buf = lines[start:end]
+        if kind == "dep_table":
+            pkg = crate
+            k = 0
+            while k < len(buf):
+                cm = ENTRY_RE.match(strip_comment(buf[k]))
+                if cm:
+                    try:
+                        _e, vtext = value_span(buf, k)
+                    except PatchError:
+                        break
+                    if cm.group("key").strip('"') == "package":
+                        try:
+                            pkg = parse_string(vtext)
+                        except PatchError:
+                            pass
+                    k = _e
+                else:
+                    k += 1
+            parts = [p.strip().strip('"').strip("'") for p in name.split(".")]
+            dep_map[parts[-1]] = pkg
+        elif kind == "deps":
+            k = 0
+            while k < len(buf):
+                cm = ENTRY_RE.match(strip_comment(buf[k]))
+                if not cm:
+                    k += 1
+                    continue
+                key = cm.group("key").strip('"')
+                try:
+                    e, vtext = value_span(buf, k)
+                except PatchError:
+                    break
+                pkg = key
+                if vtext.strip().startswith("{"):
+                    try:
+                        pairs = parse_inline_table(vtext, "dep-map")
+                        praw = pairs_get(pairs, "package")
+                        if praw is not None:
+                            pkg = parse_string(praw)
+                    except PatchError:
+                        pass
+                dep_map[key] = pkg
+                k = e
+    return dep_map
+
+
+def resolve_dep(name, dep_map):
+    return dep_map.get(name, name)
+
+
+# ---------------------------------------------------------------------------
 # Feature transforms
 # ---------------------------------------------------------------------------
 
@@ -312,37 +455,45 @@ def xform_rustls(features, defaults_off, version):
     return feats, stripped, compensated, warn_no_comp
 
 
-def scrub_feature_forwards(items):
-    """Scrub a [features] array's forwarded references (dep/feat items)."""
+def scrub_feature_forwards(items, dep_map):
+    """Scrub a [features] array's forwarded references (dep/feat items),
+    resolving renamed deps through dep_map. Bare items naming a removed
+    aws-lc dep are dropped too — the dep is gone, so the reference
+    would dangle and break manifest loading itself."""
     out = []
     dropped = []
     for it in items:
         if it.startswith("dep:"):
-            if it[4:] in AWSLC_CRATES:
+            if resolve_dep(it[4:], dep_map) in AWSLC_CRATES:
                 dropped.append(it)
                 continue
             out.append(it)
             continue
         if "/" in it:
             dep, feat = it.split("/", 1)
-            if dep == "tokio":
+            rdep = resolve_dep(dep, dep_map)
+            if rdep == "tokio":
                 if feat in TOKIO_MAP:
-                    out.append("tokio/" + TOKIO_MAP[feat])
+                    out.append(dep + "/" + TOKIO_MAP[feat])
                 elif feat in TOKIO_ALLOWED:
                     out.append(it)
                 else:
                     dropped.append(it)
                 continue
-            if dep == "rustls":
+            if rdep == "rustls":
                 if feat in RUSTLS_STRIP:
                     dropped.append(it)
                     continue
                 out.append(it)
                 continue
-            if dep in AWSLC_CRATES:
+            if rdep in AWSLC_CRATES:
                 dropped.append(it)
                 continue
             out.append(it)
+            continue
+        # bare item: a local feature name or an optional-dep name
+        if it in AWSLC_CRATES or resolve_dep(it, dep_map) in AWSLC_CRATES:
+            dropped.append(it)
             continue
         out.append(it)
     return out, dropped
@@ -352,25 +503,6 @@ def scrub_feature_forwards(items):
 # Manifest processing
 # ---------------------------------------------------------------------------
 
-HEADER_RE = re.compile(r'^\s*\[{1,2}(?P<name>[^\]]+)\]{1,2}\s*(?:#.*)?$')
-ENTRY_RE = re.compile(r'^(?P<indent>\s*)(?P<key>"[^"]+"|[A-Za-z0-9_.-]+)\s*=\s*(?P<rest>.*)$')
-
-
-def section_kind(name):
-    """Classify a section header name (dots, possibly quoted parts)."""
-    parts = [p.strip().strip('"').strip("'") for p in name.split(".")]
-    last = parts[-1]
-    if last in DEP_KINDS:
-        return ("deps", None)
-    if len(parts) >= 2 and parts[-2] in DEP_KINDS and last in TARGET_CRATES:
-        return ("dep_table", last)
-    if name.strip() == "features":
-        return ("features", None)
-    if parts[0] == "patch":
-        return ("deps", None)  # [patch.*] entries are dependency specs
-    return ("other", None)
-
-
 class FileResult:
     def __init__(self, path):
         self.path = path
@@ -378,6 +510,8 @@ class FileResult:
         self.tokio_specs = 0
         self.rustls_specs = 0
         self.aws_touched = 0
+        self.features_scrubbed = 0
+        self.features_dropped = 0
         self.warnings = []
 
 
@@ -502,6 +636,14 @@ def xform_table_section(crate, kv_lines, ctx, res):
                 return
         entries.insert(0, [key, value, [f"{key} = {value}"]])
 
+    # Renamed dep table: [dependencies.tls] with package = "rustls"
+    # is a rustls spec. Resolve the effective crate before dispatch.
+    pkg_raw = get("package")
+    if pkg_raw is not None:
+        crate = parse_string(pkg_raw)
+    if crate not in TARGET_CRATES:
+        return kv_lines
+
     if crate in AWSLC_CRATES:
         res.aws_touched += 1
         res.actions.append(f"{ctx}: removed [{crate}] dependency table section")
@@ -554,9 +696,117 @@ def xform_table_section(crate, kv_lines, ctx, res):
     return kv_lines
 
 
+def xform_features_section(buf, path, line_base, dep_map, res):
+    """Rewrite a whole [features] section as a graph.
+
+    buf: the section's lines (after the header). line_base: 0-based
+    index of buf[0] in the whole file, for diagnostics.
+    Returns the new list of lines.
+
+    Steps: scrub every entry's forwards (rename-aware); then drop any
+    feature whose list was emptied BY SCRUBBING and that no surviving
+    feature references by bare name — `default` is always kept (every
+    consumer depends on it implicitly). A kept-but-emptied feature is
+    written as an explicit empty list: it enables nothing, and the
+    verifier treats references to it as inert."""
+    ctx = f"{path}:[features]"
+    chunks = []  # ["raw", lines] | ["entry", key, items, raw_lines, buf_idx]
+    i = 0
+    while i < len(buf):
+        code = strip_comment(buf[i]).rstrip()
+        if not code.strip():
+            chunks.append(["raw", [buf[i]]])
+            i += 1
+            continue
+        m = ENTRY_RE.match(code)
+        if not m:
+            raise PatchError(f"{ctx}: unparseable line: {buf[i]!r}")
+        key = m.group("key").strip('"')
+        end, vtext = value_span(buf, i)
+        if vtext.strip().startswith("["):
+            items = parse_string_array(vtext, ctx)
+            chunks.append(["entry", key, items, buf[i:end], i])
+        else:
+            # Non-array feature value — not valid cargo, but not ours
+            # to invent a rewrite for; pass through and let the
+            # verifier judge what it can see.
+            chunks.append(["raw", buf[i:end]])
+        i = end
+
+    # Scrub each entry.
+    became_empty = {}
+    for ch in chunks:
+        if ch[0] != "entry":
+            continue
+        key, items = ch[1], ch[2]
+        new_items, dropped = scrub_feature_forwards(items, dep_map)
+        if dropped:
+            res.features_scrubbed += 1
+            res.actions.append(
+                f"{path}:{line_base + ch[4] + 1}: [features] {key}: "
+                f"dropped {dropped}")
+            if "aws_lc_rs" in str(dropped) or "aws-lc" in str(dropped) or \
+               "ring" in dropped:
+                res.aws_touched += 1
+        became_empty[key] = (len(new_items) == 0 and len(dropped) > 0)
+        ch[2] = new_items
+
+    # Graph phase: drop scrub-emptied features nothing alive references.
+    def bare_refs(items):
+        return [it for it in items
+                if "/" not in it and not it.startswith("dep:")]
+
+    alive = {ch[1] for ch in chunks if ch[0] == "entry"}
+    while True:
+        referenced = set()
+        for ch in chunks:
+            if ch[0] == "entry" and ch[1] in alive:
+                referenced.update(bare_refs(ch[2]))
+        doomed = {k for k in alive
+                  if k != "default" and became_empty.get(k)
+                  and k not in referenced}
+        if not doomed:
+            break
+        alive -= doomed
+
+    out = []
+    for ch in chunks:
+        if ch[0] == "raw":
+            out.extend(ch[1])
+            continue
+        key, items, raw_lines = ch[1], ch[2], ch[3]
+        if key not in alive:
+            res.features_dropped += 1
+            res.actions.append(
+                f"{path}:{line_base + ch[4] + 1}: [features] {key}: "
+                "dropped feature (emptied by scrubbing, unreferenced)")
+            continue
+        # An entry is rewritten iff scrubbing changed its items.
+        # (A kept became-empty feature is rewritten to `key = []`,
+        # which is exactly its scrubbed form.)
+        if _items_differ(raw_lines, items, ctx):
+            out.append(f"{key} = {fmt_array(items)}")
+        else:
+            out.extend(raw_lines)
+        if became_empty.get(key) and key in alive:
+            res.actions.append(
+                f"{path}:{line_base + ch[4] + 1}: [features] {key}: "
+                "emptied by scrubbing; kept as [] (referenced by name)")
+    return out
+
+
+def _items_differ(raw_lines, items, ctx):
+    """True iff the raw entry's array items differ from `items`."""
+    code = "\n".join(strip_comment(l) for l in raw_lines)
+    eq = code.index("=")
+    raw_items = parse_string_array(code[eq + 1:].strip(), ctx)
+    return raw_items != items
+
+
 def process_text(text, path):
     lines = text.split("\n")
     res = FileResult(path)
+    dep_map = collect_dep_map(lines)
     out = []
     i = 0
     section = ("other", None)
@@ -568,7 +818,7 @@ def process_text(text, path):
         hm = HEADER_RE.match(code) if code.strip().startswith("[") else None
         if hm:
             kind, crate = section_kind(hm.group("name"))
-            if kind == "dep_table":
+            if kind in ("dep_table", "features"):
                 # Buffer the whole section (until next header / EOF).
                 j = i + 1
                 buf = []
@@ -578,9 +828,15 @@ def process_text(text, path):
                         break
                     buf.append(lines[j])
                     j += 1
-                ctx = f"{path}:[{hm.group('name')}]"
-                new_buf = xform_table_section(crate, buf, ctx, res)
-                if new_buf is not None:
+                if kind == "dep_table":
+                    ctx = f"{path}:[{hm.group('name')}]"
+                    new_buf = xform_table_section(crate, buf, ctx, res)
+                    if new_buf is not None:
+                        out.append(line)
+                        out.extend(new_buf)
+                else:
+                    new_buf = xform_features_section(buf, path, i + 1,
+                                                      dep_map, res)
                     out.append(line)
                     out.extend(new_buf)
                 i = j
@@ -592,27 +848,13 @@ def process_text(text, path):
             continue
 
         kind = section[0]
-        if kind in ("deps", "features") and code.strip() and not code.strip().startswith("#"):
+        if kind == "deps" and code.strip() and not code.strip().startswith("#"):
             m = ENTRY_RE.match(code)
             if m:
                 key = m.group("key").strip('"')
                 indent = m.group("indent")
                 end, vtext = value_span(lines, i)
                 ctx = f"{path}:{i + 1}"
-                if kind == "features":
-                    if vtext.strip().startswith("["):
-                        items = parse_string_array(vtext, ctx)
-                        new_items, dropped = scrub_feature_forwards(items)
-                        if dropped or new_items != items:
-                            out.append(f"{indent}{key} = {fmt_array(new_items)}")
-                            res.actions.append(
-                                f"{ctx}: [features] {key}: dropped {dropped}")
-                        else:
-                            out.extend(lines[i:end])
-                    else:
-                        out.extend(lines[i:end])
-                    i = end
-                    continue
                 # dependency entry
                 if key.endswith(".workspace") and vtext.strip() == "true":
                     base = key[: -len(".workspace")]
@@ -656,141 +898,253 @@ def process_text(text, path):
         i += 1
 
     new_text = "\n".join(out)
-    violations = find_violations(new_text, path)
+    violations, sweep_warnings = verify_text(new_text, path)
+    res.warnings.extend(sweep_warnings)
     if violations:
-        raise PatchError("forbidden remainder after patching:\n  " +
-                         "\n  ".join(violations))
+        raise PatchError("forbidden remainder after patching:\n" +
+                         "\n".join(violations))
     return new_text, res
 
 
 # ---------------------------------------------------------------------------
-# Verification — re-parse a (patched) manifest and list every violation.
-# Deliberately independent of the transform path where practical, plus a
-# dumb quoted-string sweep so a spec form the parser somehow missed
-# still trips the alarm.
+# Verification — STRUCTURE-aware. The patched manifest is re-parsed and
+# a violation exists only where a dependency spec or a feature path can
+# still ENABLE a forbidden provider/feature:
+#   * a direct aws-lc-rs / aws-lc-sys dependency (any table, renamed
+#     or not), or a direct ring dependency outside target-gated tables;
+#   * a rustls spec carrying a provider feature or still relying on
+#     default features (rustls 0.23 defaults smuggle aws_lc_rs in);
+#   * a provider feature named in ANY other crate's dep spec (feature
+#     unification forwards it into the graph verbatim);
+#   * a tokio spec or forward naming a non-wasm feature;
+#   * a [features] item that is tainted — computed as a fixpoint over
+#     the local feature graph (dep:/dep-name forwards with renames
+#     resolved, bare references followed transitively).
+# Leftover literals that are structurally inert — in comments, or a
+# provider-named local feature that now enables nothing (and bare
+# references to it) — become WARNINGS, never failures. A forbidden
+# literal in code position with no inert structural role still fails.
+# Every violation carries the line number and the full offending line.
 # ---------------------------------------------------------------------------
 
-def find_violations(text, path):
-    violations = []
+def verify_text(text, path):
     lines = text.split("\n")
-    section = ("other", None)
-    i = 0
-    n = len(lines)
+    dep_map = collect_dep_map(lines)
+    raw_violations = []  # (line_idx, message)
+    warnings = []
 
-    def check_tokio_feats(feats, ctx):
-        for f in feats:
-            if f not in TOKIO_ALLOWED:
-                violations.append(f"{ctx}: tokio feature {f!r} not wasm-supported")
+    def viol(line_idx, msg):
+        raw_violations.append((line_idx, msg))
 
-    def check_rustls(feats, defaults_off, ctx):
+    dep_specs = []   # (key, crate_or_None, vtext, line_idx, gated)
+    dep_tables = []  # (sect_name, crate_key, kv{key:(vtext,line_idx)}, hdr_idx, gated)
+    features = {}    # name -> (items, line_idx)
+
+    for hidx, name, start, end in iter_sections(lines):
+        if name is None:
+            continue
+        kind, crate = section_kind(name)
+        gated = is_target_gated(name)
+        buf = lines[start:end]
+        ctx = f"{path}:[{name}]"
+        if kind == "dep_table":
+            kv = {}
+            k = 0
+            while k < len(buf):
+                cm = ENTRY_RE.match(strip_comment(buf[k]))
+                if cm:
+                    e, vtext = value_span(buf, k)
+                    kv[cm.group("key").strip('"')] = (vtext, start + k)
+                    k = e
+                else:
+                    k += 1
+            dep_tables.append((name, crate, kv, hidx, gated))
+        elif kind == "deps":
+            k = 0
+            while k < len(buf):
+                cm = ENTRY_RE.match(strip_comment(buf[k]))
+                if not cm:
+                    k += 1
+                    continue
+                key = cm.group("key").strip('"')
+                e, vtext = value_span(buf, k)
+                if not key.endswith(".workspace"):
+                    try:
+                        c = spec_crate_for_entry(key, vtext, ctx)
+                    except PatchError:
+                        c = None
+                    dep_specs.append((key, c, vtext, start + k, gated))
+                k = e
+        elif kind == "features":
+            k = 0
+            while k < len(buf):
+                cm = ENTRY_RE.match(strip_comment(buf[k]))
+                if not cm:
+                    k += 1
+                    continue
+                key = cm.group("key").strip('"')
+                e, vtext = value_span(buf, k)
+                if vtext.strip().startswith("["):
+                    features[key] = (parse_string_array(vtext, ctx), start + k)
+                k = e
+
+    def check_features_list(feats, line_idx, owner):
         for f in feats or []:
             if f in RUSTLS_STRIP:
-                violations.append(f"{ctx}: rustls provider feature {f!r} still present")
+                viol(line_idx,
+                     f"{owner}: feature {f!r} can enable a forbidden "
+                    "crypto provider in the graph")
+
+    def check_rustls(feats, defaults_off, line_idx, owner):
+        for f in feats or []:
+            if f in RUSTLS_STRIP:
+                viol(line_idx, f"{owner}: rustls provider feature {f!r} still present")
         if not defaults_off:
-            violations.append(f"{ctx}: rustls spec still relies on default features "
-                              "(aws_lc_rs rides along on rustls 0.23)")
+            viol(line_idx,
+                 f"{owner}: rustls spec still relies on default features "
+                 "(aws_lc_rs rides along on rustls 0.23)")
 
-    while i < n:
-        line = lines[i]
-        code = strip_comment(line)
-        hm = HEADER_RE.match(code) if code.strip().startswith("[") else None
-        if hm:
-            kind, crate = section_kind(hm.group("name"))
-            if kind == "dep_table":
-                j = i + 1
-                buf = []
-                while j < n:
-                    nxt = strip_comment(lines[j])
-                    if nxt.strip().startswith("[") and HEADER_RE.match(nxt):
-                        break
-                    buf.append(lines[j])
-                    j += 1
-                ctx = f"{path}:[{hm.group('name')}]"
-                if crate in AWSLC_CRATES:
-                    violations.append(f"{ctx}: aws-lc dependency table still present")
-                elif crate in ("tokio", "rustls"):
-                    kv = {}
-                    k = 0
-                    while k < len(buf):
-                        cm = ENTRY_RE.match(strip_comment(buf[k]))
-                        if cm:
-                            end, vtext = value_span(buf, k)
-                            kv[cm.group("key").strip('"')] = vtext
-                            k = end
-                        else:
-                            k += 1
-                    if crate == "tokio" and "features" in kv:
-                        check_tokio_feats(parse_string_array(kv["features"], ctx), ctx)
-                    if crate == "rustls":
-                        feats = parse_string_array(kv["features"], ctx) if "features" in kv else None
-                        df = kv.get("default-features", "").strip() == "false"
-                        check_rustls(feats, df, ctx)
-                i = j
-                section = ("other", None)
-                continue
-            section = (kind, crate)
-            i += 1
+    def check_tokio(feats, line_idx, owner):
+        for f in feats or []:
+            if f not in TOKIO_ALLOWED:
+                viol(line_idx, f"{owner}: tokio feature {f!r} not wasm-supported")
+
+    # --- dependency entries -------------------------------------------------
+    for key, crate, vtext, line_idx, gated in dep_specs:
+        ctx = f"{path}:{line_idx + 1}"
+        resolved = crate if crate else resolve_dep(key, dep_map)
+        if resolved in AWSLC_CRATES:
+            viol(line_idx, f"direct aws-lc dependency {key} ({resolved}) still present")
             continue
-        kind = section[0]
-        if kind in ("deps", "features") and code.strip():
-            m = ENTRY_RE.match(code)
-            if m:
-                key = m.group("key").strip('"')
-                end, vtext = value_span(lines, i)
-                ctx = f"{path}:{i + 1}"
-                if kind == "features":
-                    if vtext.strip().startswith("["):
-                        items = parse_string_array(vtext, ctx)
-                        for it in items:
-                            if it.startswith("dep:") and it[4:] in AWSLC_CRATES:
-                                violations.append(f"{ctx}: [features] still forwards {it}")
-                            elif "/" in it:
-                                dep, feat = it.split("/", 1)
-                                if dep == "tokio" and feat not in TOKIO_ALLOWED:
-                                    violations.append(f"{ctx}: [features] forwards tokio/{feat}")
-                                elif dep == "rustls" and feat in RUSTLS_STRIP:
-                                    violations.append(f"{ctx}: [features] forwards rustls/{feat}")
-                                elif dep in AWSLC_CRATES:
-                                    violations.append(f"{ctx}: [features] forwards {it}")
-                else:
-                    if key.endswith(".workspace"):
-                        i = end
-                        continue
-                    try:
-                        crate = spec_crate_for_entry(key, vtext, ctx)
-                    except PatchError:
-                        crate = None
-                    if crate in AWSLC_CRATES:
-                        violations.append(f"{ctx}: direct aws-lc dependency {key} still present")
-                    elif crate == "tokio" and vtext.strip().startswith("{"):
-                        pairs = parse_inline_table(vtext, ctx)
-                        fr = pairs_get(pairs, "features")
-                        if fr:
-                            check_tokio_feats(parse_string_array(fr, ctx), ctx)
-                    elif crate == "rustls":
-                        if vtext.strip().startswith("{"):
-                            pairs = parse_inline_table(vtext, ctx)
-                            fr = pairs_get(pairs, "features")
-                            feats = parse_string_array(fr, ctx) if fr else None
-                            df = (pairs_get(pairs, "default-features") or "").strip() == "false"
-                            check_rustls(feats, df, ctx)
-                        else:
-                            check_rustls(None, False, ctx)
-                i = end
-                continue
-        i += 1
+        if resolved == "ring":
+            if gated:
+                warnings.append(
+                    f"{ctx}: direct ring dependency in a target-gated "
+                    "table — cannot enable this build (warning only)\n"
+                    f"    | {lines[line_idx]}")
+            else:
+                viol(line_idx, "direct ring dependency still present")
+            continue
+        feats = None
+        defaults_off = False
+        if vtext.strip().startswith("{"):
+            pairs = parse_inline_table(vtext, ctx)
+            fr = pairs_get(pairs, "features")
+            feats = parse_string_array(fr, ctx) if fr else None
+            defaults_off = (pairs_get(pairs, "default-features") or "").strip() == "false"
+        if resolved == "rustls":
+            if vtext.strip().startswith("{"):
+                check_rustls(feats, defaults_off, line_idx, f"dep {key}")
+            else:
+                check_rustls(None, False, line_idx, f"dep {key}")
+        elif resolved == "tokio":
+            check_tokio(feats, line_idx, f"dep {key}")
+        else:
+            check_features_list(feats, line_idx, f"dep {key}")
 
-    # Dumb sweep: these literals must not survive anywhere (comments
-    # stripped) — catches spec forms the structured pass might miss.
-    flat = "\n".join(strip_comment(l) for l in lines)
-    for lit in ('"rt-multi-thread"', '"aws_lc_rs"', '"aws-lc-rs"', '"aws-lc-sys"',
-                "'rt-multi-thread'", "'aws_lc_rs'", "'aws-lc-rs'", "'aws-lc-sys'"):
-        if lit in flat:
-            violations.append(f"{path}: forbidden literal {lit} still present")
-    for mm in re.finditer(r'"tokio/([A-Za-z0-9_-]+)"', flat):
-        if mm.group(1) not in TOKIO_ALLOWED:
-            violations.append(f"{path}: tokio/{mm.group(1)} forward still present")
-    return violations
+    # --- dependency table sections ------------------------------------------
+    for sect_name, crate_key, kv, hidx, gated in dep_tables:
+        ctx = f"{path}:[{sect_name}]"
+        pkg = crate_key
+        if "package" in kv:
+            try:
+                pkg = parse_string(kv["package"][0])
+            except PatchError:
+                pass
+        feats = None
+        feats_line = hidx
+        if "features" in kv:
+            feats = parse_string_array(kv["features"][0], ctx)
+            feats_line = kv["features"][1]
+        defaults_off = ("default-features" in kv and
+                        kv["default-features"][0].strip() == "false")
+        if pkg in AWSLC_CRATES:
+            viol(hidx, f"aws-lc dependency table [{sect_name}] still present")
+        elif pkg == "ring":
+            if gated:
+                warnings.append(
+                    f"{ctx}: direct ring dependency table in a target-gated "
+                    "section — cannot enable this build (warning only)\n"
+                    f"    | {lines[hidx]}")
+            else:
+                viol(hidx, "direct ring dependency table still present")
+        elif pkg == "rustls":
+            check_rustls(feats, defaults_off, feats_line, f"[{sect_name}]")
+        elif pkg == "tokio":
+            check_tokio(feats, feats_line, f"[{sect_name}]")
+        else:
+            check_features_list(feats, feats_line, f"[{sect_name}]")
+
+    # --- [features] taint fixpoint -------------------------------------------
+    def item_taint(it, taint):
+        if it.startswith("dep:"):
+            return resolve_dep(it[4:], dep_map) in AWSLC_CRATES
+        if "/" in it:
+            dep, feat = it.split("/", 1)
+            rdep = resolve_dep(dep, dep_map)
+            if rdep in AWSLC_CRATES:
+                return True
+            if rdep == "rustls" and feat in RUSTLS_STRIP:
+                return True
+            if rdep == "tokio" and feat not in TOKIO_ALLOWED:
+                return True
+            return False
+        if it in taint:
+            return taint[it]
+        if resolve_dep(it, dep_map) in AWSLC_CRATES:
+            return True
+        if it in RUSTLS_STRIP or it in AWSLC_CRATES:
+            return True  # unresolved forbidden name — fail closed
+        return False
+
+    taint = {name: False for name in features}
+    while True:
+        changed = False
+        for name, (items, _li) in features.items():
+            t = any(item_taint(it, taint) for it in items)
+            if t != taint[name]:
+                taint[name] = t
+                changed = True
+        if not changed:
+            break
+    for name, (items, line_idx) in features.items():
+        for it in items:
+            if item_taint(it, taint):
+                viol(line_idx,
+                     f"[features] {name} forwards {it!r}: enables a "
+                     "forbidden provider/feature")
+
+    # --- literal accounting ---------------------------------------------------
+    violated_lines = {li for li, _m in raw_violations}
+    benign = {}
+    for name, (items, line_idx) in features.items():
+        if name in ACCOUNT_LITERALS:
+            benign[(line_idx, name)] = benign.get((line_idx, name), 0) + 1
+        for it in items:
+            if it in ACCOUNT_LITERALS and it in features and not taint[it]:
+                benign[(line_idx, it)] = benign.get((line_idx, it), 0) + 1
+    for idx, line in enumerate(lines):
+        code = strip_comment(line)
+        for lit in ACCOUNT_LITERALS:
+            count = len(re.findall(r'(["\'])' + re.escape(lit) + r"\1", code))
+            excess = count - benign.get((idx, lit), 0)
+            if excess > 0 and idx not in violated_lines:
+                viol(idx,
+                     f'forbidden literal "{lit}" in code position with '
+                     "no inert structural role")
+        comment = line[len(code):]
+        if comment:
+            for lit in COMMENT_LITERALS:
+                if re.search(r"(?<![A-Za-z0-9_-])" + re.escape(lit) +
+                             r"(?![A-Za-z0-9_-])", comment):
+                    warnings.append(
+                        f"{path}:{idx + 1}: literal {lit!r} remains in a "
+                        "comment (inert — warning only)\n"
+                        f"    | {line}")
+
+    violations = [f"{path}:{li + 1}: {msg}\n    | {lines[li]}"
+                  for li, msg in raw_violations]
+    return violations, warnings
 
 
 # ---------------------------------------------------------------------------
@@ -824,11 +1178,13 @@ def main(argv):
             try:
                 new_text, res = process_text(text, str(path))
             except PatchError as e:
-                print(f"PATCH ERROR in {path}:\n  {e}", file=sys.stderr)
+                print(f"PATCH ERROR in {path}:\n{e}", file=sys.stderr)
                 return 2
             total_tokio += res.tokio_specs
             total_aws += res.aws_touched
-            any_rustls_no_comp.extend(res.warnings)
+            any_rustls_no_comp.extend(
+                w for w in res.warnings if "no compensation" in w or
+                "compensation set" in w)
             for a in res.actions:
                 print(f"  patched: {a}")
             for w in res.warnings:
@@ -837,6 +1193,13 @@ def main(argv):
                 path.write_text(new_text, encoding="utf-8")
                 changed_files += 1
                 print(f"  rewrote: {path}")
+            print(f"  summary: {path}: tokio specs={res.tokio_specs}, "
+                  f"rustls specs={res.rustls_specs}, "
+                  f"aws-lc touches={res.aws_touched}, "
+                  f"features scrubbed={res.features_scrubbed}, "
+                  f"features dropped={res.features_dropped}, "
+                  f"warnings={len(res.warnings)}, "
+                  f"changed={'yes' if new_text != text else 'no'}")
     print(f"port patch summary: tokio specs seen={total_tokio}, "
           f"aws-lc touches={total_aws}, files changed={changed_files}")
     if total_tokio == 0:

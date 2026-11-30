@@ -20,11 +20,14 @@
 # siboot's minis crate is the base; this repo's src/ replaces its CLI /
 # identity surface, and the tokio multi-thread runtime is swapped for
 # the single-thread WASI executor patterned on BariStore's src/rt.
-# Port round 1 (manifest layer) HAS landed in the overlay below:
+# Port rounds 1-2 (manifest layer) HAVE landed in the overlay below:
 # ci/patch_wasm_port.py constrains every tokio spec in the build's
 # reach to the wasm-supported feature set and removes aws-lc from the
-# graph (rustls provider features + defaults, direct aws-lc deps) —
-# the two blockers Codemagic build #2 hit. The source-level swaps
+# graph (rustls provider features + defaults, direct aws-lc deps,
+# [features] forwards processed as a graph, renames resolved) —
+# the blockers Codemagic builds #2 and #3 hit. Verification is
+# structure-aware: only an enabling path fails the build, with file,
+# line and the offending line printed. The source-level swaps
 # (executor, CryptoProvider install, call sites) are later rounds;
 # the report-only scan at the end of the overlay lists their inputs.
 set -eu
@@ -83,7 +86,7 @@ cp "$ROOT/src/identity.rs" "$WORK/core-crate/src/identity.rs"
 #  porting stage; their step bodies call the same idevice/isideload
 #  APIs siboot's steps call.)
 
-echo "== port patches (round 1: tokio features + aws-lc out) =="
+echo "== port patches (round 2: tokio features + aws-lc out, graph-aware) =="
 # Deterministic manifest surgery on every manifest that can feed this
 # build — the vendored copies under $ROOT/vendor, the submodule
 # originals inside the SideInstaller clone (core-crate's path deps may
