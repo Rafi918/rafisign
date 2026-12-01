@@ -361,6 +361,28 @@
 # chunks, and the new ci/patch_chunked_io.py streams the
 # audit's other reachable sites (core install.rs AFC upload
 # loop; isideload bundle.rs Info.plist).
+#
+# Stage 21b (this commit): the upstream clones are PINNED.
+# Pipeline #14 (stage 21, commit 652845d7) died 7 s into
+# == build ==, right after == overlay ==, with exit 1 and
+# NO error text: BariStore's default branch had moved to
+# its 1.3.0 a-Shell rewrite, which deletes the Rust src/
+# tree outright (src/rt/mod.rs was deleted upstream in
+# 0037508, 2026-11-30), so the overlay's existence guard
+#   test -f "$WORK/baristore/src/rt/mod.rs" || test -d "$WORK/baristore/src/rt"
+# failed — and test prints nothing, so set -eu stopped the
+# script in silence before any stage-21 step ran. Every
+# earlier pipeline and every local gate had cloned a
+# BariStore that still carried src/rt (the gates still
+# do — their trees are the old pins). Siboot's HEAD had
+# drifted too (8e13dd2e -> c1a963ea) without breaking
+# anything yet: the same unpinned-HEAD hazard. The pins
+# in == sources == below are the exact commits the gates
+# and every successful pipeline built against — stage
+# 19's CI build-manifest.txt records all three — so the
+# build is reproducible and upstream drift can no longer
+# move it. Bump a pin only together with a gate run
+# against the new tree.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -376,13 +398,24 @@ fi
 rustup target add wasm32-wasip1
 
 echo "== sources =="
-clone() { # clone <url> <dir>
-  if [ -d "$WORK/$2/.git" ]; then git -C "$WORK/$2" pull --ff-only
+# Stage 21b: pinned clones (see the stage-21b header note).
+# The pins are the gate-proven, CI-proven commits; a fresh
+# clone is checked out at its pin and an existing checkout
+# is fetched and moved to its pin, so == sources == always
+# leaves the three trees at exactly these commits (which
+# is also what the build-manifest below then records).
+SIBOOT_PIN=8e13dd2e13ad888de45bb866d65c200538d106d1
+SIDEINSTALLER_PIN=9427f131969551ce4a0d7b127be500e3567805a1
+BARISTORE_PIN=25f161c10df1f84af4bd06cad6ae1ff9b06fbf4f
+clone() { # clone <url> <dir> <pinned-commit>
+  if [ -d "$WORK/$2/.git" ]; then git -C "$WORK/$2" fetch --quiet origin
   else git clone --recursive "$1" "$WORK/$2"; fi
+  git -C "$WORK/$2" checkout --quiet "$3"
+  git -C "$WORK/$2" submodule update --init --recursive
 }
-clone https://github.com/FrizzleM/siboot.git        siboot
-clone https://github.com/FrizzleM/SideInstaller.git sideinstaller
-clone https://github.com/barismd/BariStore.git      baristore
+clone https://github.com/FrizzleM/siboot.git        siboot        "$SIBOOT_PIN"
+clone https://github.com/FrizzleM/SideInstaller.git sideinstaller "$SIDEINSTALLER_PIN"
+clone https://github.com/barismd/BariStore.git      baristore     "$BARISTORE_PIN"
 
 {
   echo "siboot        $(git -C "$WORK/siboot" rev-parse HEAD)"
