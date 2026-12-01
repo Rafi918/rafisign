@@ -349,6 +349,18 @@
 # gate tree. Pipeline #8's proof: the log passes
 # == case paths == (2 literals), == core wasi patches ==,
 # and == build == compiles siboot v0.22.1 itself.
+#
+# Stage 21 (this commit): the rootshell read cap. Device proof
+# (stage 20's first run) + VERIFY_READ_DIAGNOSIS.md: rootshell's
+# WASI host returns FS read replies as base64 JSON through a
+# 64 KiB SharedArrayBuffer slot, so any single fd_read over
+# ~49,100 bytes is EINVAL (os error 28). Modern std sizes a
+# one-shot fs::read from fstat — stage 20's run_verify asked
+# for all 8,962,286 bytes at once and died on device.
+# patch_verify_cmd.py's run_verify now streams in 32 KiB
+# chunks, and the new ci/patch_chunked_io.py streams the
+# audit's other reachable sites (core install.rs AFC upload
+# loop; isideload bundle.rs Info.plist).
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -1006,6 +1018,11 @@ test -f "$ROOT/ci/patch_vendor_wasi.py"
 python3 "$ROOT/ci/patch_vendor_wasi.py" "$WORK/sideinstaller/rust-core/vendor"
 python3 "$ROOT/ci/patch_vendor_wasi.py" "$ROOT/vendor"
 
+echo "== chunked io, vendor (stage 21: isideload Bundle::new streams Info.plist in 32 KiB chunks — a one-shot fs::read over ~49,100 bytes is EINVAL inside rootshell; see ci/patch_chunked_io.py) =="
+test -f "$ROOT/ci/patch_chunked_io.py"
+python3 "$ROOT/ci/patch_chunked_io.py" "$WORK/sideinstaller/rust-core/vendor/isideload"
+python3 "$ROOT/ci/patch_chunked_io.py" "$ROOT/vendor/isideload"
+
 echo "== tls prep patches (stage 13: A-series manifest rules in full; B1 full on core-crate only; B1-surface deferred; B2 in full on the vendor trees since stage 18) =="
 test -f "$ROOT/ci/patch_tls_prep.py"
 # Vendor trees: A1 (idevice own manifest) + A3 (isideload
@@ -1043,6 +1060,14 @@ echo "== verify subcommand (stage 20: Command::Verify + parser arm + early dispa
 # site, not at a downstream rustc wall.
 test -f "$ROOT/ci/patch_verify_cmd.py"
 python3 "$ROOT/ci/patch_verify_cmd.py" "$WORK/core-crate"
+
+echo "== chunked io, core (stage 21: the AFC upload loop streams each bundle file in 32 KiB chunks — the app executable is megabytes and a one-shot std::fs::read is EINVAL inside rootshell; see ci/patch_chunked_io.py) =="
+# Placement: immediately after the verify patcher, before
+# == build == — install.rs is untouched by every earlier
+# patcher, so its anchors are the pristine shapes. Under
+# set -eu the patcher's exit 2 stops the build HERE.
+test -f "$ROOT/ci/patch_chunked_io.py"
+python3 "$ROOT/ci/patch_chunked_io.py" "$WORK/core-crate"
 
 echo "== build =="
 cd "$WORK/core-crate"

@@ -131,6 +131,15 @@ def main():
                   needle in m)
         check("patched report carries the verify arm",
               'Command::Verify { .. } => "verify"' in rp)
+        for needle in ("let mut buf = [0u8; 32 * 1024];",
+                       "hasher.update(&buf[..n])",
+                       "f.read(&mut buf)",
+                       "hex::encode(hasher.finalize()) == sha256"):
+            check("run_verify streams: %r" % needle[:40],
+                  needle in m)
+        check("run_verify has no one-shot fs::read",
+              "match std::fs::read(file) {" not in m
+              and "std::fs::read(file)" not in m)
         check("patched main dropped the Copy derive",
               "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n"
               "pub enum Command {" not in m)

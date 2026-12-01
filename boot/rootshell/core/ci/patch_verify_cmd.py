@@ -48,14 +48,28 @@
 #       parse_args succeeds in main(), before the page
 #       server, the UI, the runtime and any network,
 #       `Command::Verify` returns run_verify(file, sha).
-#       run_verify is upstream's arm in our voice:
-#       std::fs::read, hex::encode(Sha256::digest(..)) ==
-#       the expected hash → print ✓, exit 0; mismatch →
-#       print ✗, exit 1; read error → print ✗ with the
-#       error, exit 1. sha2 0.11 + hex 0.4 are already
-#       direct deps of the crate (download.rs hashes
-#       with the same pair); nothing is added to the
-#       manifest.
+#       run_verify answers the same question upstream's
+#       arm answers — is FILE the build whose SHA-256
+#       follows it — but it must NOT read the file the
+#       way stage 20 first wrote it. Stage 21: modern
+#       std's std::fs::read issues ONE fd_read for the
+#       whole file (it sizes the buffer from fstat);
+#       rootshell's WASI host returns read replies as
+#       base64 JSON through a 64 KiB SharedArrayBuffer
+#       slot and answers EINVAL (os error 28) to any
+#       single read over ~49,100 bytes — the stage-20
+#       core died on device at exactly this call
+#       (VERIFY_READ_DIAGNOSIS.md, reproduced locally
+#       under a rootshell-faithful host). run_verify
+#       therefore streams: File::open + a 32 KiB buffer
+#       + Sha256::update per chunk (upstream's proven
+#       chunk size; every host reply ~43.7 KB, inside
+#       the slot). Match → print ✓, exit 0; mismatch →
+#       print ✗, exit 1; open/read error → print ✗ with
+#       the error, exit 1. sha2 0.11 + hex 0.4 are
+#       already direct deps of the crate (download.rs
+#       hashes with the same pair); nothing is added to
+#       the manifest.
 #   V4  src/main.rs — usage(): a `verify FILE SHA256`
 #       entry in COMMANDS, after developer-mode.
 #
@@ -223,26 +237,36 @@ def patch_main(text):
         "fn run_verify(file: &std::path::Path, sha256: &str)"
         " -> ExitCode {\n"
         "    use sha2::{Digest, Sha256};\n"
-        "    match std::fs::read(file) {\n"
-        "        Ok(bytes) if hex::encode(Sha256::digest(&bytes))"
-        " == sha256 => {\n"
-        '            println!("✓ {} is the build this SHA-256'
-        ' belongs to.", file.display());\n'
-        "            ExitCode::SUCCESS\n"
-        "        }\n"
-        "        Ok(_) => {\n"
-        "            eprintln!(\n"
-        '                "✗ {} is not the build this SHA-256'
-        ' belongs to — nothing was run.",\n'
-        "                file.display()\n"
-        "            );\n"
-        "            ExitCode::FAILURE\n"
-        "        }\n"
+        "    use std::io::Read;\n"
+        "    let mut f = match std::fs::File::open(file) {\n"
+        "        Ok(f) => f,\n"
         "        Err(e) => {\n"
         '            eprintln!("✗ Couldn\'t read {}: {e}",'
         " file.display());\n"
-        "            ExitCode::FAILURE\n"
+        "            return ExitCode::FAILURE;\n"
         "        }\n"
+        "    };\n"
+        "    let mut hasher = Sha256::new();\n"
+        "    let mut buf = [0u8; 32 * 1024];\n"
+        "    loop {\n"
+        "        match f.read(&mut buf) {\n"
+        "            Ok(0) => break,\n"
+        "            Ok(n) => hasher.update(&buf[..n]),\n"
+        "            Err(e) => {\n"
+        '                eprintln!("✗ Couldn\'t read {}: {e}",'
+        " file.display());\n"
+        "                return ExitCode::FAILURE;\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "    if hex::encode(hasher.finalize()) == sha256 {\n"
+        '        println!("✓ {} is the build this SHA-256'
+        ' belongs to.", file.display());\n'
+        "        ExitCode::SUCCESS\n"
+        "    } else {\n"
+        '        eprintln!("✗ {} is not the build this SHA-256'
+        ' belongs to — nothing was run.", file.display());\n'
+        "        ExitCode::FAILURE\n"
         "    }\n"
         "}\n"
         "\n"
@@ -337,6 +361,9 @@ def verify_all(texts):
     require(texts[MAIN], "Verify { file: PathBuf, sha256: String }",
             MAIN)
     require(texts[MAIN], "fn run_verify(", MAIN)
+    require(texts[MAIN], "let mut buf = [0u8; 32 * 1024];", MAIN)
+    require(texts[MAIN], "hasher.update(&buf[..n])", MAIN)
+    forbid(texts[MAIN], "match std::fs::read(file) {", MAIN)
     require(texts[MAIN], "sha256.to_ascii_lowercase()", MAIN)
     require(texts[MAIN], 'verify = flag("verify FILE SHA256")', MAIN)
     require(texts[MAIN], "match &args.command {", MAIN)
