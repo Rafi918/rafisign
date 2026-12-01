@@ -191,6 +191,43 @@
 # surface crate, and FrizzleM/siboot's rootshell crate is
 # ALSO named "siboot" — it must never be mistaken for the
 # core-crate.
+# Port round 10 (stage 15) fixes the one Linux-only stop
+# CircleCI pipeline #3 (commit 62bd493) hit. The executor
+# phase completed there for the first time (41 replacements,
+# audit CLEAN), port patches + graph surgery ran — and the
+# surgery's cargo fetch for core-crate died with:
+#   error: failed to load manifest for dependency `idevice`
+#     failed to read `.../.build/SideInstaller/rust-core/
+#       vendor/idevice/Cargo.toml`
+#     No such file or directory (os error 2)
+# Root cause, proven from the upstream sources: siboot's
+# minis/Cargo.toml reaches its vendored deps as
+# "../SideInstaller/rust-core/vendor/..." (THREE entries:
+# the idevice + isideload path deps and the [patch.crates-io]
+# apple-codesign-quick) — FrizzleM's own checkout has a
+# capital-case SideInstaller sibling beside minis (the siboot
+# repo itself carries one). This build clones FrizzleM/
+# SideInstaller into "$WORK/sideinstaller" (lowercase), so on
+# a case-sensitive filesystem those entries name a directory
+# that does not exist. macOS's case-insensitive APFS resolved
+# them anyway, which is why Codemagic builds #5-#12 passed
+# this fetch and only the Linux lane exposed it. The fix is
+# in == overlay == below: right after minis is copied to
+# $WORK/core-crate, the "../SideInstaller/" prefix is
+# rewritten to the clone's real name in every manifest the
+# copy carries (the upstream checkout is never touched), and
+# the step refuses to continue if a capital-case remnant
+# survives. Sibling audit (stage 15): the build script's own
+# clone references are all lowercase and match the dirs it
+# creates; the SideInstaller rust-core tree's internal path
+# refs are all lowercase "vendor/..." and match its on-disk
+# dirs; idevice/isideload carry no path deps at all and
+# idevice-ffi's one sibling ref ("../idevice") is correct-
+# case; the ci/*.py patchers name SideInstaller/BariStore
+# only in comments; the "SideInstaller" strings in minis's
+# .rs sources are doc comments plus a GitHub release URL and
+# the downloaded IPA's own filename — none is a path into a
+# cloned tree.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -242,6 +279,27 @@ echo "== overlay =="
 test -f "$WORK/siboot/minis/Cargo.toml"
 test -f "$WORK/baristore/src/rt/mod.rs" || test -d "$WORK/baristore/src/rt"
 cp -R "$WORK/siboot/minis" "$WORK/core-crate"
+# Stage 15: normalize the copied core-crate's sibling paths to
+# the clone's real (lowercase) name — upstream minis/Cargo.toml
+# says "../SideInstaller/..." (see the stage-15 header note);
+# on a case-sensitive filesystem that directory does not exist
+# and the graph surgery's cargo fetch dies loading the idevice
+# manifest. Only the COPY is rewritten; the upstream checkout
+# is never touched. sed's attached-suffix -i form is the
+# portable one (GNU + BSD). Fail loudly if a remnant survives.
+find "$WORK/core-crate" -name Cargo.toml -type f | while IFS= read -r _mf; do
+  sed -i.rafiboot-bak 's|\.\./SideInstaller/|../sideinstaller/|g' "$_mf"
+  rm -f "$_mf.rafiboot-bak"
+done
+if grep -rq '\.\./SideInstaller/' "$WORK/core-crate" --include='Cargo.toml'; then
+  echo "ERROR: capital-case ../SideInstaller/ path remnant in the" >&2
+  echo "       copied core-crate manifests — the surgery's cargo" >&2
+  echo "       fetch cannot resolve it on a case-sensitive" >&2
+  echo "       filesystem (stage 15)." >&2
+  exit 5
+fi
+echo "stage 15: core-crate sibling paths normalized to ../sideinstaller/"
+grep -rn 'path = "\.\./sideinstaller/' "$WORK/core-crate" --include='Cargo.toml' | sed 's/^/   /' || true
 cp "$ROOT/src/identity.rs" "$WORK/core-crate/src/identity.rs"
 # (main.rs / pipeline.rs replace their siboot counterparts during the
 #  porting stage; their step bodies call the same idevice/isideload
