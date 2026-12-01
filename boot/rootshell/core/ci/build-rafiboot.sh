@@ -309,6 +309,46 @@
 # are the post-port-patch shapes, and rafiboot_net.rs must
 # exist before B2 runs); set -e stops the build on any
 # failure, like the tls prep step it precedes.
+#
+# Stage 19 (this commit): the siboot CORE CRATE itself.
+# Pipeline #7 (8e5ed30) proved stage 18 in full — idevice +
+# isideload compiled clean — then stopped at exactly one
+# error inside the core crate: main.rs's
+# `mod apple_session;` resolves through a #[path] spelling
+# `SideInstaller` with a capital S; the clone directory is
+# lowercase. Step 1 (in == overlay ==, right after the
+# stage-15 manifest normalization): ci/patch_case_paths.py
+# normalizes case-mismatched relative path literals in the
+# copied core-crate SOURCES (#[path] + include! family),
+# segment-exactly, with an existence proof for every
+# rewritten literal, an audit that no capital-case
+# directory segment survives, and a fixture suite
+# (ci/test_patch_case_paths.py, 17/17 locally). It found
+# exactly 2 literals in the real crate (apple_session +
+# error_text). Step 2 (== core wasi patches ==, its own
+# step immediately before == build ==, after every earlier
+# patcher so its anchors are the final shapes):
+# ci/patch_core_wasi.py ports the crate's own WASI surface —
+# a rafiboot_net seam module (HostStream/HostListener,
+# named seam errors, no FFI), import cfg-splits under the
+# original names, ctrl_c helper twins, read_pairing_file
+# twins over idevice's ungated from_bytes, a bridge-call
+# WASI twin with the named host-seam error, web.rs's unix
+# split (saved.rs's own shape), and a WASI twin of ui.rs's
+# term module whose answers are the native module's
+# no-settings answers. Its audit scans the whole src/ tree
+# in code view: no tokio::net/process/signal/fs or
+# std::os::unix may survive outside a cfg span that guards
+# it out of the WASI build. Local gates: the 37-error wave
+# reproduced verbatim from a pristine run of this script,
+# then `cargo check --target wasm32-wasip1` AND
+# `--all-targets` CLEAN on the hand-built gate tree, native
+# check clean (gate-only manifest deltas, mirroring stage
+# 18), fixture suites for both new patchers, and the
+# patchers' output on a fresh tree byte-identical to the
+# gate tree. Pipeline #8's proof: the log passes
+# == case paths == (2 literals), == core wasi patches ==,
+# and == build == compiles siboot v0.22.1 itself.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -381,6 +421,20 @@ if grep -rq '\.\./SideInstaller/' "$WORK/core-crate" --include='Cargo.toml'; the
 fi
 echo "stage 15: core-crate sibling paths normalized to ../sideinstaller/"
 grep -rn 'path = "\.\./sideinstaller/' "$WORK/core-crate" --include='Cargo.toml' | sed 's/^/   /' || true
+# Stage 19 step 1: the same case mismatch lives in the copied
+# core-crate's SOURCES — main.rs's `mod apple_session;` (and
+# error_text.rs) resolve through #[path] literals spelling
+# ../../SideInstaller/... with a capital S; pipeline #7
+# stopped at exactly that error after stage 18 was proven.
+# ci/patch_case_paths.py normalizes the directory segments
+# of relative path literals (#[path] + include! family),
+# proves every rewritten literal's target exists, and fails
+# loudly on any surviving capital-case segment or unknown
+# case shape. Runs here, inside == overlay ==, so every
+# later step sees the final source paths.
+echo "== overlay: source case paths (stage 19 step 1) =="
+test -f "$ROOT/ci/patch_case_paths.py"
+python3 "$ROOT/ci/patch_case_paths.py" "$WORK/core-crate"
 cp "$ROOT/src/identity.rs" "$WORK/core-crate/src/identity.rs"
 # (main.rs / pipeline.rs replace their siboot counterparts during the
 #  porting stage; their step bodies call the same idevice/isideload
@@ -970,6 +1024,16 @@ python3 "$ROOT/ci/patch_tls_prep.py" "$WORK/core-crate"
 # fix site; B1 deferred — its rustls-rustcrypto dep belongs
 # to the generator heredoc above, not to a patcher rule.
 python3 "$ROOT/ci/patch_tls_prep.py" --defer-source-rules "$ROOT"
+
+echo "== core wasi patches (stage 19 step 2: the siboot core crate itself — rafiboot_net seam module, import cfg-splits, ctrl_c + read_pairing_file + bridge twins, web unix split, ui term WASI twin; full src/ audit) =="
+# Placement: immediately before == build ==, after every
+# earlier patcher, so the anchors are the final shapes and
+# no earlier step's input changes (pipeline #7's inputs up
+# to this point stay byte-identical). Under set -eu the
+# patcher's exit 2 stops the build HERE with the audit's
+# named site, not at a downstream rustc wall.
+test -f "$ROOT/ci/patch_core_wasi.py"
+python3 "$ROOT/ci/patch_core_wasi.py" "$WORK/core-crate"
 
 echo "== build =="
 cd "$WORK/core-crate"
