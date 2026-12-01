@@ -383,6 +383,24 @@
 # build is reproducible and upstream drift can no longer
 # move it. Bump a pin only together with a gate run
 # against the new tree.
+#
+# Stage 22 (this commit): std paths-API panics on
+# wasm32-wasip1 (rustc 1.100). Device proof (stage 21's
+# first full run): download + verify pass, the core
+# launches, then traps before step 1 —
+# std::env::split_paths is a panic stub in 1.100's std
+# (sys/paths/unsupported.rs) and web::available() calls
+# it on every full run wherever PATH is set (main, and
+# again in preflight). The same audit found
+# std::env::temp_dir() — an unconditional panic stub on
+# wasip1 (sys/paths/wasi.rs) — on the signing path
+# (isideload Application::new, reached with the IPA
+# file), and sign_app's tokio::task::spawn_blocking,
+# which can only fail there (no thread spawn on
+# wasip1). The new ci/patch_wasi_paths.py replaces all
+# three (local PATH splitter with std's exact unix
+# semantics; "/tmp" on wasi as upstream spells it;
+# inline extraction, the rafiboot_rt shim's port).
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -1056,6 +1074,11 @@ test -f "$ROOT/ci/patch_chunked_io.py"
 python3 "$ROOT/ci/patch_chunked_io.py" "$WORK/sideinstaller/rust-core/vendor/isideload"
 python3 "$ROOT/ci/patch_chunked_io.py" "$ROOT/vendor/isideload"
 
+echo "== wasi paths, vendor (stage 22: isideload Application::new temp_dir is a wasip1 panic stub and sign_app's spawn_blocking can only fail there — /tmp on wasi + inline extraction; see ci/patch_wasi_paths.py) =="
+test -f "$ROOT/ci/patch_wasi_paths.py"
+python3 "$ROOT/ci/patch_wasi_paths.py" "$WORK/sideinstaller/rust-core/vendor/isideload"
+python3 "$ROOT/ci/patch_wasi_paths.py" "$ROOT/vendor/isideload"
+
 echo "== tls prep patches (stage 13: A-series manifest rules in full; B1 full on core-crate only; B1-surface deferred; B2 in full on the vendor trees since stage 18) =="
 test -f "$ROOT/ci/patch_tls_prep.py"
 # Vendor trees: A1 (idevice own manifest) + A3 (isideload
@@ -1101,6 +1124,15 @@ echo "== chunked io, core (stage 21: the AFC upload loop streams each bundle fil
 # set -eu the patcher's exit 2 stops the build HERE.
 test -f "$ROOT/ci/patch_chunked_io.py"
 python3 "$ROOT/ci/patch_chunked_io.py" "$WORK/core-crate"
+
+echo "== wasi paths, core (stage 22: web::available split PATH with std::env::split_paths, a panic stub on wasip1 in rustc 1.100 — local splitter with std's exact unix semantics; see ci/patch_wasi_paths.py) =="
+# Placement: immediately after the chunked-io core run,
+# before == build == — web.rs is untouched by every
+# earlier patcher, so its anchors are the pristine
+# shapes. Under set -eu the patcher's exit 2 stops the
+# build HERE.
+test -f "$ROOT/ci/patch_wasi_paths.py"
+python3 "$ROOT/ci/patch_wasi_paths.py" "$WORK/core-crate"
 
 echo "== build =="
 cd "$WORK/core-crate"
