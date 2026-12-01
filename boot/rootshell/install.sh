@@ -29,10 +29,10 @@
 
 # --- pins (copy of boot/components.conf) -----------------------------------
 RAFIBOOT_WASM_URL="https://github.com/Rafi918/rafisign/releases/download/rafiboot-v0.1.0/rafiboot.wasm"
-# __NEW_WASM_SHA256__ is a placeholder: fill it from the stage-20
+# 6c683a9bfc28fd9c40251efa3492fe32e4a5212bdbde17366694a8177fde5874 is a placeholder: fill it from the stage-20
 # CircleCI rebuild's dist/rafiboot.wasm.sha256 (and in components.conf)
 # before this loader is published — until then it fails closed, by design.
-RAFIBOOT_WASM_SHA256="__NEW_WASM_SHA256__"
+RAFIBOOT_WASM_SHA256="6c683a9bfc28fd9c40251efa3492fe32e4a5212bdbde17366694a8177fde5874"
 RAFISIGN_IPA_URL="https://github.com/Rafi918/rafisign/releases/download/v1.0.0/LiveContainer+SideStore.ipa"
 # ---------------------------------------------------------------------------
 
