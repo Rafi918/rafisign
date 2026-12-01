@@ -92,8 +92,8 @@ nothing is ever silently skipped.
 Usage: patch_tls_prep.py [--allow-missing-seam]
                          [--defer-source-rules] <dir> [<dir> ...]
   Each dir is scanned recursively for the target manifests and
-  sources (target/, .git/ and .build/ are skipped). Files are
-  rewritten in place.
+  sources (target/, .git/ and .build/ directories BELOW each
+  scanned dir are skipped). Files are rewritten in place.
 
   --defer-source-rules (stage 13): the A-series manifest rules
   run in full, but the B-series source rules are NOT applied:
@@ -676,17 +676,28 @@ def process_tree(root, allow_missing_seam, res,
     # appear in several trees (vendored copy + submodule original);
     # every copy is processed, like ci/patch_wasm_port.py does.
     files = []
+    root_parts = root.parts
     for toml in sorted(root.rglob('Cargo.toml')):
-        # '.build' (stage 13): the build script's $WORK tree
-        # lives under the surface crate as .build/ and holds
-        # fresh clones of the upstream repos — including an
-        # unrelated crate also named "siboot" (the rootshell-
-        # side crate in FrizzleM/siboot, which this patcher
-        # must never touch). Trees meant for this patcher are
-        # passed explicitly, so skipping the build tree loses
-        # nothing.
-        if ('target' in toml.parts or '.git' in toml.parts
-                or '.build' in toml.parts):
+        # Skip target/, .git/ and .build/ directories BELOW the
+        # scanned root — judged on the root-RELATIVE parts
+        # (stage 16). The '.build' skip (stage 13) protects the
+        # surface scan: $WORK lives under the surface crate as
+        # .build/ and holds fresh clones of the upstream repos
+        # — including an unrelated crate also named "siboot"
+        # (the rootshell-side crate in FrizzleM/siboot, which
+        # this patcher must never touch). But the vendor and
+        # core-crate invocations pass roots that live INSIDE
+        # $WORK themselves, so testing the absolute path parts
+        # skipped every manifest they were pointed at and the
+        # step died with "no target manifests found" (CircleCI
+        # pipeline #4). Relative parts keep both behaviours:
+        # a root inside .build/ scans its own tree, while a
+        # .build/ BELOW a scanned root is still pruned whole.
+        rel_parts = toml.parts[len(root_parts):] \
+            if toml.parts[:len(root_parts)] == root_parts \
+            else toml.parts
+        if ('target' in rel_parts or '.git' in rel_parts
+                or '.build' in rel_parts):
             continue
         text = toml.read_text(encoding='utf-8')
         pkg = package_name(text)
