@@ -1,0 +1,231 @@
+"""RafiBoot's install line end to end, as a-Shell runs it — the
+rafiboot counterpart of the engine's tests/test_install.py (which is
+bound to siboot's own build module and texts, and stays vendored for
+the engine): install.sh piped into dash against a local server, a
+bad copy passed over for the next host, the pin checked in Python,
+the `rafiboot` command it leaves, `rafiboot update` onto a newer
+build, and rafiboot itself started from the command (its checklist,
+its page, a clean quit through the page).
+
+    /tmp/rb-venv/bin/python -I tests_rafiboot/test_install_line.py
+"""
+
+import hashlib
+import http.server
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+import zipfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import helpers  # noqa: E402
+
+ASHELL = helpers.ROOT
+
+
+def stamped_install_sh(sha):
+    with open(os.path.join(ASHELL, "install.sh"), encoding="utf-8") as f:
+        return re.sub(r"^SHA256=\w+$", "SHA256=" + sha, f.read(), flags=re.M).encode()
+
+
+def newer_zip(version):
+    """The built zip with another VERSION in rafiboot/__init__.py."""
+    src = os.path.join(ASHELL, "bin", "rafiboot.zip")
+    out = io.BytesIO()
+    with zipfile.ZipFile(src) as zin, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename == "rafiboot/__init__.py":
+                data = re.sub(rb'^VERSION = "[^"]+"', ('VERSION = "%s"' % version).encode(),
+                              data, flags=re.M)
+            info = zipfile.ZipInfo(item.filename, (2026, 1, 1, 0, 0, 0))
+            info.external_attr = 0o644 << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
+            zout.writestr(info, data, compresslevel=9)
+    data = out.getvalue()
+    return data, hashlib.sha256(data).hexdigest()
+
+
+class Site:
+    """Files under path prefixes, from a local server (as the
+    engine's test's Site)."""
+
+    def __init__(self):
+        self.files = {}
+        files = self.files
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                data = files.get(self.path)
+                self.send_response(200 if data is not None else 404)
+                self.send_header("Content-Length", str(len(data or b"")))
+                self.end_headers()
+                self.wfile.write(data or b"")
+
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = "http://127.0.0.1:%d" % self.httpd.server_address[1]
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def publish(self, prefix, zip_bytes, sha):
+        self.files[prefix + "/ashell/install.sh"] = stamped_install_sh(sha)
+        self.files[prefix + "/ashell/bin/rafiboot.zip"] = zip_bytes
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+@unittest.skipUnless(os.path.isfile(os.path.join(ASHELL, "bin", "rafiboot.zip")),
+                     "bin/rafiboot.zip not built yet")
+@unittest.skipUnless(shutil.which("dash"), "dash not available")
+class InstallLine(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(ASHELL, "bin", "rafiboot.zip"), "rb") as f:
+            cls.zip = f.read()
+        cls.sha = hashlib.sha256(cls.zip).hexdigest()
+        cls.site = Site()
+        cls.site.publish("", cls.zip, cls.sha)
+        cls.site.publish("/bad", cls.zip[:-200] + b"\0" * 200, cls.sha)
+        cls.bin = tempfile.mkdtemp(prefix="rafiboot-bin-")
+        shim = os.path.join(cls.bin, "python3")
+        with open(shim, "w") as f:
+            f.write('#!/bin/sh\nexec "%s" "$@"\n' % sys.executable)
+        os.chmod(shim, 0o755)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.site.close()
+
+    def env(self, home, base):
+        e = {k: v for k, v in os.environ.items()
+             if not k.startswith(("SIBOOT_", "RAFIBOOT_"))}
+        e.update(HOME=home, RAFIBOOT_BASE=base,
+                 PATH=self.bin + os.pathsep + os.environ["PATH"])
+        return e
+
+    def home(self):
+        home = tempfile.mkdtemp(prefix="rafiboot-home-")
+        os.makedirs(os.path.join(home, "Documents"))
+        return home
+
+    def install(self, home, base, no_start=True):
+        env = dict(self.env(home, base))
+        if no_start:
+            env["RAFIBOOT_NO_START"] = "1"
+        return subprocess.run(["/bin/dash"], input=stamped_install_sh(self.sha),
+                              capture_output=True, env=env, timeout=120)
+
+    def test_installs_checks_and_falls_over(self):
+        home = self.home()
+        r = self.install(home, self.site.url + "/bad " + self.site.url)
+        out = r.stdout.decode()
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        self.assertIn("is not the build this install line carries.", out)
+        self.assertIn("rafiboot 1.0.0 is installed.", out)
+        self.assertIn("Next time, just type rafiboot.", out)
+        docs = os.path.join(home, "Documents")
+        self.assertFalse(os.path.exists(os.path.join(docs, ".rafiboot", "install")))
+        app = os.path.join(docs, ".rafiboot", "app")
+        with open(os.path.join(app, "current")) as f:
+            self.assertEqual(f.read(), "rafiboot-%s.zip" % self.sha[:16])
+        command = os.path.join(docs, "bin", "rafiboot")
+        self.assertTrue(os.access(command, os.X_OK))
+        r = subprocess.run([sys.executable, command, "--version"], capture_output=True,
+                           text=True, env=self.env(home, self.site.url))
+        self.assertEqual(r.stdout.strip(), "rafiboot 1.0.0")
+
+        # Nothing that matches: nothing installed, and said so.
+        empty = self.home()
+        r = self.install(empty, self.site.url + "/bad " + self.site.url + "/none")
+        self.assertIn("Couldn't download rafiboot.", r.stdout.decode())
+        self.assertFalse(os.path.exists(os.path.join(empty, "Documents", "bin", "rafiboot")))
+
+    def test_update_to_a_newer_build(self):
+        home = self.home()
+        self.assertEqual(self.install(home, self.site.url).returncode, 0)
+        command = os.path.join(home, "Documents", "bin", "rafiboot")
+        r = subprocess.run([sys.executable, command, "update"], capture_output=True,
+                           text=True, env=self.env(home, self.site.url))
+        self.assertIn("هو الأحدث", r.stdout)
+        data, sha = newer_zip("9.9.9")
+        site = Site()
+        try:
+            site.publish("", data, sha)
+            r = subprocess.run([sys.executable, command, "update"], capture_output=True,
+                               text=True, env=self.env(home, site.url))
+            self.assertIn("تم التحديث إلى 9.9.9", r.stdout, r.stderr)
+        finally:
+            site.close()
+        app = os.path.join(home, "Documents", ".rafiboot", "app")
+        self.assertEqual(sorted(os.listdir(app)), ["current", "rafiboot-%s.zip" % sha[:16]])
+        r = subprocess.run([sys.executable, command, "--version"], capture_output=True,
+                           text=True, env=self.env(home, self.site.url))
+        self.assertEqual(r.stdout.strip(), "rafiboot 9.9.9")
+
+    def test_the_command_starts_rafiboot(self):
+        home = self.home()
+        self.assertEqual(self.install(home, self.site.url).returncode, 0)
+        command = os.path.join(home, "Documents", "bin", "rafiboot")
+        p = subprocess.Popen([sys.executable, "-u", command], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             env=self.env(home, self.site.url), text=True)
+        lines = []
+
+        def read():
+            for line in p.stdout:
+                lines.append(line.rstrip("\n"))
+
+        threading.Thread(target=read, daemon=True).start()
+
+        def wait_for(text, seconds=30):
+            end = time.monotonic() + seconds
+            while time.monotonic() < end:
+                if any(text in l for l in lines):
+                    return
+                time.sleep(0.1)
+            self.fail("no %r in %s" % (text, lines))
+
+        try:
+            wait_for("اضغط Return لفتح RafiBoot.")
+            p.stdin.write("\n")
+            p.stdin.flush()
+            time.sleep(1)
+            # The Local Network prompt may wait for a Return of its
+            # own in a sandbox; an extra empty line is a no-op later.
+            p.stdin.write("\n")
+            p.stdin.flush()
+            wait_for("RafiBoot يعمل في هذه النافذة.")
+            url = next(l for l in lines if l.startswith("http://127.0.0.1:"))
+            page = urllib.request.urlopen(url, timeout=10).read().decode("utf-8")
+            self.assertIn("<title>RafiSign — RafiBoot</title>", page)
+            state = json.loads(urllib.request.urlopen(url + "api/state", timeout=10).read())
+            self.assertEqual(state["version"], "1.0.0")
+            self.assertEqual(state["payload"]["name"], "RafiSign")
+            port = url.split(":")[2].split("/")[0]
+            req = urllib.request.Request(url + "api/action", data=b'{"action":"quit"}',
+                                         method="POST", headers={
+                                             "Content-Type": "application/json",
+                                             "Origin": "http://127.0.0.1:" + port})
+            self.assertEqual(json.loads(urllib.request.urlopen(req, timeout=10).read()), {"ok": True})
+            self.assertEqual(p.wait(20), 0)
+        finally:
+            if p.poll() is None:
+                p.kill()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>RafiSign — RafiBoot</title>
+<style>
+  :root{
+    --ivory:#faf5ea; --card:#fffdf6; --ink:#22301f; --muted:#6d7263;
+    --palm:#0b5d34; --palm2:#0e7a44; --clay:#bc5227; --line:#e4dcc8;
+    --ok:#0e7a44; --bad:#b3352b; --wait:#b07d1e;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{ --ivory:#141a13; --card:#1d261c; --ink:#f0ead6; --muted:#a9ad9c;
+           --palm:#2f9e63; --palm2:#35ad6d; --clay:#e07a45; --line:#39412f; }
+  }
+  *{ box-sizing:border-box; }
+  body{ margin:0; font:17px -apple-system,system-ui,"Segoe UI",sans-serif;
+        background:var(--ivory); color:var(--ink); padding:18px 16px 40px; }
+  header{ text-align:center; margin:8px 0 18px; }
+  .logo{ width:84px; height:84px; margin:0 auto 8px; border-radius:20px;
+         background:var(--palm); color:#fdf6dd; display:flex; align-items:center;
+         justify-content:center; font-size:44px; font-weight:800;
+         box-shadow:0 4px 14px rgba(0,0,0,.18); }
+  h1{ font-size:26px; margin:2px 0; }
+  .by{ color:var(--muted); font-size:14px; }
+  .dot{ display:inline-block; width:9px; height:9px; border-radius:50%;
+        background:#999; margin-inline-start:6px; vertical-align:middle; }
+  .dot.on{ background:var(--ok); } .dot.off{ background:var(--bad); }
+  .card{ background:var(--card); border:1px solid var(--line); border-radius:16px;
+         padding:16px; margin:12px 0; }
+  .card h2{ font-size:19px; margin:0 0 8px; }
+  .sub{ color:var(--muted); font-size:15px; line-height:1.5; }
+  button{ font:inherit; border:0; border-radius:12px; padding:13px 18px;
+          background:var(--palm); color:#fff; font-weight:700; width:100%;
+          margin-top:10px; cursor:pointer; }
+  button:active{ background:var(--palm2); }
+  button.ghost{ background:transparent; color:var(--palm); border:1.5px solid var(--palm); }
+  button.clay{ background:var(--clay); }
+  button.small{ width:auto; padding:8px 14px; font-size:15px; margin-top:6px; }
+  .steps{ list-style:none; margin:6px 0; padding:0; }
+  .steps li{ display:flex; gap:10px; align-items:flex-start; padding:7px 0;
+             border-bottom:1px dashed var(--line); }
+  .steps li:last-child{ border-bottom:0; }
+  .ic{ width:24px; height:24px; border-radius:50%; flex:0 0 24px; text-align:center;
+       line-height:24px; font-size:14px; background:#e8e2cf; color:var(--muted); }
+  li.done .ic{ background:var(--ok); color:#fff; }
+  li.active .ic{ background:var(--palm); color:#fff; }
+  li.waiting .ic{ background:var(--wait); color:#fff; }
+  li.failed .ic{ background:var(--bad); color:#fff; }
+  li.active .t, li.waiting .t{ font-weight:700; }
+  .bar{ height:8px; background:#e8e2cf; border-radius:4px; overflow:hidden; margin-top:8px; }
+  .bar i{ display:block; height:100%; background:var(--palm2); width:0; transition:width .3s; }
+  .err{ color:var(--bad); font-weight:700; }
+  .okmsg{ color:var(--ok); font-weight:700; }
+  .modal{ position:fixed; inset:0; background:rgba(20,26,18,.55); display:flex;
+          align-items:flex-end; justify-content:center; z-index:20; }
+  .sheet{ background:var(--card); width:100%; max-width:560px; border-radius:20px 20px 0 0;
+          padding:20px 18px 26px; max-height:88vh; overflow:auto; }
+  .sheet h2{ margin:0 0 8px; font-size:21px; }
+  .sheet ol, .sheet ul{ padding-inline-start:20px; line-height:1.7; }
+  .code{ font-size:40px; font-weight:800; letter-spacing:6px; text-align:center;
+         color:var(--palm); margin:10px 0; direction:ltr; }
+  input{ font:inherit; width:100%; padding:12px; border:1.5px solid var(--line);
+         border-radius:10px; margin-top:8px; background:var(--ivory); color:var(--ink); }
+  .x{ float:left; background:transparent; color:var(--muted); width:auto;
+      padding:4px 8px; margin:0; font-size:20px; }
+  #pipwrap{ position:absolute; width:2px; height:2px; overflow:hidden; opacity:.01; }
+  #pipwrap canvas, #pipwrap video{ width:2px; height:2px; }
+  .row{ display:flex; gap:8px; } .row button{ flex:1; }
+  .foot{ text-align:center; color:var(--muted); font-size:13px; margin-top:22px; }
+  [hidden]{ display:none !important; }
+</style>
+</head>
+<body>
+<div id="pipwrap" aria-hidden="true"><canvas id="pipcv" width="640" height="352"></canvas><video id="pipvid" muted playsinline webkit-playsinline autopictureinpicture></video></div>
+
+<header>
+  <div class="logo">R</div>
+  <h1>RafiSign</h1>
+  <div class="by">رافي رعد — DEV RAFI · dev-rafi.me</div>
+  <div class="sub" id="tunnel">الاتصال<span class="dot" id="tunneldot"></span></div>
+  <div class="sub" id="device"></div>
+</header>
+
+<div class="card" id="installcard">
+  <h2>تثبيت RafiSign</h2>
+  <div class="sub">يثبّت RafiSign على هذا الآيفون، موقّعاً بحساب Apple مالك،
+  وإعداداته جاهزة من الداخل — وبدون أي حاسبة.</div>
+  <button id="installbtn">تثبيت RafiSign</button>
+</div>
+
+<div class="card" id="installedcard" hidden>
+  <h2>RafiSign مثبّت</h2>
+  <div class="sub" id="installedinfo"></div>
+  <div class="row">
+    <button class="ghost" id="refreshbtn">تجديد</button>
+    <button class="ghost" id="openbtn">فتح RafiSign</button>
+  </div>
+</div>
+
+<div class="card" id="runcard" hidden>
+  <h2>التثبيت</h2>
+  <ul class="steps" id="steps"></ul>
+  <div class="sub" id="status"></div>
+  <div class="bar" id="barwrap" hidden><i id="bar"></i></div>
+  <div class="err" id="runerr"></div>
+  <div id="guidebox"></div>
+  <div class="okmsg" id="rundone"></div>
+  <div class="sub" id="runnotes"></div>
+  <div class="row" id="doneactions" hidden>
+    <button id="opendone">فتح RafiSign</button>
+    <button class="ghost" id="copycert" hidden>نسخ شهادة LiveContainer</button>
+  </div>
+  <div class="row">
+    <button class="clay" id="cancelbtn" hidden>إلغاء</button>
+    <button class="ghost" id="dismissbtn" hidden>تمام</button>
+  </div>
+</div>
+
+<div class="card" id="taskcard" hidden>
+  <h2 id="tasktitle"></h2>
+  <div class="sub" id="taskstatus"></div>
+  <div class="bar" id="taskbarwrap" hidden><i id="taskbar"></i></div>
+  <div class="err" id="taskerr"></div>
+  <div class="okmsg" id="taskresult"></div>
+  <div class="row">
+    <button class="clay" id="taskcancel" hidden>إلغاء</button>
+    <button class="ghost" id="taskdismiss" hidden>تمام</button>
+  </div>
+</div>
+
+<div class="card">
+  <h2>حول</h2>
+  <div class="sub" id="account"></div>
+  <div class="row">
+    <button class="ghost" id="updatebtn">البحث عن تحديث</button>
+    <button class="ghost" id="quitbtn">إغلاق RafiBoot</button>
+  </div>
+</div>
+
+<div class="foot">RafiBoot <span id="ver"></span></div>
+
+<div class="modal" id="modal" hidden><div class="sheet" id="sheet"></div></div>
+
+<script>
+"use strict";
+let S = null, boot = null, pollTimer = null, pipWanted = false, pipTick = 0;
+const $ = id => document.getElementById(id);
+const pipCv = $("pipcv"), pipVid = $("pipvid"), pipCtx = pipCv.getContext("2d");
+try { pipVid.srcObject = pipCv.captureStream(8); } catch (e) { /* no canvas PiP */ }
+
+async function act(action, extra, quiet) {
+  const body = Object.assign({action}, extra || {});
+  try {
+    const r = await fetch("api/action", {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const j = await r.json();
+    if (!j.ok && !quiet) flash(j.message || "حدث خطأ.");
+    return j;
+  } catch (e) { return {ok: false}; }
+}
+function flash(msg) { $("status").textContent = msg; }
+
+async function poll() {
+  let quick = false;
+  try {
+    const r = await fetch("api/state", {cache: "no-store"});
+    S = await r.json();
+    if (boot === null) boot = S.boot;
+    else if (S.boot !== boot) { location.reload(); return; }
+    repaint();
+    quick = !!(S.run && S.run.running) || !!S.question;
+  } catch (e) { /* the listener may be remade; keep polling */ }
+  pollTimer = setTimeout(poll, pipWanted ? 600 : quick ? 600 : 1500);
+}
+function pollSoon() { clearTimeout(pollTimer); pollTimer = setTimeout(poll, 80); }
+
+function repaint() {
+  $("ver").textContent = S.version || "";
+  const d = S.device || {};
+  $("tunneldot").className = "dot" + (d.vpn === true ? " on" : d.vpn === false ? " off" : "");
+  $("tunnel").firstChild.textContent = d.vpn === true ? "LocalDevVPN متصل" :
+                                       d.vpn === false ? "LocalDevVPN غير متصل" : "الاتصال";
+  $("device").textContent = d.name ? (d.name + (d.ios ? " · iOS " + d.ios : "")) : "";
+  const a = S.account || {};
+  $("account").textContent = a.email ? ("الحساب: " + a.email + (a.team_name ? " · " + a.team_name : "")) : "";
+
+  const inst = (S.installed || [])[0];
+  $("installedcard").hidden = !inst;
+  if (inst) {
+    const days = inst.expires ? Math.max(0, Math.round((inst.expires - Date.now()/1000) / 86400)) : null;
+    $("installedinfo").textContent = "الإصدار " + (inst.version || "") +
+      (days !== null ? " · تبقّى " + days + " يوماً على الشهادة" : "");
+    $("refreshbtn").onclick = () => act("refresh", {bundle_id: inst.bundle_id});
+  }
+
+  const run = S.run || {};
+  const showRun = run.running || (run.steps || []).some(s => s.state !== "pending") || run.error || run.done;
+  $("runcard").hidden = !showRun;
+  $("installcard").hidden = showRun && run.running;
+  $("steps").innerHTML = (run.steps || []).map(s =>
+    `<li class="${s.state}"><span class="ic">${{done:"✓",active:"…",waiting:"!",failed:"✗"}[s.state] || "·"}</span><span class="t">${s.title}</span></li>`).join("");
+  $("status").textContent = run.status || "";
+  $("barwrap").hidden = run.progress === null || run.progress === undefined;
+  if (run.progress !== null && run.progress !== undefined) $("bar").style.width = run.progress + "%";
+  $("runerr").textContent = run.error || "";
+  $("cancelbtn").hidden = !run.running;
+  $("dismissbtn").hidden = run.running || !(run.done || run.error);
+  const done = run.done;
+  $("rundone").textContent = done ? done.title : "";
+  $("runnotes").innerHTML = done ? (done.notes || []).map(n => "• " + n).join("<br>") +
+    (done.trust ? "<br>• ثق بالحساب في الإعدادات › عام › VPN وإدارة الجهاز، ثم افتح RafiSign." : "") : "";
+  $("doneactions").hidden = !done;
+  $("copycert").hidden = !(done && done.lc_certificate);
+  if (done && done.lc_certificate) $("copycert").onclick = () => act("copy", {text: done.lc_certificate});
+  const g = run.guide;
+  $("guidebox").innerHTML = g ? `<div class="sub"><b>${g.title}</b><ol>${(g.steps||[]).map(s => `<li>${s}</li>`).join("")}</ol></div>` +
+    (g.action ? `<button class="ghost" id="guideact">${g.action[0]}</button>` : "") : "";
+  if (g && g.action) $("guideact").onclick = () => act(g.action[1]);
+
+  const t = S.task;
+  $("taskcard").hidden = !t;
+  if (t) {
+    $("tasktitle").textContent = t.title || "";
+    $("taskstatus").textContent = t.status || "";
+    $("taskbarwrap").hidden = t.progress === null || t.progress === undefined;
+    if (t.progress !== null && t.progress !== undefined) $("taskbar").style.width = t.progress + "%";
+    $("taskerr").textContent = t.error || "";
+    $("taskresult").textContent = t.result || "";
+    $("taskcancel").hidden = !t.running;
+    $("taskdismiss").hidden = t.running;
+  }
+  renderQuestion();
+  pipWanted = !!(S.question && S.question.kind === "pairing") || !!S.pairing;
+  pipDraw();
+}
+
+let shownQ = 0;
+function renderQuestion() {
+  const q = S.question;
+  if (!q) { $("modal").hidden = true; shownQ = 0; return; }
+  if (shownQ === q.id) { if (q.kind === "pairing") renderPairingCode(); return; }
+  shownQ = q.id;
+  const sh = $("sheet");
+  const esc = s => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  let h = `<button class="x" id="qx">✕</button><h2>${esc(q.title)}</h2>`;
+  if (q.message) h += `<div class="sub">${esc(q.message)}</div>`;
+  if (q.steps && q.steps.length) h += `<ol>${q.steps.map(s => `<li>${esc(s)}</li>`).join("")}</ol>`;
+  if (q.notes && q.notes.length) h += `<ul>${q.notes.map(s => `<li>${esc(s)}</li>`).join("")}</ul>`;
+  if (q.kind === "pairing") {
+    h += `<div class="code" id="paircode"></div>`;
+    h += `<button id="qmain">${esc(q.button || "بدء الإقران")}</button>`;
+  } else if (q.kind === "signin") {
+    h += `<input id="qemail" type="email" dir="ltr" placeholder="Apple Account email" value="${esc(q.email)}">
+          <input id="qpass" type="password" dir="ltr" placeholder="Password">
+          <button id="qmain">تسجيل الدخول</button>`;
+  } else if (q.kind === "code") {
+    if (q.options && q.options.length)
+      h += q.options.map(o => { const v = o.split("\t")[0], l = o.split("\t")[1] || v;
+        return `<button class="ghost qopt" data-v="${esc(v)}">${esc(l)}</button>`; }).join("");
+    else h += `<input id="qcode" dir="ltr" inputmode="numeric" placeholder="000000"><button id="qmain">إرسال</button>`;
+  } else if (q.kind === "choice" || q.kind === "confirm") {
+    h += (q.options || []).map(o => `<button class="ghost qopt" data-v="${esc(o)}">${esc(o)}</button>`).join("");
+    if (q.button) h += `<button id="qmain">${esc(q.button)}</button>`;
+  } else if (q.kind === "guide") {
+    if (q.button) h += `<button id="qmain">${esc(q.button)}</button>`;
+  }
+  sh.innerHTML = h;
+  $("modal").hidden = false;
+  const answer = v => { act("answer", {id: q.id, value: v}); $("modal").hidden = true; shownQ = 0; pollSoon(); };
+  $("qx").onclick = () => answer(null);
+  const main = $("qmain");
+  if (main) main.onclick = () => {
+    if (q.kind === "pairing") { startPip(); answer(true); }
+    else if (q.kind === "signin") answer({email: $("qemail").value, password: $("qpass").value});
+    else if (q.kind === "code") answer($("qcode").value);
+    else answer(true);
+  };
+  sh.querySelectorAll(".qopt").forEach(b => b.onclick = () => answer(b.dataset.v));
+  if (q.kind === "pairing") renderPairingCode();
+}
+function renderPairingCode() {
+  const el = $("paircode");
+  if (el) el.textContent = S.pairing && S.pairing.code ? S.pairing.code : "······";
+}
+
+// The Picture in Picture: a canvas's picture, requested inside the
+// user's tap (the pairing's Start button), keeps a-Shell running
+// behind Settings and shows the code (the engine's way).
+function startPip() {
+  pipWanted = true; pipDraw();
+  try {
+    const p = pipVid.play();
+    if (p && p.catch) p.catch(() => {});
+    if (pipVid.requestPictureInPicture) pipVid.requestPictureInPicture().catch(() => {});
+  } catch (e) { /* the listener's self-check covers a stopped a-Shell */ }
+}
+function pipShown() {
+  return document.pictureInPictureElement === pipVid || pipVid.webkitPresentationMode === "picture-in-picture";
+}
+function pipDraw() {
+  const c = pipCtx; if (!c) return;
+  c.fillStyle = "#0b5d34"; c.fillRect(0, 0, 640, 352);
+  c.fillStyle = "#faf5ea"; c.textAlign = "center";
+  const code = S && S.pairing && S.pairing.code;
+  const run = S && S.run;
+  c.font = "700 44px -apple-system, sans-serif";
+  c.fillText("RafiBoot", 320, 84);
+  c.font = "700 120px -apple-system, sans-serif";
+  if (code) c.fillText(code, 320, 226);
+  else { c.font = "600 40px -apple-system, sans-serif";
+         c.fillText(run && run.status ? run.status : "…", 320, 210); }
+  c.font = "500 30px -apple-system, sans-serif";
+  c.fillText("رافي رعد — DEV RAFI", 320, 308);
+}
+setInterval(() => { if (pipWanted || ++pipTick % 4 === 0) pipDraw(); }, 250);
+setInterval(() => { if (pipWanted && pipVid.paused && !pipShown()) { const p = pipVid.play(); if (p && p.catch) p.catch(() => {}); } }, 1000);
+
+$("installbtn").onclick = () => act("install");
+$("cancelbtn").onclick = () => act("cancel");
+$("dismissbtn").onclick = () => act("dismiss");
+$("taskcancel").onclick = () => act("cancel_task");
+$("taskdismiss").onclick = () => act("dismiss");
+$("updatebtn").onclick = () => act("update");
+$("quitbtn").onclick = () => act("quit");
+$("openbtn").onclick = () => act("open_url", {url: "livecontainer://"});
+$("opendone").onclick = () => act("open_url", {url: "livecontainer://"});
+setInterval(() => { if (S && !document.hidden && !(S.run && S.run.running)) act("check", null, true); }, 30000);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { try { navigator.sendBeacon("api/hidden"); } catch (e) {} }
+  else pollSoon();
+});
+poll();
+</script>
+</body>
+</html>

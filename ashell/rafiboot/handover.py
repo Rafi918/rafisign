@@ -1,0 +1,97 @@
+"""Step 7's own writes, on the engine handover's shapes
+(siboot.handoff: the app's container over house_arrest, a write read
+back and compared before it's believed):
+
+* `RafiBootHandover.json` — the single-sign-in seed (design:
+  single-signin-handover.md §2.3, format version 1), placed in the
+  guest's own Documents (`Documents/SideStore/Documents/` inside
+  RafiSign's container, the same vend the pairing placement uses).
+  The session token Apple returned, the team, and the very
+  certificate RafiSign was signed with — and, by design, NO password
+  and NO anisette adi.pb (the guest fetches its own anisette per
+  session). RafiSign's import hook consumes it once and deletes it.
+  The stock `Account.sideconf` channel is deliberately NOT used
+  (design §2.4: its consumer prompts, and it carries no session).
+
+* The phase-8 anisette identity, re-asserted in the handed-over
+  SideStore preferences after the engine's handover wrote them, so
+  the values RafiSign pre-applies (payload.ANISETTE_*) are the ones
+  in place whichever writer runs last.
+"""
+
+import base64
+import json
+import time
+import uuid
+
+from siboot import handoff
+from siboot.device import services
+from siboot.log import line as log
+from siboot.sign import p12
+
+from . import payload
+
+SEED_NAME = "RafiBootHandover.json"
+# Where the seed goes, guest-home relative (design §2.2): the guest's
+# Documents inside the host container.
+SEED_DIR = "Documents/SideStore/Documents/"
+
+
+def seed_json(account, team, cert, udid, server):
+    """The seed as a JSON string (format version 1, design §2.3).
+    `account` is the engine's saved sign-in (apple.gsa.Account),
+    `team` the portal team that signed, `cert` the certificate
+    RafiSign was signed with. Field names and types are the design's;
+    values are per-run and never logged."""
+    data = p12.pkcs12(cert.der, cert.key, cert.machine_id, "rafiboot")
+    doc = {
+        "version": "1",
+        "runId": uuid.uuid4().hex,
+        "createdAt": int(time.time()),
+        "email": (account.email or "").lower(),
+        "adsid": account.adsid,
+        "xcodeToken": account.xcode_token,
+        "tokenExpires": int(account.xcode_expiry_ms // 1000) if account.xcode_expiry_ms else 0,
+        "team": {"identifier": team.id, "name": team.name,
+                 "type": "free" if team.free else "paid"},
+        "certificate": {"p12Base64": base64.b64encode(data).decode(),
+                        "p12Password": cert.machine_id,
+                        "serial": cert.serial,
+                        "expiresAt": int(cert.expires) if cert.expires else 0},
+        "anisetteServer": server,
+        "deviceUDID": udid,
+    }
+    return json.dumps(doc, separators=(",", ":"))
+
+
+def _assert_phase8(prefs):
+    """The phase-8 values, in SideStore's preferences (cf. the engine's
+    handoff.sidestore_anisette, with RafiSign's pinned client info)."""
+    prefs["useOnDeviceAnisette"] = payload.ON_DEVICE_ANISETTE
+    prefs["disableAnisetteRotation"] = not payload.ANISETTE_ROTATION
+    prefs["menuAnisetteURL"] = payload.ANISETTE_SERVER
+    prefs["customAnisetteClientInfo"] = payload.ANISETTE_CLIENT_INFO
+    prefs["customAnisetteUserAgent"] = payload.ANISETTE_USER_AGENT
+    prefs["isPairingReset"] = False
+    prefs["activePairingProtocol"] = "rppairing"
+
+
+def place_seed(session, bundle_id, account, team, cert, udid, server):
+    """Writes the seed into the just-installed app's container and
+    re-asserts the phase-8 preferences. Raises on failure: the seed
+    is the sign-in, and a silent miss would surface as a second
+    sign-in on first launch."""
+    afc, whole = handoff._container(session, bundle_id)
+    try:
+        path = handoff.vended(SEED_DIR + SEED_NAME, whole)
+        if path is None:
+            raise services.ServiceError("RafiSign's Documents can't be reached")
+        handoff.write_checked(afc, path, seed_json(account, team, cert, udid, server).encode())
+        log("handover: the sign-in seed is in place (%s)" % path)
+        prefs = handoff.vended(
+            "Documents/SideStore/Library/Preferences/com.SideStore.SideStore.plist", whole)
+        if prefs:
+            handoff.update_plist(afc, prefs, _assert_phase8)
+            log("handover: the phase-8 anisette identity is set")
+    finally:
+        afc.close()

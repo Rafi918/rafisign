@@ -1,0 +1,34 @@
+"""The one payload RafiBoot installs: RafiSign itself.
+
+Release v1.0.0 of Rafi918/rafisign, asset name exactly as the release
+carries it (the loaders have always expected this name). The SHA-256
+is the phase-8 verified build; step 1 checks every download against
+it before anything signs.
+"""
+
+IPA_URL = "https://github.com/Rafi918/rafisign/releases/download/v1.0.0/LiveContainer+SideStore.ipa"
+IPA_SHA256 = "d78d09b5d39299fbc32ec0659b5cb50e414680f5e91980e6a8cd5fe5f675a9f6"
+IPA_NAME = "LiveContainer+SideStore.ipa"
+# The kept copy's name in the downloads folder (catalog.downloads_dir()).
+KEPT_NAME = "RafiSign.ipa"
+
+# The payload's own bundle identifier (the host app inside the IPA, as
+# the fork ships it). The installed identifier is this with the team
+# after it; step 7 verifies the installed one (install.Prepared's
+# bundle_id) in the device's installed-apps lookup.
+BUNDLE_ID = "me.dev-rafi.rafisign"
+
+# The anisette identity the sign-in presents — the same one RafiSign
+# pre-applies inside itself (phase 8), so Apple sees one consistent
+# client for the account: the "SideStore (New)" server, on-device
+# anisette off, auto-rotation off, and this client info (X-Mme-Client-
+# Info is akd, never Xcode — Apple answers Xcode with 503). The boot's
+# own sign-in is pointed at the server (apple.anisette.choose) when
+# rafiboot starts; step 7 re-asserts these values in the handed-over
+# preferences, so they hold whichever of the handover or RafiSign's
+# first-launch seeding writes last.
+ANISETTE_SERVER = "https://new.ani.sidestore.io"
+ANISETTE_CLIENT_INFO = "<MacBookPro13,3> <Mac OS X;10.12.6;16G29> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+ANISETTE_USER_AGENT = "AuthKit/1 (Macintosh; OS X 10.12.6) (com.apple.akd/1.0)"
+ON_DEVICE_ANISETTE = False
+ANISETTE_ROTATION = False
