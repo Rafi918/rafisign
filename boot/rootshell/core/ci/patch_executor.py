@@ -15,6 +15,24 @@ wasm32-wasip1 with tokio constrained to the wasm feature set
         A bare #[tokio::main] needs no edit: with rt-multi-thread
         absent from the graph it already expands to current_thread;
         it is audited and counted, not touched.)
+  E1b #[tokio::test(flavor = "multi_thread", ...)]
+        -> #[tokio::test(flavor = "current_thread", ...)]
+        (stage 14: the same flavor swap as E1, for test
+        attributes — worker_threads = N is dropped for the same
+        reason. Build #12's executor step completed cleanly and
+        then the post-patch audit died on exactly this shape,
+        eleven-plus sites of it in siboot core-crate test code
+        (src/fake_iphone.rs, src/pairing.rs): the tokens are
+        test-only, but the audit's zero-remnant rule is absolute
+        and is NOT weakened for them — the attributes are ported
+        instead. The pass is whole-text over the code view (the
+        E6 machinery), so single-line and multi-line argument
+        lists are both handled when their span can be proven;
+        argument order does not matter and unrelated arguments
+        are preserved verbatim. A `flavor = "multi_thread"`
+        anywhere else — another attribute, a macro call, plain
+        code — is not this rule's shape: it is left in place
+        and the post-patch audit refuses it, site named.)
   E2  tokio::runtime::Builder::new_multi_thread()
       Builder::new_multi_thread()            (unqualified form)
         -> the same path with new_current_thread()
@@ -96,6 +114,9 @@ UNHANDLED sites fail the run (exit 2), each named with file + line:
     runtime it panics anyway: it must be hand-ported;
   * a multi-line #[tokio::main(...)] attribute (the transform is
     line-based by design; a split attribute is a manual fix);
+  * a #[tokio::test(...)] attribute whose argument span cannot
+    be proven in the code view (unbalanced delimiters, no `]`
+    after the argument list, more than one flavor argument);
   * any `multi_thread` / `new_multi_thread` token left in code
     position after the transforms (post-patch audit).
 
@@ -753,6 +774,104 @@ def xform_block_in_place(text, res):
     return text
 
 
+RE_TEST_ATTR_OPEN = re.compile(r"#\[\s*tokio::test\s*\(")
+
+
+def _split_view_args(view, a, b):
+    """Split view[a:b] on top-level commas; return (start, end)
+    spans. Strings and comments are blank in the code view, so
+    the delimiter depth counted here is exact for valid Rust —
+    a comma inside a string or comment never splits."""
+    parts = []
+    depth = 0
+    start = a
+    for i in range(a, b):
+        ch = view[i]
+        if ch in _OPEN_TO_CLOSE:
+            depth += 1
+        elif ch in _CLOSE_TO_OPEN:
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append((start, i))
+            start = i + 1
+    parts.append((start, b))
+    return parts
+
+
+def xform_test_attrs(text, res):
+    """E1b: port every provable #[tokio::test(flavor =
+    "multi_thread", ...)] attribute in `text`.
+
+    Whole-text pass over the code view, one attribute per pass
+    + rescan (the E6 discipline). Attributes whose flavor is
+    not multi_thread are left byte-identical. An attribute
+    whose span cannot be proven appends one res.unhandled
+    entry and stops E1b for this file.
+    """
+    for _pass in range(10000):
+        view = code_view(text)
+        transformed = False
+        for cand in RE_TEST_ATTR_OPEN.finditer(view):
+            attr_start = cand.start()
+            line_no = text.count("\n", 0, attr_start) + 1
+            orig_line = text.split("\n")[line_no - 1].strip()
+
+            def refuse(desc):
+                res.unhandled.append(
+                    (line_no,
+                     "#[tokio::test(...)] attribute (E1b): " + desc,
+                     orig_line))
+                return text
+
+            paren = cand.end() - 1  # the '(' ending the match
+            close = find_matching(view, paren)
+            if close is None:
+                return refuse("the argument list's closing ')' "
+                              "cannot be proven; hand-port")
+            r = _skip_ws(view, close)
+            if r >= len(view) or view[r] != "]":
+                return refuse("no ']' after the argument list — "
+                              "the shape cannot be proven; "
+                              "hand-port")
+            kept = []
+            flavor_seen = 0
+            worker_seen = 0
+            for a, b in _split_view_args(view, paren + 1, close - 1):
+                part = text[a:b].strip()
+                if not part:
+                    continue
+                if RE_FLAVOR_MT.fullmatch(part):
+                    flavor_seen += 1
+                    kept.append('flavor = "current_thread"')
+                elif RE_WORKER_THREADS.fullmatch(part):
+                    worker_seen += 1
+                else:
+                    kept.append(part)
+            if flavor_seen == 0:
+                continue  # not a multi_thread site; untouched
+            if flavor_seen > 1:
+                return refuse("more than one flavor argument — "
+                              "the shape cannot be proven; "
+                              "hand-port")
+            text = text[:attr_start] \
+                + "#[tokio::test(%s)]" % ", ".join(kept) \
+                + text[r + 1:]
+            res.changes.append(
+                ("E1b", line_no,
+                 'test attribute flavor "multi_thread" -> "current_thread"'))
+            if worker_seen:
+                res.changes.append(
+                    ("E1b", line_no,
+                     "test attribute worker_threads dropped "
+                     "(multi_thread only)"))
+            transformed = True
+            break
+        if not transformed:
+            return text
+    raise PatchError("E1b: more than 10000 #[tokio::test] "
+                     "sites in one file — refusing to continue")
+
+
 def process_file(path):
     with open(path, "r", encoding="utf-8") as fh:
         text = fh.read()
@@ -766,6 +885,10 @@ def process_file(path):
     # "unchanged" and never be written.)
     orig_text = text
     text = xform_block_in_place(text, res)
+    # --- E1b next: the whole-text #[tokio::test] flavor pass
+    # (disjoint shapes from E6; runs before the line loop so the
+    # loop and the audit only ever see ported attributes).
+    text = xform_test_attrs(text, res)
     lines = text.split("\n")
     needs_shim = "crate::rafiboot_rt::" in text
 
