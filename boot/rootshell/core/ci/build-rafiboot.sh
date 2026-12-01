@@ -64,6 +64,21 @@
 # two crates to a DIFFERENT target — with both targets printed.
 # The marker comment marks merged sections too, so re-runs stay
 # no-ops.
+# Port round 6 (stage 10) prepares the socket2 frontier. Build #8
+# (6b0e4bcbae3def2365e76fa2, commit b388b4d): the surgery cleared
+# BOTH graphs' provider trees and tokio v1.53.1 COMPILED — the
+# wall from builds #2-#7 is down — and compilation stopped at
+# socket2 v0.6.5, whose sys module does not exist for
+# wasm32-wasip1. Three changes, no blind socket2 fix: (1) the
+# diagnosis now prints socket2's inverted + feature trees in both
+# graphs, so the next round designs from its actual parent chain;
+# (2) the patcher gained a rewrite spec rule that unifies graph
+# A's idevice (build #8 still resolved a second, registry idevice
+# 0.1.68 through the vendored isideload's own version spec — see
+# ci/patch_wasm_port.py round 5); (3) the surgery offender list is
+# now THE single list (SURGERY_OFFENDERS below): adding a crate
+# name there is the only change needed to copy + patch + wire it
+# the same way, per graph, at its lock-resolved version.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -216,7 +231,7 @@ lto = false
 MANIFEST_EOF
 echo "final manifest written: $ROOT/Cargo.toml"
 
-echo "== graph surgery (round 5: [patch.crates-io] for reqwest + hyper-util) =="
+echo "== graph surgery (rounds 5-6: [patch.crates-io] for the offender list) =="
 # Stage 8 — designed from build #6's == graph diagnosis == trees
 # (build 6b0e4687ae3def2365e76e17, commit e9f18ff). The vendored
 # manifests are clean, but two crates.io crates still poison both
@@ -250,16 +265,32 @@ echo "== graph surgery (round 5: [patch.crates-io] for reqwest + hyper-util) =="
 # no-ops). Exit 5 remains for a genuine key conflict only —
 # upstream already patching reqwest or hyper-util to a DIFFERENT
 # target — with both targets printed.
-PATCH_CRATES="reqwest hyper-util"
+# Stage 10: SURGERY_OFFENDERS is THE offender list — the single
+# place a crates.io crate is named for surgery. Adding a name here
+# is the ONLY change needed: for each graph the step resolves the
+# crate's version(s) from that graph's Cargo.lock, copies the
+# pristine registry source, runs the patcher over the copy, and
+# wires it in via [patch.crates-io] (merge-aware, stage 9). The
+# list is deliberately NOT extended blind: socket2 joins it only
+# once a diagnosis names its parent chain and the fix shape
+# (feature cut, version pin, or source stub) is known. If a graph
+# ever resolves SEVERAL versions of one offender, [patch.crates-io]
+# can name the crate only once — the highest version is wired and
+# the rest are printed as a warning and stay registry copies for
+# that build; the same build's diagnosis shows whether they still
+# feed the graph.
+SURGERY_OFFENDERS="reqwest hyper-util"
 PATCHDIR="$WORK/patch-crates"
 mkdir -p "$PATCHDIR"
 
-lock_version() { # lock_version <lockfile> <crate>
+lock_versions() { # lock_versions <lockfile> <crate>
+  # Every version of <crate> resolved in the lockfile, in lock
+  # order (cargo writes [[package]] entries name- then
+  # version-sorted, so the LAST line is the highest version).
   awk -v want="$2" '
-    /^\[\[package\]\]/ { name=""; ver="" }
+    /^\[\[package\]\]/ { name="" }
     /^name = /    { gsub(/"/, "", $3); name=$3 }
-    /^version = / { gsub(/"/, "", $3); ver=$3;
-                    if (name == want) { print ver; exit } }
+    /^version = / { gsub(/"/, "", $3); if (name == want) print $3 }
   ' "$1"
 }
 
@@ -380,13 +411,26 @@ io_surgery() { # io_surgery <label> <graph-dir> <manifest> <path-style>
   _marker2="# by ci/patch_wasm_port.py — see == graph surgery == in the build log."
   _entries="$WORK/.surgery-entries.tmp"
   : > "$_entries"
-  for _crate in $PATCH_CRATES; do
-    _ver="$(lock_version "$_dir/Cargo.lock" "$_crate")"
-    if [ -z "$_ver" ]; then
+  for _crate in $SURGERY_OFFENDERS; do
+    _vers="$(lock_versions "$_dir/Cargo.lock" "$_crate")"
+    if [ -z "$_vers" ]; then
       echo "ERROR: $_crate not found in $_dir/Cargo.lock — build #6's" >&2
       echo "       diagnosis says it must be in this graph; refusing" >&2
       echo "       to continue on a guess." >&2
       exit 5
+    fi
+    # One [patch.crates-io] entry per crate name: with several
+    # resolved versions, wire the highest (last in lock order) and
+    # put the rest on the record — they stay registry copies for
+    # this build, and the diagnosis below shows whether they
+    # still feed the graph.
+    _ver="$(printf '%s\n' "$_vers" | tail -n 1)"
+    _nvers="$(printf '%s\n' "$_vers" | grep -c '')"
+    if [ "$_nvers" -gt 1 ]; then
+      echo "   WARNING: $_crate resolves to $_nvers versions in this graph:"
+      printf '%s\n' "$_vers" | sed 's/^/     - /'
+      echo "     wiring the highest ($_ver) via [patch.crates-io];"
+      echo "     the others stay registry copies for this build."
     fi
     _dest="$(patch_io_crate "$_crate" "$_ver")"
     if [ "$_style" = "rel" ]; then
@@ -488,6 +532,14 @@ echo "== graph diagnosis (report only: post-surgery proof) =="
 # wasm five (sync, macros, io-util, rt, time; tokio-internal
 # feature plumbing such as bytes-via-io-util rides inside io-util
 # and is expected, not a leak).
+# Stage 10: socket2 joins both tree sets. Build #8 cleared the
+# provider trees and compiled tokio, then stopped at socket2
+# v0.6.5 (no sys module for wasm32-wasip1) — but nothing yet names
+# socket2's parents or who enables its features. Its inverted tree
+# + feature tree, in both graphs, are the input that decides the
+# fix shape (a feature cut if a proxy / client-legacy path pulls
+# it, a version pin, or a source stub) and whether it joins
+# SURGERY_OFFENDERS above.
 DIAG_TMP="$WORK/graph-diagnosis.txt"
 {
   echo "graph diagnosis (stage 7+, report only — post-surgery proof since stage 8)"
@@ -511,13 +563,13 @@ diag_graph() {
     cargo fetch --target wasm32-wasip1 >> "$DIAG_TMP" 2>&1 || \
       cargo fetch >> "$DIAG_TMP" 2>&1 || \
       echo "(cargo fetch failed in $_dir — trees below may be partial)" >> "$DIAG_TMP"
-    for _spec in aws-lc-sys aws-lc-rs ring; do
+    for _spec in aws-lc-sys aws-lc-rs ring socket2; do
       echo "" >> "$DIAG_TMP"
       echo "--- cargo tree -i $_spec ---" >> "$DIAG_TMP"
       cargo tree -i "$_spec" >> "$DIAG_TMP" 2>&1 || \
         echo "(no '$_spec' in this graph, or tree failed — output above)" >> "$DIAG_TMP"
     done
-    for _spec in tokio rustls rcgen; do
+    for _spec in tokio rustls rcgen socket2; do
       echo "" >> "$DIAG_TMP"
       echo "--- cargo tree -e features -i $_spec ---" >> "$DIAG_TMP"
       cargo tree -e features -i "$_spec" >> "$DIAG_TMP" 2>&1 || \

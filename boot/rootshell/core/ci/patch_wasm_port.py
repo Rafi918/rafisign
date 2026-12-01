@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""patch_wasm_port.py — RafiBoot CI overlay patcher, port rounds 1–4.
+"""patch_wasm_port.py — RafiBoot CI overlay patcher, port rounds 1–5.
 
 Deterministically rewrites Cargo.toml files in the CI overlay trees so
 the wasm32-wasip1 build can proceed past the blockers Codemagic
@@ -111,6 +111,32 @@ two of them expose blind spots the first three rounds shared:
     call sites that used the connect API are the next round's work;
     this round is graph level only.
 
+Round 5 (stage 10, designed from Codemagic build #8,
+6b0e4bcbae3def2365e76fa2, commit b388b4d). The surgery cleared the
+core-crate graph completely — provider trees empty, tokio compiled
+— but graph A (our generated manifest) still resolved aws-lc,
+because the vendored isideload declares its OWN idevice dependency
+as a crates.io version spec, so cargo resolved a SECOND idevice
+(v0.1.68, registry, defaults ON — its "aws-lc" forwarder live)
+alongside our vendored v0.1.63 path copy. A targeted spec
+REPLACEMENT rule (REWRITE_SPEC_RULES) now applies inside
+isideload's manifest only: its idevice spec — entry or table form,
+renamed or not — is rewritten to the vendored sibling path copy
+(path = "../idevice", the sibling layout of SideInstaller's
+rust-core/vendor tree, identical in both trees the patcher scans)
+with default-features = false and exactly the nine design features
+our generated manifest requests. version / git keys are dropped: a
+path spec carries no version requirement, so no version conflict
+with the vendored copy can arise at resolution (API drift between
+0.1.68 and 0.1.63, if any, is source work and will surface as named
+compile errors, not a resolver fight). Any "<dep>/default" forward
+to idevice in isideload's [features] is dropped with it — that
+forward is the one cargo mechanism that would silently re-enable
+the defaults the rewritten spec turns off. The verifier mirrors
+the rule exactly, in isideload's manifest only; every other
+manifest's idevice spec (core-crate's path spec above all) is
+untouched by both sides.
+
 Rules of the house (same as the rest of the overlay): every rewrite is
 deterministic and idempotent, every change is reported, and anything
 the patcher cannot parse or cannot prove clean FAILS the build —
@@ -163,6 +189,35 @@ PROVIDER_FEATURES = {"aws_lc_rs", "aws-lc-rs", "ring"}
 #   until a provider feature is separately enabled.
 FORCED_SPEC_RULES = {
     "tokio-tungstenite": {"drop_features": {"connect"}},
+}
+# Round 5 (stage 10): targeted spec REPLACEMENT rules. A spec for
+# the named crate, appearing in the manifest of ONE specific package
+# ("manifest_package"), is rewritten wholesale to a vendored path
+# spec: path + default-features = false + exactly the listed
+# features; version / git / branch / tag / rev keys are dropped (a
+# path spec has no version requirement to conflict with the
+# vendored copy); all other keys (optional, target, ...) are
+# preserved in order. The verifier mirrors the rule exactly, in
+# that one manifest only.
+#   idevice in isideload's manifest — build #8's graph A resolved
+#   a second, registry idevice (0.1.68, defaults on, aws-lc
+#   forwarder live) through isideload's version spec, next to our
+#   vendored 0.1.63. "../idevice" is the sibling path in
+#   SideInstaller's rust-core/vendor layout, which is the layout
+#   of every tree the patcher scans. The nine features are the
+#   CORE.md design set the generated manifest requests (build
+#   script heredoc) — keep the two in sync.
+IDEVICE_DESIGN_FEATURES = [
+    "remote_pairing", "tunnel_tcp_stack", "rsd", "xpc", "tcp",
+    "afc", "installation_proxy", "house_arrest", "amfi",
+]
+REWRITE_SPEC_RULES = {
+    "idevice": {
+        "manifest_package": "isideload",
+        "path": "../idevice",
+        "features": IDEVICE_DESIGN_FEATURES,
+        "drop_keys": {"version", "git", "branch", "tag", "rev"},
+    },
 }
 # rustls 0.23: default = ["aws_lc_rs", "logging", "std", "tls12"].
 # When we force default-features off, these benign defaults are
@@ -500,6 +555,30 @@ def resolve_dep(name, dep_map):
     return dep_map.get(name, name)
 
 
+def manifest_package_name(lines):
+    """The manifest's own [package] name, or None. Targeted rules
+    (REWRITE_SPEC_RULES) key on it: they apply inside one specific
+    crate's manifest and nowhere else. Lenient like collect_dep_map:
+    an unparseable name yields None and the strict passes simply
+    never see the rule fire."""
+    in_pkg = False
+    for line in lines:
+        code = strip_comment(line)
+        if code.strip().startswith("["):
+            hm = HEADER_RE.match(code)
+            in_pkg = bool(hm) and hm.group("name").strip() == "package"
+            continue
+        if in_pkg:
+            m = ENTRY_RE.match(code)
+            if m and m.group("key").strip('"') == "name":
+                try:
+                    _e, vtext = value_span([line], 0)
+                    return parse_string(vtext)
+                except PatchError:
+                    return None
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Feature transforms
 # ---------------------------------------------------------------------------
@@ -609,6 +688,7 @@ class FileResult:
         self.features_scrubbed = 0
         self.features_dropped = 0
         self.forced_specs = 0
+        self.rewritten_specs = 0
         self.warnings = []
 
 
@@ -755,7 +835,36 @@ def xform_forced_spec(value_text, ctx, res, crate):
     return (fmt_inline_table(pairs) if changed else value_text), changed
 
 
-def xform_table_section(crate, kv_lines, ctx, res):
+def xform_rewrite_spec(value_text, ctx, res, crate):
+    """Apply REWRITE_SPEC_RULES[crate] to an inline dep spec:
+    replace it with the rule's vendored path spec (path,
+    default-features = false, exactly the rule's features). The
+    rule's drop_keys (version / git / ...) are removed — a path
+    spec carries no version requirement — and every other key is
+    preserved verbatim, in order, after the canonical three.
+    Returns (new_text, changed); a spec already in canonical form
+    renders byte-identical and reports no change."""
+    rule = REWRITE_SPEC_RULES[crate]
+    v = value_text.strip()
+    old_pairs = []
+    if v.startswith("{"):
+        old_pairs = parse_inline_table(v, ctx)
+    # A bare string spec is a pure version requirement: nothing in
+    # it survives the replacement (its version is a drop_key).
+    kept = [[k, val] for k, val in old_pairs
+            if k not in rule["drop_keys"]
+            and k not in ("path", "default-features", "features")]
+    new_pairs = [["path", f'"{rule["path"]}"'],
+                 ["default-features", "false"],
+                 ["features", fmt_array(rule["features"])]] + kept
+    new_text = fmt_inline_table(new_pairs)
+    if new_text == v:
+        return value_text, False
+    res.rewritten_specs += 1
+    return new_text, True
+
+
+def xform_table_section(crate, kv_lines, ctx, res, mpkg=None):
     """Rewrite a [dependencies.<crate>] table section's kv lines.
     Returns new list of lines, or None to delete the section."""
     # Parse kv entries (features may span lines).
@@ -806,6 +915,37 @@ def xform_table_section(crate, kv_lines, ctx, res):
     if pkg_raw is not None:
         crate = parse_string(pkg_raw)
     if crate not in TARGET_CRATES:
+        if crate in REWRITE_SPEC_RULES and \
+                mpkg == REWRITE_SPEC_RULES[crate]["manifest_package"]:
+            # Rewrite spec rule, table form (round 5): replace the
+            # spec with the vendored path copy — drop version / git
+            # keys, set path + default-features = false + exactly
+            # the rule's features; every other key is preserved.
+            # (The verifier mirrors this exactly.)
+            rule = REWRITE_SPEC_RULES[crate]
+            _before = len(entries)
+            entries[:] = [e for e in entries
+                          if e[0] not in rule["drop_keys"]]
+            if len(entries) != _before:
+                state["changed"] = True
+            praw = get("path")
+            if praw is None or parse_string(praw) != rule["path"]:
+                set_entry("path", f'"{rule["path"]}"')
+            if (get("default-features") or "").strip() != "false":
+                set_entry("default-features", "false")
+            fraw = get("features")
+            if fraw is None or \
+                    parse_string_array(fraw, ctx) != rule["features"]:
+                set_entry("features", fmt_array(rule["features"]))
+            if state["changed"]:
+                res.rewritten_specs += 1
+                res.actions.append(
+                    f"{ctx}: [{crate}] table spec rewritten to the "
+                    f"vendored path copy ({rule['path']}, "
+                    "default-features off, design features) "
+                    "(rewrite spec rule)")
+                return [ln for e in entries for ln in e[2]]
+            return kv_lines
         if crate in FORCED_SPEC_RULES:
             # Forced spec rule, table form: default-features off,
             # rule features + provider features dropped. (The
@@ -908,7 +1048,7 @@ def xform_table_section(crate, kv_lines, ctx, res):
     return kv_lines
 
 
-def xform_features_section(buf, path, line_base, dep_map, res):
+def xform_features_section(buf, path, line_base, dep_map, res, mpkg=None):
     """Rewrite a whole [features] section as a graph.
 
     buf: the section's lines (after the header). line_base: 0-based
@@ -952,6 +1092,24 @@ def xform_features_section(buf, path, line_base, dep_map, res):
             continue
         key, items = ch[1], ch[2]
         new_items, dropped = scrub_feature_forwards(items, dep_map)
+        # Round 5: in the one manifest a rewrite rule targets, a
+        # "<dep>/default" forward to the rewritten crate would
+        # silently re-enable the defaults its new path spec turns
+        # off — drop it like any other defeated switch.
+        if mpkg is not None:
+            kept = []
+            for it in new_items:
+                if "/" in it and not it.startswith("dep:"):
+                    _dep, _feat = it.split("/", 1)
+                    _rdep = resolve_dep(_dep, dep_map)
+                    if _feat == "default" and \
+                            _rdep in REWRITE_SPEC_RULES and \
+                            mpkg == REWRITE_SPEC_RULES[_rdep][
+                                "manifest_package"]:
+                        dropped.append(it)
+                        continue
+                kept.append(it)
+            new_items = kept
         if dropped:
             res.features_scrubbed += 1
             res.actions.append(
@@ -1019,6 +1177,7 @@ def process_text(text, path):
     lines = text.split("\n")
     res = FileResult(path)
     dep_map = collect_dep_map(lines)
+    mpkg = manifest_package_name(lines)
     out = []
     i = 0
     section = ("other", None)
@@ -1042,13 +1201,13 @@ def process_text(text, path):
                     j += 1
                 if kind == "dep_table":
                     ctx = f"{path}:[{hm.group('name')}]"
-                    new_buf = xform_table_section(crate, buf, ctx, res)
+                    new_buf = xform_table_section(crate, buf, ctx, res, mpkg)
                     if new_buf is not None:
                         out.append(line)
                         out.extend(new_buf)
                 else:
                     new_buf = xform_features_section(buf, path, i + 1,
-                                                      dep_map, res)
+                                                      dep_map, res, mpkg)
                     out.append(line)
                     out.extend(new_buf)
                 i = j
@@ -1121,6 +1280,28 @@ def process_text(text, path):
                         out.extend(lines[i:end])
                     i = end
                     continue
+                # Round 5: rewrite spec rules — in the ONE manifest
+                # the rule targets, the crate's spec is replaced by
+                # the vendored path spec (idevice in isideload's
+                # manifest: build #8's graph-A second idevice). The
+                # rewrite also strips provider features by
+                # construction, so a rewritten crate needs nothing
+                # else.
+                if resolved in REWRITE_SPEC_RULES and \
+                        mpkg == REWRITE_SPEC_RULES[resolved][
+                            "manifest_package"]:
+                    new_text, changed = xform_rewrite_spec(
+                        vtext, ctx, res, resolved)
+                    if changed:
+                        out.append(f"{indent}{key} = {new_text}")
+                        res.actions.append(
+                            f"{ctx}: dep {key} ({resolved}): spec "
+                            "rewritten to the vendored path copy "
+                            "(rewrite spec rule)")
+                    else:
+                        out.extend(lines[i:end])
+                    i = end
+                    continue
                 # Any other crate (round 3): strip crypto-provider
                 # features from its spec — the verifier flags them on
                 # ANY crate, so the transform strips them on any crate
@@ -1161,6 +1342,12 @@ def process_text(text, path):
 #     (round 4: tokio-rustls/aws-lc-rs taints like rustls/aws_lc_rs);
 #   * a forced-rule spec (FORCED_SPEC_RULES) with defaults left on or
 #     a dropped feature still listed, in a spec or a forward;
+#   * a rewrite-rule spec (REWRITE_SPEC_RULES) in its one target
+#     manifest that is not exactly the vendored path spec (wrong or
+#     missing path, defaults on, feature set different from the
+#     design set, a dropped version/git key still present), or a
+#     "<dep>/default" forward to the rewritten crate in that
+#     manifest's [features];
 #   * a tokio spec or forward naming a non-wasm feature;
 #   * a [features] item that is tainted — computed as a fixpoint over
 #     the local feature graph (dep:/dep-name forwards with renames
@@ -1175,6 +1362,7 @@ def process_text(text, path):
 def verify_text(text, path):
     lines = text.split("\n")
     dep_map = collect_dep_map(lines)
+    mpkg = manifest_package_name(lines)
     raw_violations = []  # (line_idx, message)
     warnings = []
 
@@ -1254,6 +1442,55 @@ def verify_text(text, path):
             if f not in TOKIO_ALLOWED:
                 viol(line_idx, f"{owner}: tokio feature {f!r} not wasm-supported")
 
+    def check_rewrite(resolved, pairs, line_idx, owner):
+        """Mirror of REWRITE_SPEC_RULES for one parsed spec: pairs
+        is the spec's [key, raw_value] list (entry inline tables and
+        [dependencies.<crate>] sections normalized to the same
+        shape), or None when the spec is not a table at all."""
+        rule = REWRITE_SPEC_RULES[resolved]
+        if pairs is None:
+            viol(line_idx,
+                 f"{owner} ({resolved}): rewrite spec rule requires "
+                 f"the vendored path spec (path = {rule['path']!r}, "
+                 "default-features = false, the design features) — "
+                 "a non-table spec cannot carry it")
+            return
+        praw = pairs_get(pairs, "path")
+        pval = None
+        if praw is not None:
+            try:
+                pval = parse_string(praw)
+            except PatchError:
+                pval = None
+        if pval != rule["path"]:
+            viol(line_idx,
+                 f"{owner} ({resolved}): rewrite spec rule requires "
+                 f"path = {rule['path']!r} (the vendored copy), "
+                 f"found {praw!r}")
+        draw = pairs_get(pairs, "default-features")
+        if draw is None or draw.strip() != "false":
+            viol(line_idx,
+                 f"{owner} ({resolved}): rewrite spec rule requires "
+                 "default-features = false")
+        fraw = pairs_get(pairs, "features")
+        feats = None
+        if fraw is not None:
+            try:
+                feats = parse_string_array(fraw, owner)
+            except PatchError:
+                feats = None
+        if feats is None or set(feats) != set(rule["features"]):
+            viol(line_idx,
+                 f"{owner} ({resolved}): rewrite spec rule requires "
+                 f"exactly the design features {rule['features']}, "
+                 f"found {fraw!r}")
+        for dk in sorted(rule["drop_keys"]):
+            if pairs_get(pairs, dk) is not None:
+                viol(line_idx,
+                     f"{owner} ({resolved}): rewrite spec rule drops "
+                     f"the {dk!r} key — a path spec carries no "
+                     "version requirement")
+
     # --- dependency entries -------------------------------------------------
     for key, crate, vtext, line_idx, gated in dep_specs:
         ctx = f"{path}:{line_idx + 1}"
@@ -1272,11 +1509,12 @@ def verify_text(text, path):
             continue
         feats = None
         defaults_off = False
+        spec_pairs = None
         if vtext.strip().startswith("{"):
-            pairs = parse_inline_table(vtext, ctx)
-            fr = pairs_get(pairs, "features")
+            spec_pairs = parse_inline_table(vtext, ctx)
+            fr = pairs_get(spec_pairs, "features")
             feats = parse_string_array(fr, ctx) if fr else None
-            defaults_off = (pairs_get(pairs, "default-features") or "").strip() == "false"
+            defaults_off = (pairs_get(spec_pairs, "default-features") or "").strip() == "false"
         if resolved == "rustls":
             if vtext.strip().startswith("{"):
                 check_rustls(feats, defaults_off, line_idx, f"dep {key}")
@@ -1298,6 +1536,9 @@ def verify_text(text, path):
                          f"dep {key} ({resolved}): feature {f!r} is "
                          "dropped by the forced spec rule but still "
                          "present")
+        if resolved in REWRITE_SPEC_RULES and \
+                mpkg == REWRITE_SPEC_RULES[resolved]["manifest_package"]:
+            check_rewrite(resolved, spec_pairs, line_idx, f"dep {key}")
 
     # --- dependency table sections ------------------------------------------
     for sect_name, crate_key, kv, hidx, gated in dep_tables:
@@ -1343,6 +1584,10 @@ def verify_text(text, path):
                          f"[{sect_name}] ({pkg}): feature {f!r} is "
                          "dropped by the forced spec rule but still "
                          "present")
+        if pkg in REWRITE_SPEC_RULES and \
+                mpkg == REWRITE_SPEC_RULES[pkg]["manifest_package"]:
+            kv_pairs = [[k, v[0]] for k, v in kv.items()]
+            check_rewrite(pkg, kv_pairs, hidx, f"[{sect_name}]")
 
     # --- [features] taint fixpoint -------------------------------------------
     def item_taint(it, taint):
@@ -1389,6 +1634,20 @@ def verify_text(text, path):
                 viol(line_idx,
                      f"[features] {name} forwards {it!r}: enables a "
                      "forbidden provider/feature")
+            # Round 5 mirror: a "<dep>/default" forward to the
+            # rewritten crate, in the one manifest the rewrite rule
+            # targets, re-enables the defaults the rule turns off.
+            if mpkg is not None and "/" in it and \
+                    not it.startswith("dep:"):
+                _dep, _feat = it.split("/", 1)
+                _rdep = resolve_dep(_dep, dep_map)
+                if _feat == "default" and _rdep in REWRITE_SPEC_RULES and \
+                        mpkg == REWRITE_SPEC_RULES[_rdep][
+                            "manifest_package"]:
+                    viol(line_idx,
+                         f"[features] {name} forwards {it!r}: "
+                         "re-enables the defaults the rewrite spec "
+                         "rule turns off")
 
     # --- literal accounting ---------------------------------------------------
     violated_lines = {li for li, _m in raw_violations}
@@ -1447,6 +1706,7 @@ def main(argv):
     total_tokio = 0
     total_aws = 0
     total_forced = 0
+    total_rewritten = 0
     any_rustls_no_comp = []
     changed_files = 0
     for root in argv[1:]:
@@ -1460,6 +1720,7 @@ def main(argv):
             total_tokio += res.tokio_specs
             total_aws += res.aws_touched
             total_forced += res.forced_specs
+            total_rewritten += res.rewritten_specs
             any_rustls_no_comp.extend(
                 w for w in res.warnings if "no compensation" in w or
                 "compensation set" in w)
@@ -1477,10 +1738,12 @@ def main(argv):
                   f"features scrubbed={res.features_scrubbed}, "
                   f"features dropped={res.features_dropped}, "
                   f"forced specs={res.forced_specs}, "
+                  f"rewritten specs={res.rewritten_specs}, "
                   f"warnings={len(res.warnings)}, "
                   f"changed={'yes' if new_text != text else 'no'}")
     print(f"port patch summary: tokio specs seen={total_tokio}, "
           f"aws-lc touches={total_aws}, forced specs={total_forced}, "
+          f"rewritten specs={total_rewritten}, "
           f"files changed={changed_files}")
     if total_tokio == 0:
         print("PATCH ERROR: no tokio dependency spec found in any scanned "
