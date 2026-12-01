@@ -79,6 +79,22 @@
 # now THE single list (SURGERY_OFFENDERS below): adding a crate
 # name there is the only change needed to copy + patch + wire it
 # the same way, per graph, at its lock-resolved version.
+# Port round 7 (stage 11) cuts socket2 inside the patched
+# hyper-util copy. Build #9 (6b0ea12ba22642e9eb59038d, commit
+# c9883b8) proved stage 10 in full (graph A: exactly one idevice,
+# provider trees empty) and named socket2's parent exactly:
+# hyper-util ALONE (0.1.21 in graph A, 0.1.20 in graph B — both
+# already surgery copies) enables socket2 "all" via client-legacy.
+# During == graph surgery ==, right after the manifest patcher
+# runs on the hyper-util copy, ci/patch_hyper_util_socket2.py
+# target-gates the copy's socket2 dep to non-WASI targets and
+# cfg-gates every socket2 use site in its legacy HttpConnector
+# (the socket2-built socket becomes a Tokio-TcpSocket constructor
+# on WASI; socket2-only socket options are skipped there). The
+# diagnosis now proves it with the TARGETED tree:
+# `cargo tree --target wasm32-wasip1 -i socket2` must be empty;
+# the all-targets tree keeps listing socket2 via hyper-util on
+# purpose — the dep remains for every non-WASI target.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -271,9 +287,12 @@ echo "== graph surgery (rounds 5-6: [patch.crates-io] for the offender list) =="
 # crate's version(s) from that graph's Cargo.lock, copies the
 # pristine registry source, runs the patcher over the copy, and
 # wires it in via [patch.crates-io] (merge-aware, stage 9). The
-# list is deliberately NOT extended blind: socket2 joins it only
+# list is deliberately NOT extended blind: a crate joins it only
 # once a diagnosis names its parent chain and the fix shape
-# (feature cut, version pin, or source stub) is known. If a graph
+# (feature cut, version pin, or source stub) is known. socket2
+# never joined it: build #9 named hyper-util as its only parent,
+# so its fix is the source patch inside the hyper-util copy
+# (stage 11, in the loop below), not a copy of its own. If a graph
 # ever resolves SEVERAL versions of one offender, [patch.crates-io]
 # can name the crate only once — the highest version is wired and
 # the rest are printed as a warning and stay registry copies for
@@ -433,6 +452,23 @@ io_surgery() { # io_surgery <label> <graph-dir> <manifest> <path-style>
       echo "     the others stay registry copies for this build."
     fi
     _dest="$(patch_io_crate "$_crate" "$_ver")"
+    if [ "$_crate" = "hyper-util" ]; then
+      # Stage 11: the socket2 cut lives INSIDE this copy (build #9
+      # named hyper-util as socket2's only parent). Runs after the
+      # manifest patcher inside patch_io_crate, on the real copy
+      # dir (before $_dest may be rewritten to the rel form). The
+      # patcher is deterministic + idempotent and fails loudly
+      # (named site) on any shape it does not recognize — a
+      # failure here stops the surgery with exit 5, like every
+      # other surgery failure.
+      python3 "$ROOT/ci/patch_hyper_util_socket2.py" \
+        "$PATCHDIR/$_crate-$_ver" || {
+        echo "ERROR: socket2 source patch failed for" >&2
+        echo "       $_crate-$_ver (named site above) — refusing" >&2
+        echo "       to wire an unpatched hyper-util copy." >&2
+        exit 5
+      }
+    fi
     if [ "$_style" = "rel" ]; then
       _dest="../patch-crates/$_crate-$_ver"
     fi
@@ -540,6 +576,13 @@ echo "== graph diagnosis (report only: post-surgery proof) =="
 # fix shape (a feature cut if a proxy / client-legacy path pulls
 # it, a version pin, or a source stub) and whether it joins
 # SURGERY_OFFENDERS above.
+# Stage 11: build #9 named hyper-util as socket2's ONLY parent, and
+# the cut shipped inside the hyper-util copy (see == graph surgery
+# ==). The socket2 proof is now the TARGETED inverted tree in
+# diag_graph below — the plain all-targets tree cannot show a
+# target gate and is printed only for the record. socket2 stays in
+# the feature-tree loop: it documents, across all targets, that
+# hyper-util's client-legacy is still the only enabler.
 DIAG_TMP="$WORK/graph-diagnosis.txt"
 {
   echo "graph diagnosis (stage 7+, report only — post-surgery proof since stage 8)"
@@ -563,12 +606,27 @@ diag_graph() {
     cargo fetch --target wasm32-wasip1 >> "$DIAG_TMP" 2>&1 || \
       cargo fetch >> "$DIAG_TMP" 2>&1 || \
       echo "(cargo fetch failed in $_dir — trees below may be partial)" >> "$DIAG_TMP"
-    for _spec in aws-lc-sys aws-lc-rs ring socket2; do
+    for _spec in aws-lc-sys aws-lc-rs ring; do
       echo "" >> "$DIAG_TMP"
       echo "--- cargo tree -i $_spec ---" >> "$DIAG_TMP"
       cargo tree -i "$_spec" >> "$DIAG_TMP" 2>&1 || \
         echo "(no '$_spec' in this graph, or tree failed — output above)" >> "$DIAG_TMP"
     done
+    # Stage 11: socket2 is TARGET-GATED to non-WASI targets inside
+    # the hyper-util copy, so only the targeted tree can prove the
+    # cut — a plain `cargo tree -i socket2` defaults to all targets
+    # and keeps listing it (by design: the dep remains for every
+    # non-WASI target). The targeted tree below must come back
+    # EMPTY ("nothing to print"); the all-targets tree after it is
+    # printed for the record and is expected NON-empty.
+    echo "" >> "$DIAG_TMP"
+    echo "--- cargo tree --target wasm32-wasip1 -i socket2 (stage 11 proof: must be empty) ---" >> "$DIAG_TMP"
+    cargo tree --target wasm32-wasip1 -i socket2 >> "$DIAG_TMP" 2>&1 || \
+      echo "(no 'socket2' in this graph for wasm32-wasip1, or tree failed — output above)" >> "$DIAG_TMP"
+    echo "" >> "$DIAG_TMP"
+    echo "--- cargo tree -i socket2 (all targets — expected NON-empty: dep kept for non-WASI) ---" >> "$DIAG_TMP"
+    cargo tree -i socket2 >> "$DIAG_TMP" 2>&1 || \
+      echo "(no 'socket2' in this graph, or tree failed — output above)" >> "$DIAG_TMP"
     for _spec in tokio rustls rcgen socket2; do
       echo "" >> "$DIAG_TMP"
       echo "--- cargo tree -e features -i $_spec ---" >> "$DIAG_TMP"
