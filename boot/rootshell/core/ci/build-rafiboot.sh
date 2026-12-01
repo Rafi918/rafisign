@@ -228,6 +228,41 @@
 # .rs sources are doc comments plus a GitHub release URL and
 # the downloaded IPA's own filename — none is a path into a
 # cloned tree.
+# Port round 11 (stage 17) ports the surgery's reqwest copy
+# the way stage 12 ported hyper-util. CircleCI pipeline #5
+# (commit 6035ffc) passed every patcher step and compiled
+# ~180 crates for wasip1 — hyper-util through the stage-12
+# seam CLEAN — and stopped in reqwest 0.13.4 with exactly 6
+# errors: the rustls_tls_conn module's `use tokio::net::
+# TcpStream` (E0432), four TlsInfoFactory impls keyed on
+# tokio::net::TcpStream (E0425), and the fallback provider
+# helper naming rustls::crypto::aws_lc_rs (E0433 — the
+# surgery scrubbed that provider out of the graph while
+# reqwest's __rustls-aws-lc-rs cfg stayed on). All six were
+# reproduced verbatim in a local consumer graph before the
+# patcher was written. reqwest's own TcpStream references
+# in the compiled feature set are type-level only (its
+# connector IS hyper-util's HttpConnector; the bodies read
+# the TLS session or call .connected() on the wrapped
+# stack, never the stream type), so ci/
+# patch_reqwest_transport.py cfg-splits each such impl to
+# non-WASI and adds a generic WASI twin over the stream
+# type — on WASI hyper-util's output instantiates it with
+# the seam's HostStream, types agreeing by construction,
+# the seam itself unforked. The provider swap rewrites the
+# ONE helper (default_rustls_crypto_provider) to
+# rustls_rustcrypto::provider() — idevice's wasm-crypto
+# provider expression — and adds that dep to the copy's
+# manifest under the same feature. mod socks is real
+# tokio::net construction and stays a named frontier (the
+# patcher's audit prints it; socks is off in both graphs).
+# Local gates: the 6 errors reproduced, then `cargo check
+# -p reqwest --target wasm32-wasip1` CLEAN for both the
+# 0.13.4 and 0.13.5 copies, native check clean, fixture
+# suite green. The patcher runs below in io_surgery,
+# immediately after patch_io_crate (whose patch_wasm_port
+# pass its manifest anchors require), mirroring the
+# hyper-util patchers' fail-loud exit-5 semantics.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -662,6 +697,27 @@ io_surgery() { # io_surgery <label> <graph-dir> <manifest> <path-style>
         echo "ERROR: transport seam patch failed for" >&2
         echo "       $_crate-$_ver (named site above) — refusing" >&2
         echo "       to wire an unpatched hyper-util copy." >&2
+        exit 5
+      }
+    fi
+    if [ "$_crate" = "reqwest" ]; then
+      # Stage 17: the transport seam + provider swap live
+      # INSIDE this copy too — pipeline #5's only errors were
+      # reqwest's own tokio::net::TcpStream typing (its
+      # TlsInfoFactory / TLS-conn Connection impls, type-level
+      # only) and its fallback provider naming the aws-lc-rs
+      # provider the surgery removed from the graph. Runs
+      # after the manifest patcher inside patch_io_crate, on
+      # the real copy dir (before $_dest may be rewritten to
+      # the rel form); its manifest anchors are the
+      # POST-surgery shapes and it refuses a pristine manifest
+      # rather than guessing. Same fail-loud contract: a
+      # failure stops the surgery with exit 5.
+      python3 "$ROOT/ci/patch_reqwest_transport.py" \
+        "$PATCHDIR/$_crate-$_ver" || {
+        echo "ERROR: reqwest transport patch failed for" >&2
+        echo "       $_crate-$_ver (named site above) — refusing" >&2
+        echo "       to wire an unpatched reqwest copy." >&2
         exit 5
       }
     fi
