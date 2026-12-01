@@ -1,0 +1,79 @@
+# CircleCI lane for the RafiBoot WASM core build (Linux).
+#
+# This is an ADDITIONAL build lane next to the Codemagic workflows in
+# codemagic.yaml (which stay untouched — Codemagic still builds the
+# RafiSign app and remains the fallback for this build). The rafiboot
+# core build is pure Rust (cargo build --release --target
+# wasm32-wasip1, driven by boot/rootshell/core/ci/build-rafiboot.sh),
+# so it does not need macOS: it runs here on a Linux Docker executor
+# to escape Codemagic's free-tier queue (20-35 min waits for a
+# ~2 min build). The build script itself was audited line by line
+# for macOS-isms before this lane was added — see
+# goals/goal-2/hidden_files/phase9-rafiboot.md, "CircleCI lane".
+version: 2.1
+
+jobs:
+  build-rafiboot:
+    docker:
+      # Official CircleCI Rust image; tag verified on Docker Hub
+      # (cimg/rust:1.100 exists for linux/amd64 + arm64 and tracks
+      # the Rust 1.100 line, same as the local + Codemagic
+      # toolchains this build was developed against).
+      - image: cimg/rust:1.100
+    resource_class: large
+    steps:
+      - checkout
+      # The build script hard-requires python3 (its manifest /
+      # source patchers) and exits 4 without it. python3 rides into
+      # cimg/base as a dependency of core Ubuntu packages
+      # (software-properties-common), but that is incidental, not a
+      # documented guarantee of the image — so check, and install
+      # only if missing.
+      - run:
+          name: Ensure python3 (build script requirement)
+          command: |
+            if ! command -v python3 >/dev/null 2>&1; then
+              sudo apt-get update && sudo apt-get install -y python3
+            fi
+            python3 --version
+      # The build script also runs this itself; doing it as its own
+      # step makes a toolchain problem fail here, not mid-build.
+      - run:
+          name: Add wasm32-wasip1 target
+          command: rustup target add wasm32-wasip1
+      # Cargo registry cache. Safe for this build: the script never
+      # sets or wipes CARGO_HOME — it only reads pristine registry
+      # sources from ${CARGO_HOME:-$HOME/.cargo}/registry/src (its
+      # graph surgery copies them out and patches the COPIES), and
+      # all of its own state lives under boot/rootshell/core/.build,
+      # outside CARGO_HOME. Keyed on the build script, whose changes
+      # are what reshape the dependency graph.
+      - restore_cache:
+          keys:
+            - v1-cargo-registry-{{ checksum "boot/rootshell/core/ci/build-rafiboot.sh" }}
+            - v1-cargo-registry-
+      - run:
+          name: Build rafiboot.wasm
+          command: bash boot/rootshell/core/ci/build-rafiboot.sh
+      # Save even on failure (when: always): the porting rounds fail
+      # often by design, and a warm registry shortens every retry.
+      - save_cache:
+          key: v1-cargo-registry-{{ checksum "boot/rootshell/core/ci/build-rafiboot.sh" }}
+          paths:
+            - ~/.cargo/registry
+            - ~/.cargo/git
+          when: always
+      # dist/ holds rafiboot.wasm, rafiboot.wasm.sha256 and
+      # build-manifest.txt. Kept on failure too: the manifest is
+      # the build's diagnosis record (upstream commits + trees).
+      - store_artifacts:
+          path: boot/rootshell/core/dist
+          when: always
+
+workflows:
+  rafiboot:
+    jobs:
+      - build-rafiboot:
+          filters:
+            branches:
+              only: main
