@@ -32,6 +32,14 @@
 # line and the offending line printed. The source-level swaps
 # (executor, CryptoProvider install, call sites) are later rounds;
 # the report-only scan at the end of the overlay lists their inputs.
+# Port round 4 (stage 7) adds the report-only == graph diagnosis ==
+# step after the final manifest: build #5 proved the patches PASS on
+# every reachable manifest, yet aws-lc-sys / aws-lc-rs / ring and the
+# forbidden tokio features still enter the resolved graph through
+# crates.io transitive dependencies. The step prints full inverted +
+# feature trees (build log + dist/build-manifest.txt) so the
+# [patch.crates-io] surgery round is designed from the actual parent
+# chains, not guesses. It never fails the build.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -169,6 +177,72 @@ opt-level = 2
 lto = false
 MANIFEST_EOF
 echo "final manifest written: $ROOT/Cargo.toml"
+
+echo "== graph diagnosis (report only: who pulls the forbidden crates in) =="
+# Stage 7 — evidence for the [patch.crates-io] surgery round. Build #5
+# (6b0df277ae3def2365e75050, commit 26f263a): == port patches == PASSED
+# (tokio specs seen=10, aws-lc touches=2, files changed=6), the final
+# manifest was written, compilation ran 38s — then failed with build
+# #2's two errors again, and the log shows aws-lc-sys v0.43.0,
+# aws-lc-rs v1.17.3 and ring v0.17.14 still being DOWNLOADED as part of
+# the resolved graph. The vendored manifests are clean; the forbidden
+# tokio features and crypto providers enter through crates.io
+# transitive dependencies whose manifests live in the registry, beyond
+# file patching's reach. This step resolves each graph and prints the
+# exact parent chains: inverted trees for the three providers, feature
+# trees for tokio / rustls / rcgen, and a depth-1 orientation tree.
+# REPORT ONLY: every command is guarded; a diagnosis failure prints a
+# warning and the build proceeds to its real result.
+DIAG_TMP="$WORK/graph-diagnosis.txt"
+{
+  echo "graph diagnosis (stage 7, report only)"
+  echo "target: wasm32-wasip1"
+  cargo --version 2>/dev/null || echo "cargo --version unavailable"
+} > "$DIAG_TMP" 2>&1 || true
+
+diag_graph() {
+  # diag_graph <label> <dir> — fetch + trees for one package graph,
+  # appended to $DIAG_TMP. Never fails the caller.
+  _label="$1"; _dir="$2"
+  {
+    echo ""
+    echo "================================================================"
+    echo "graph: $_label"
+    echo "dir:   $_dir"
+    echo "================================================================"
+  } >> "$DIAG_TMP"
+  ( cd "$_dir" || exit 0
+    echo "--- cargo fetch ---" >> "$DIAG_TMP"
+    cargo fetch --target wasm32-wasip1 >> "$DIAG_TMP" 2>&1 || \
+      cargo fetch >> "$DIAG_TMP" 2>&1 || \
+      echo "(cargo fetch failed in $_dir — trees below may be partial)" >> "$DIAG_TMP"
+    for _spec in aws-lc-sys aws-lc-rs ring; do
+      echo "" >> "$DIAG_TMP"
+      echo "--- cargo tree -i $_spec ---" >> "$DIAG_TMP"
+      cargo tree -i "$_spec" >> "$DIAG_TMP" 2>&1 || \
+        echo "(no '$_spec' in this graph, or tree failed — output above)" >> "$DIAG_TMP"
+    done
+    for _spec in tokio rustls rcgen; do
+      echo "" >> "$DIAG_TMP"
+      echo "--- cargo tree -e features -i $_spec ---" >> "$DIAG_TMP"
+      cargo tree -e features -i "$_spec" >> "$DIAG_TMP" 2>&1 || \
+        echo "(no '$_spec' in this graph, or tree failed — output above)" >> "$DIAG_TMP"
+    done
+    echo "" >> "$DIAG_TMP"
+    echo "--- cargo tree --depth 1 (root orientation) ---" >> "$DIAG_TMP"
+    cargo tree --depth 1 >> "$DIAG_TMP" 2>&1 || \
+      echo "(cargo tree --depth 1 failed — output above)" >> "$DIAG_TMP"
+  ) || echo "WARNING: graph diagnosis failed for $_label; build continues." >&2
+}
+
+diag_graph "rafiboot-core (generated final manifest)" "$ROOT"
+diag_graph "core-crate (siboot minis base — the crate == build == compiles)" "$WORK/core-crate"
+cat "$DIAG_TMP" || true
+{
+  echo ""
+  echo "== graph diagnosis (stage 7, report only) =="
+  cat "$DIAG_TMP"
+} >> "$DIST/build-manifest.txt" || true
 
 echo "== build =="
 cd "$WORK/core-crate"
