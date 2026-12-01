@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""patch_wasm_port.py — RafiBoot CI overlay patcher, port rounds 1–3.
+"""patch_wasm_port.py — RafiBoot CI overlay patcher, port rounds 1–4.
 
 Deterministically rewrites Cargo.toml files in the CI overlay trees so
 the wasm32-wasip1 build can proceed past the blockers Codemagic
@@ -77,6 +77,40 @@ closed on the ONE remaining enabler, line-precise this time):
   the verifier does not flag bare default reliance outside rustls
   either — transform and verification stay exact mirror images.
 
+Round 4 (stage 8, designed from Codemagic build #6's graph
+diagnosis, build 6b0e4687ae3def2365e76e17, commit e9f18ff). The
+diagnosis trees name the remaining aws-lc forwarders exactly, and
+two of them expose blind spots the first three rounds shared:
+
+  * idevice's local "aws-lc" feature — part of idevice's DEFAULT
+    set — forwards to rustls/aws_lc_rs AND tokio-rustls/aws-lc-rs.
+    The scrubber (and, symmetrically, the verifier's taint) only
+    special-cased the dep names "rustls" / "tokio" / the aws-lc
+    crates themselves, so a forward through any OTHER dep name —
+    tokio-rustls, hyper-rustls — passed both sides untouched. The
+    rule is now NAME-based: a forward or a spec feature named
+    aws_lc_rs / aws-lc-rs / ring is a crypto-provider switch wherever
+    it appears, on any dep, renamed or not. (With the forwards cut,
+    the emptied local feature is dropped or kept-as-[] by the
+    existing [features] graph rules, and our generated manifest now
+    also requests idevice with default-features = false — belt and
+    braces, both in the build script.)
+  * reqwest's internal __rustls-aws-lc-rs feature forwards the same
+    three provider switches, and hyper-util's client features
+    forward tokio/net. Both are crates.io crates: this patcher
+    still cannot reach the registry copies — the build script now
+    copies the resolved sources into the build tree, runs THIS
+    patcher over the copies, and wires them in via
+    [patch.crates-io]. The generalized name-based scrubbing above
+    is what makes those copies come out clean.
+  * tokio-tungstenite's "connect" feature (enabled by isideload's
+    default spec for it) forwards tokio/net. A forced spec rule now
+    applies to that crate wherever it is requested: default-features
+    forced off and "connect" dropped from its feature list (the
+    rustls-tls-* features it may also carry are preserved). Source
+    call sites that used the connect API are the next round's work;
+    this round is graph level only.
+
 Rules of the house (same as the rest of the overlay): every rewrite is
 deterministic and idempotent, every change is reported, and anything
 the patcher cannot parse or cannot prove clean FAILS the build —
@@ -103,11 +137,33 @@ TOKIO_ALLOWED = ["sync", "macros", "io-util", "rt", "time"]
 TOKIO_MAP = {"rt-multi-thread": "rt"}  # multi-thread runtime -> single-thread rt
 
 RUSTLS_STRIP = {"aws_lc_rs", "ring"}
-# The same two names are crypto-PROVIDER features on every crate that
-# exposes them (rustls, rcgen, ...). The verifier flags them in any
-# crate's dep spec, so the transform strips them from any crate's dep
-# spec — one shared set keeps the two sides symmetric by construction.
-PROVIDER_FEATURES = RUSTLS_STRIP
+# Crypto-PROVIDER feature names, on every crate that exposes them.
+# rustls and rcgen spell the AWS-LC switch "aws_lc_rs"; tokio-rustls
+# and hyper-rustls spell it "aws-lc-rs"; "ring" is spelled the same
+# everywhere. The verifier flags these names in any crate's dep spec
+# and in any [features] forward, so the transform strips them from
+# any crate's dep spec and any forward — one shared set keeps the
+# two sides symmetric by construction. (Round 4: before this, the
+# forward scrubber keyed on the DEP name — rustls/tokio only — and
+# tokio-rustls/aws-lc-rs slipped through both sides; build #6's
+# diagnosis caught it in the resolved graph.)
+PROVIDER_FEATURES = {"aws_lc_rs", "aws-lc-rs", "ring"}
+
+# Round 4: per-crate forced spec rules. A spec for one of these
+# crates is rewritten to default-features = false with the listed
+# features dropped (provider features are dropped too, by the shared
+# rule above), wherever the spec appears — entry or table form, any
+# dep kind, target tables included. The verifier mirrors the rule
+# exactly: defaults left on, or a dropped feature still listed, is
+# a violation.
+#   tokio-tungstenite — its "connect" feature forwards tokio/net
+#   (build #6's tokio feature tree, via isideload's default spec
+#   for it). The rustls-tls-* features are NOT dropped: they are
+#   the TLS path the crate may need, and they name no provider
+#   until a provider feature is separately enabled.
+FORCED_SPEC_RULES = {
+    "tokio-tungstenite": {"drop_features": {"connect"}},
+}
 # rustls 0.23: default = ["aws_lc_rs", "logging", "std", "tls12"].
 # When we force default-features off, these benign defaults are
 # re-added explicitly so behaviour is unchanged apart from the
@@ -464,8 +520,8 @@ def canon_tokio(features):
 def xform_rustls(features, defaults_off, version):
     """Return (new_features, stripped, compensated, warn_no_comp)."""
     feats = list(features or [])
-    stripped = [f for f in feats if f in RUSTLS_STRIP]
-    feats = [f for f in feats if f not in RUSTLS_STRIP]
+    stripped = [f for f in feats if f in PROVIDER_FEATURES]
+    feats = [f for f in feats if f not in PROVIDER_FEATURES]
     compensated = []
     warn_no_comp = False
     if not defaults_off:
@@ -498,6 +554,20 @@ def scrub_feature_forwards(items, dep_map):
         if "/" in it:
             dep, feat = it.split("/", 1)
             rdep = resolve_dep(dep, dep_map)
+            # Round 4: a provider feature NAME is a provider switch
+            # on ANY dep — rustls/aws_lc_rs, tokio-rustls/aws-lc-rs
+            # and hyper-rustls/aws-lc-rs are the same switch spelled
+            # per-crate. (Rounds 1–3 keyed this on the dep name and
+            # missed every forwarder except rustls itself.)
+            if feat in PROVIDER_FEATURES:
+                dropped.append(it)
+                continue
+            # Round 4: forced-rule features are dropped as forwards
+            # too (tokio-tungstenite/connect forwards tokio/net).
+            if rdep in FORCED_SPEC_RULES and \
+                    feat in FORCED_SPEC_RULES[rdep]["drop_features"]:
+                dropped.append(it)
+                continue
             if rdep == "tokio":
                 if feat in TOKIO_MAP:
                     out.append(dep + "/" + TOKIO_MAP[feat])
@@ -538,6 +608,7 @@ class FileResult:
         self.aws_touched = 0
         self.features_scrubbed = 0
         self.features_dropped = 0
+        self.forced_specs = 0
         self.warnings = []
 
 
@@ -646,6 +717,44 @@ def xform_provider_strip_spec(value_text, ctx, res):
     return fmt_inline_table(pairs), True
 
 
+def xform_forced_spec(value_text, ctx, res, crate):
+    """Apply FORCED_SPEC_RULES[crate] to an inline dep spec:
+    default-features forced off, the rule's features dropped,
+    provider features stripped. Returns (new_text, changed).
+
+    A bare string spec carries defaults ON, so it is rewritten to
+    table form (version preserved) — the only way to turn its
+    defaults off. All other features and keys are preserved, in
+    order."""
+    drop = FORCED_SPEC_RULES[crate]["drop_features"] | PROVIDER_FEATURES
+    v = value_text.strip()
+    if v.startswith('"') or v.startswith("'"):
+        version = parse_string(v)
+        pairs = [["version", f'"{version}"'],
+                 ["default-features", "false"]]
+        res.forced_specs += 1
+        return fmt_inline_table(pairs), True
+    pairs = parse_inline_table(v, ctx)
+    changed = False
+    df_raw = pairs_get(pairs, "default-features")
+    if df_raw is None:
+        pairs_insert_after(pairs, "version", "default-features", "false")
+        changed = True
+    elif df_raw.strip() != "false":
+        pairs_set(pairs, "default-features", "false")
+        changed = True
+    feats_raw = pairs_get(pairs, "features")
+    if feats_raw is not None:
+        old = parse_string_array(feats_raw, ctx)
+        new = [f for f in old if f not in drop]
+        if new != old:
+            pairs_set(pairs, "features", fmt_array(new))
+            changed = True
+    if changed:
+        res.forced_specs += 1
+    return (fmt_inline_table(pairs) if changed else value_text), changed
+
+
 def xform_table_section(crate, kv_lines, ctx, res):
     """Rewrite a [dependencies.<crate>] table section's kv lines.
     Returns new list of lines, or None to delete the section."""
@@ -697,6 +806,36 @@ def xform_table_section(crate, kv_lines, ctx, res):
     if pkg_raw is not None:
         crate = parse_string(pkg_raw)
     if crate not in TARGET_CRATES:
+        if crate in FORCED_SPEC_RULES:
+            # Forced spec rule, table form: default-features off,
+            # rule features + provider features dropped. (The
+            # verifier mirrors this exactly.)
+            drop = FORCED_SPEC_RULES[crate]["drop_features"] | \
+                PROVIDER_FEATURES
+            df_raw = get("default-features")
+            if df_raw is None:
+                insert_after("version", "default-features", "false")
+                res.actions.append(
+                    f"{ctx}: [{crate}] table default-features -> false "
+                    "(forced spec rule)")
+            elif df_raw.strip() != "false":
+                set_entry("default-features", "false")
+                res.actions.append(
+                    f"{ctx}: [{crate}] table default-features -> false "
+                    "(forced spec rule)")
+            feats_raw = get("features")
+            if feats_raw is not None:
+                old = parse_string_array(feats_raw, ctx)
+                new = [f for f in old if f not in drop]
+                if new != old:
+                    set_entry("features", fmt_array(new))
+                    res.actions.append(
+                        f"{ctx}: [{crate}] table features {old} -> {new} "
+                        "(forced spec rule)")
+            if state["changed"]:
+                res.forced_specs += 1
+                return [ln for e in entries for ln in e[2]]
+            return kv_lines
         # Any other crate's table form: strip crypto-provider
         # features from its features entry — the same trap as the
         # inline form (the verifier flags them on ANY crate; rcgen's
@@ -964,6 +1103,24 @@ def process_text(text, path):
                         out.extend(lines[i:end])
                     i = end
                     continue
+                # Round 4: forced spec rules (tokio-tungstenite) —
+                # resolved through the dep map, so renamed specs land
+                # here too. The transform also strips provider
+                # features, so a forced crate needs nothing else.
+                resolved = resolve_dep(key, dep_map)
+                if resolved in FORCED_SPEC_RULES:
+                    new_text, changed = xform_forced_spec(
+                        vtext, ctx, res, resolved)
+                    if changed:
+                        out.append(f"{indent}{key} = {new_text}")
+                        res.actions.append(
+                            f"{ctx}: dep {key} ({resolved}): forced spec "
+                            "rule applied (default-features off, "
+                            "rule features dropped)")
+                    else:
+                        out.extend(lines[i:end])
+                    i = end
+                    continue
                 # Any other crate (round 3): strip crypto-provider
                 # features from its spec — the verifier flags them on
                 # ANY crate, so the transform strips them on any crate
@@ -1000,6 +1157,10 @@ def process_text(text, path):
 #     default features (rustls 0.23 defaults smuggle aws_lc_rs in);
 #   * a provider feature named in ANY other crate's dep spec (feature
 #     unification forwards it into the graph verbatim);
+#   * a provider feature NAME forwarded through ANY dep in [features]
+#     (round 4: tokio-rustls/aws-lc-rs taints like rustls/aws_lc_rs);
+#   * a forced-rule spec (FORCED_SPEC_RULES) with defaults left on or
+#     a dropped feature still listed, in a spec or a forward;
 #   * a tokio spec or forward naming a non-wasm feature;
 #   * a [features] item that is tainted — computed as a fixpoint over
 #     the local feature graph (dep:/dep-name forwards with renames
@@ -1074,14 +1235,14 @@ def verify_text(text, path):
 
     def check_features_list(feats, line_idx, owner):
         for f in feats or []:
-            if f in RUSTLS_STRIP:
+            if f in PROVIDER_FEATURES:
                 viol(line_idx,
                      f"{owner}: feature {f!r} can enable a forbidden "
                     "crypto provider in the graph")
 
     def check_rustls(feats, defaults_off, line_idx, owner):
         for f in feats or []:
-            if f in RUSTLS_STRIP:
+            if f in PROVIDER_FEATURES:
                 viol(line_idx, f"{owner}: rustls provider feature {f!r} still present")
         if not defaults_off:
             viol(line_idx,
@@ -1125,6 +1286,18 @@ def verify_text(text, path):
             check_tokio(feats, line_idx, f"dep {key}")
         else:
             check_features_list(feats, line_idx, f"dep {key}")
+        if resolved in FORCED_SPEC_RULES:
+            if not defaults_off:
+                viol(line_idx,
+                     f"dep {key} ({resolved}): forced spec rule requires "
+                     "default-features = false (its defaults drag "
+                     "forbidden features into the graph)")
+            for f in feats or []:
+                if f in FORCED_SPEC_RULES[resolved]["drop_features"]:
+                    viol(line_idx,
+                         f"dep {key} ({resolved}): feature {f!r} is "
+                         "dropped by the forced spec rule but still "
+                         "present")
 
     # --- dependency table sections ------------------------------------------
     for sect_name, crate_key, kv, hidx, gated in dep_tables:
@@ -1158,6 +1331,18 @@ def verify_text(text, path):
             check_tokio(feats, feats_line, f"[{sect_name}]")
         else:
             check_features_list(feats, feats_line, f"[{sect_name}]")
+        if pkg in FORCED_SPEC_RULES:
+            if not defaults_off:
+                viol(hidx,
+                     f"[{sect_name}] ({pkg}): forced spec rule requires "
+                     "default-features = false (its defaults drag "
+                     "forbidden features into the graph)")
+            for f in feats or []:
+                if f in FORCED_SPEC_RULES[pkg]["drop_features"]:
+                    viol(feats_line,
+                         f"[{sect_name}] ({pkg}): feature {f!r} is "
+                         "dropped by the forced spec rule but still "
+                         "present")
 
     # --- [features] taint fixpoint -------------------------------------------
     def item_taint(it, taint):
@@ -1168,7 +1353,14 @@ def verify_text(text, path):
             rdep = resolve_dep(dep, dep_map)
             if rdep in AWSLC_CRATES:
                 return True
-            if rdep == "rustls" and feat in RUSTLS_STRIP:
+            # Round 4: provider feature NAMES taint on any dep
+            # (tokio-rustls/aws-lc-rs taints exactly like
+            # rustls/aws_lc_rs), and forced-rule features taint
+            # (tokio-tungstenite/connect forwards tokio/net).
+            if feat in PROVIDER_FEATURES:
+                return True
+            if rdep in FORCED_SPEC_RULES and \
+                    feat in FORCED_SPEC_RULES[rdep]["drop_features"]:
                 return True
             if rdep == "tokio" and feat not in TOKIO_ALLOWED:
                 return True
@@ -1254,6 +1446,7 @@ def main(argv):
         return 64
     total_tokio = 0
     total_aws = 0
+    total_forced = 0
     any_rustls_no_comp = []
     changed_files = 0
     for root in argv[1:]:
@@ -1266,6 +1459,7 @@ def main(argv):
                 return 2
             total_tokio += res.tokio_specs
             total_aws += res.aws_touched
+            total_forced += res.forced_specs
             any_rustls_no_comp.extend(
                 w for w in res.warnings if "no compensation" in w or
                 "compensation set" in w)
@@ -1282,21 +1476,26 @@ def main(argv):
                   f"aws-lc touches={res.aws_touched}, "
                   f"features scrubbed={res.features_scrubbed}, "
                   f"features dropped={res.features_dropped}, "
+                  f"forced specs={res.forced_specs}, "
                   f"warnings={len(res.warnings)}, "
                   f"changed={'yes' if new_text != text else 'no'}")
     print(f"port patch summary: tokio specs seen={total_tokio}, "
-          f"aws-lc touches={total_aws}, files changed={changed_files}")
+          f"aws-lc touches={total_aws}, forced specs={total_forced}, "
+          f"files changed={changed_files}")
     if total_tokio == 0:
         print("PATCH ERROR: no tokio dependency spec found in any scanned "
               "manifest — the scan pointed at the wrong trees.", file=sys.stderr)
         return 3
     if total_aws == 0:
         print("=" * 72)
-        print("WARNING: no rustls/aws-lc spec was found in the scanned trees,")
-        print("but Codemagic build #2 proved aws-lc-sys IS in the graph. If it")
-        print("enters via a crates.io manifest, file patching cannot remove it")
-        print("and the build will fail at aws-lc-sys again — that outcome then")
-        print("needs a [patch]/provider strategy, decided by a human.")
+        print("NOTE: no rustls/aws-lc spec was found in the scanned trees.")
+        print("When this patcher runs over a whole build tree that is")
+        print("expected — the vendored graphs name rustls specs, so zero")
+        print("touches there means the scan pointed at the wrong trees.")
+        print("When it runs over a single crates.io copy (the stage-8")
+        print("surgery), zero touches can be legitimate: hyper-util, for")
+        print("example, carries no rustls spec — its poison was tokio/net")
+        print("forwards, counted under features scrubbed, not here.")
         print("=" * 72)
     if any_rustls_no_comp:
         print(f"note: {len(any_rustls_no_comp)} rustls spec(s) had defaults "

@@ -40,6 +40,19 @@
 # feature trees (build log + dist/build-manifest.txt) so the
 # [patch.crates-io] surgery round is designed from the actual parent
 # chains, not guesses. It never fails the build.
+# Port round 5 (stage 8) is that surgery, designed from build #6's
+# diagnosis trees (build 6b0e4687ae3def2365e76e17, commit e9f18ff):
+# the patcher now scrubs provider feature NAMES on any dep
+# (tokio-rustls/aws-lc-rs was the leak in idevice's "aws-lc" feature)
+# and forces tokio-tungstenite's spec to default-features = false
+# minus "connect"; the generated manifest requests idevice and
+# isideload with defaults OFF; and a new == graph surgery == step
+# copies the resolved reqwest + hyper-util registry sources into the
+# build tree, patches the copies with the same patcher, and wires
+# them into both graphs via [patch.crates-io]. The diagnosis step
+# now runs AFTER the surgery and is its proof: provider inverted
+# trees must come back empty and tokio's feature tree must show
+# only the wasm five.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -96,7 +109,7 @@ cp "$ROOT/src/identity.rs" "$WORK/core-crate/src/identity.rs"
 #  porting stage; their step bodies call the same idevice/isideload
 #  APIs siboot's steps call.)
 
-echo "== port patches (round 3: tokio features + aws-lc out, graph-aware, all crates) =="
+echo "== port patches (rounds 1-4: tokio features + aws-lc out, graph-aware, all crates, forced spec rules) =="
 # Deterministic manifest surgery on every manifest that can feed this
 # build — the vendored copies under $ROOT/vendor, the submodule
 # originals inside the SideInstaller clone (core-crate's path deps may
@@ -166,11 +179,25 @@ path = "src/main.rs"
 [workspace]
 
 [dependencies]
-idevice = { path = "vendor/idevice", features = [
+# Stage 8 (graph surgery round 1): defaults OFF for both vendored
+# deps. idevice's default set contains its "aws-lc" feature, which
+# forwards rustls/aws_lc_rs + tokio-rustls/aws-lc-rs (build #6's
+# diagnosis) — with defaults on, the provider enters graph A through
+# OUR OWN spec even after the vendored manifest is patched. Exactly
+# the nine CORE.md design features are requested instead.
+idevice = { path = "vendor/idevice", default-features = false, features = [
     "remote_pairing", "tunnel_tcp_stack", "rsd", "xpc", "tcp",
     "afc", "installation_proxy", "house_arrest", "amfi",
 ] }
-isideload = { path = "vendor/isideload" }
+# isideload: defaults OFF, only the features CORE.md's pipeline
+# provably needs — "install" (sign_app + on-device install, pipeline
+# steps 5-6) and "fs-storage" (session state as files under
+# ~/.rafiboot/, CORE.md's state design). "keyring-storage" is
+# dropped on purpose: rootshell / WASI has no OS keyring for it to
+# talk to. If a later round proves another default feature
+# load-bearing, it comes back named, not by re-enabling defaults.
+isideload = { path = "vendor/isideload", default-features = false,
+              features = ["install", "fs-storage"] }
 
 [profile.release]
 opt-level = 2
@@ -178,7 +205,121 @@ lto = false
 MANIFEST_EOF
 echo "final manifest written: $ROOT/Cargo.toml"
 
-echo "== graph diagnosis (report only: who pulls the forbidden crates in) =="
+echo "== graph surgery (round 5: [patch.crates-io] for reqwest + hyper-util) =="
+# Stage 8 — designed from build #6's == graph diagnosis == trees
+# (build 6b0e4687ae3def2365e76e17, commit e9f18ff). The vendored
+# manifests are clean, but two crates.io crates still poison both
+# graphs from inside their own registry manifests:
+#   * reqwest — its "rustls" feature pulls the internal
+#     __rustls-aws-lc-rs feature, which forwards rustls/aws_lc_rs +
+#     hyper-rustls/aws-lc-rs + tokio-rustls/aws-lc-rs; its own tokio
+#     spec also names net / rt-multi-thread.
+#   * hyper-util — its client / client-legacy features forward
+#     tokio/net, and reqwest enables them; patching reqwest alone
+#     cannot cut a forward that lives in hyper-util's own manifest.
+# File patching cannot reach registry manifests, so for each graph:
+# resolve the crate's version from its Cargo.lock, copy the pristine
+# registry source into $WORK/patch-crates/<crate>-<version>/, run
+# the SAME patcher over the copy (it constrains the copy's tokio
+# spec, scrubs its [features] forwards by feature NAME, strips
+# provider features and rustls defaults), and point the graph at the
+# copy with a [patch.crates-io] entry — cargo's official source
+# replacement. The copy keeps the resolved version, so every version
+# requirement in the graph is still satisfied; no registry checksum
+# applies to a path package (the copy's .cargo-checksum.json is
+# removed). LOUD: a crate that cannot be resolved, found or patched
+# stops the build (exit 5) — never a silent skip.
+PATCH_CRATES="reqwest hyper-util"
+PATCHDIR="$WORK/patch-crates"
+mkdir -p "$PATCHDIR"
+
+lock_version() { # lock_version <lockfile> <crate>
+  awk -v want="$2" '
+    /^\[\[package\]\]/ { name=""; ver="" }
+    /^name = /    { gsub(/"/, "", $3); name=$3 }
+    /^version = / { gsub(/"/, "", $3); ver=$3;
+                    if (name == want) { print ver; exit } }
+  ' "$1"
+}
+
+patch_io_crate() { # patch_io_crate <crate> <version>
+  # Copy + patch the registry source of <crate>-<version> into
+  # $PATCHDIR (once per name+version; the patcher is idempotent)
+  # and print the copy's directory on stdout. All diagnostics go
+  # to stderr so the command substitution stays clean.
+  _crate="$1"; _ver="$2"; _dest="$PATCHDIR/$_crate-$_ver"
+  if [ ! -f "$_dest/Cargo.toml" ]; then
+    _reg="${CARGO_HOME:-$HOME/.cargo}/registry/src"
+    _src="$(find "$_reg" -maxdepth 2 -type d -name "$_crate-$_ver" 2>/dev/null | head -1)"
+    if [ -z "$_src" ] || [ ! -f "$_src/Cargo.toml" ]; then
+      echo "ERROR: registry source for $_crate-$_ver not found under $_reg" >&2
+      echo "       (cargo fetch must run before the surgery — see io_surgery)" >&2
+      exit 5
+    fi
+    rm -rf "$_dest"
+    cp -R "$_src" "$_dest"
+    chmod -R u+w "$_dest"
+    rm -f "$_dest/.cargo-checksum.json"
+    python3 "$ROOT/ci/patch_wasm_port.py" "$_dest" >&2
+  fi
+  echo "$_dest"
+}
+
+io_surgery() { # io_surgery <label> <graph-dir> <manifest> <path-style>
+  # path-style "abs": patch entries use the absolute copy path
+  #   (the generated $ROOT manifest — regenerated every run, so the
+  #   entry is rewritten with it and re-runs stay idempotent);
+  # path-style "rel": paths relative to the manifest's directory
+  #   (core-crate sits in $WORK/core-crate, the copies in
+  #   $WORK/patch-crates — "../patch-crates/..." reaches them).
+  _label="$1"; _dir="$2"; _manifest="$3"; _style="$4"
+  echo "-- surgery: $_label"
+  if grep -q '# rafiboot-surgery (stage 8)' "$_manifest"; then
+    echo "   [patch.crates-io] already written by this step — skipped (idempotent)"
+    return 0
+  fi
+  if grep -q '^\[patch\.crates-io\]' "$_manifest"; then
+    echo "ERROR: $_manifest already has a [patch.crates-io] section" >&2
+    echo "       that this step did not write — refusing to guess." >&2
+    exit 5
+  fi
+  ( cd "$_dir" && cargo fetch --target wasm32-wasip1 >/dev/null 2>&1 ) || \
+  ( cd "$_dir" && cargo fetch >/dev/null ) || {
+    echo "ERROR: cargo fetch failed in $_dir — cannot resolve versions" >&2
+    echo "       for the surgery." >&2
+    exit 5
+  }
+  test -f "$_dir/Cargo.lock" || {
+    echo "ERROR: no Cargo.lock in $_dir after cargo fetch." >&2
+    exit 5
+  }
+  {
+    echo ""
+    echo "# rafiboot-surgery (stage 8): pristine crates.io copies, patched"
+    echo "# by ci/patch_wasm_port.py — see == graph surgery == in the build log."
+    echo "[patch.crates-io]"
+  } >> "$_manifest"
+  for _crate in $PATCH_CRATES; do
+    _ver="$(lock_version "$_dir/Cargo.lock" "$_crate")"
+    if [ -z "$_ver" ]; then
+      echo "ERROR: $_crate not found in $_dir/Cargo.lock — build #6's" >&2
+      echo "       diagnosis says it must be in this graph; refusing" >&2
+      echo "       to continue on a guess." >&2
+      exit 5
+    fi
+    _dest="$(patch_io_crate "$_crate" "$_ver")"
+    if [ "$_style" = "rel" ]; then
+      _dest="../patch-crates/$_crate-$_ver"
+    fi
+    echo "$_crate = { path = \"$_dest\" }" >> "$_manifest"
+    echo "   patched crates.io: $_crate $_ver -> $_dest"
+  done
+}
+
+io_surgery "rafiboot-core (generated final manifest)" "$ROOT" "$ROOT/Cargo.toml" abs
+io_surgery "core-crate (siboot minis base)" "$WORK/core-crate" "$WORK/core-crate/Cargo.toml" rel
+
+echo "== graph diagnosis (report only: post-surgery proof) =="
 # Stage 7 — evidence for the [patch.crates-io] surgery round. Build #5
 # (6b0df277ae3def2365e75050, commit 26f263a): == port patches == PASSED
 # (tokio specs seen=10, aws-lc touches=2, files changed=6), the final
@@ -193,9 +334,16 @@ echo "== graph diagnosis (report only: who pulls the forbidden crates in) =="
 # trees for tokio / rustls / rcgen, and a depth-1 orientation tree.
 # REPORT ONLY: every command is guarded; a diagnosis failure prints a
 # warning and the build proceeds to its real result.
+# Stage 8: this step now runs AFTER == graph surgery ==, so its trees
+# are the surgery's PROOF — the inverted trees for aws-lc-sys /
+# aws-lc-rs / ring must come back empty (cargo tree errors: package
+# not in the graph) and the tokio feature tree must show only the
+# wasm five (sync, macros, io-util, rt, time; tokio-internal
+# feature plumbing such as bytes-via-io-util rides inside io-util
+# and is expected, not a leak).
 DIAG_TMP="$WORK/graph-diagnosis.txt"
 {
-  echo "graph diagnosis (stage 7, report only)"
+  echo "graph diagnosis (stage 7+, report only — post-surgery proof since stage 8)"
   echo "target: wasm32-wasip1"
   cargo --version 2>/dev/null || echo "cargo --version unavailable"
 } > "$DIAG_TMP" 2>&1 || true
@@ -240,7 +388,7 @@ diag_graph "core-crate (siboot minis base — the crate == build == compiles)" "
 cat "$DIAG_TMP" || true
 {
   echo ""
-  echo "== graph diagnosis (stage 7, report only) =="
+  echo "== graph diagnosis (stage 7+, report only) =="
   cat "$DIAG_TMP"
 } >> "$DIST/build-manifest.txt" || true
 
