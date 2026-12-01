@@ -18,7 +18,7 @@ set -eu
 
 # --- pins (copy of boot/components.conf) -----------------------------------
 RAFIBOOT_WASM_URL="https://github.com/Rafi918/rafisign/releases/download/rafiboot-v0.1.0/rafiboot.wasm"
-RAFIBOOT_WASM_SHA256=""
+RAFIBOOT_WASM_SHA256="bc9cba055e64e149702338c1b473fd0c695e65e249d2644268fe1b4764a16b0f"
 RAFISIGN_IPA_URL="https://github.com/Rafi918/rafisign/releases/download/v1.0.0/LiveContainer+SideStore.ipa"
 # ---------------------------------------------------------------------------
 
@@ -31,13 +31,13 @@ say "  RafiBoot — مثبّت RafiSign"
 say "  رافي رعد · DEV RAFI · dev-rafi.me"
 say "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-# SEAM: the Wasm core (rafiboot.wasm) is not built yet — see
-# boot/rootshell/CORE.md in the repository. Until its first real build is
-# published and pinned above, this loader stops here on purpose: running
-# an unverified file with your Apple ID would be exactly what RafiBoot
-# exists to prevent.
+# The Wasm core (rafiboot.wasm) is built (stage 19; CircleCI pipeline
+# #8) for release rafiboot-v0.1.0, pinned above. This guard stays as a
+# fail-closed check:
+# if the pin were ever empty, the loader stops instead of running an
+# unverified file with your Apple ID.
 if [ -z "$RAFIBOOT_WASM_SHA256" ]; then
-  fail "محرك RafiBoot الداخلي (rafiboot.wasm) بعده قيد البناء وما نُشرت نسخته الأولى. هذا التوقف مقصود — ما نشغّل أي ملف بدون بصمة تحقق. جرّب الطريق المؤقت المكتوب بدليل RafiBoot، أو ارجع بعد ما تُنشر النسخة الأولى."
+  fail "بصمة تحقق محرك RafiBoot فارغة بهذا المحمّل — ما نشغّل أي ملف بدون بصمة تحقق. نزّل المحمّل من مستودع Rafi918/rafisign الرسمي بس."
 fi
 
 cd "$HOME" || fail "ما قدرت أوصل لمجلد البيت."

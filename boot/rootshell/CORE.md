@@ -1,15 +1,19 @@
 # rafiboot.wasm — the core seam (specification)
 
-**Status: NOT BUILT.** Everything else in `boot/` is ready: the loader
-(`install.sh`), the pins (`../components.conf`), the entry page
-(`index.html`), the guide (`../README_AR.md`). What is missing is this one
-file — the Wasm core that pairs, signs in, signs and installs. Nothing in
-this package pretends otherwise: with no published core, the loader's
-SHA-256 pin is empty and it stops with an explanation instead of running
-anything unverified.
+**Status: BUILT (stage 19, 2026-12-01).** The core was ported to
+`wasm32-wasip1`, built locally and in CircleCI (pipeline #8, success),
+and smoke-tested under wasmtime; its release is `rafiboot-v0.1.0`. The
+loader's SHA-256 pin in `../components.conf` is filled with the CI
+artifact's hash — the canonical build (the build is path-sensitive:
+the same sources at the local path layout produce a different hash;
+pipeline #8's addendum in the project log carries the byte-level
+proof). Everything else in `boot/` is ready: the loader (`install.sh`),
+the pins (`../components.conf`), the entry page (`index.html`), the
+guide (`../README_AR.md`).
 
-This document is the contract the core is built against, and the exact
-list of sources it is compiled from.
+This document is the contract the core was built against, the exact
+list of sources it is compiled from, and — in the pipeline section —
+the steps the built core actually runs.
 
 ## Runtime contract (rootshell)
 
@@ -35,7 +39,7 @@ list of sources it is compiled from.
 ## CLI contract (what the loader calls)
 
 ```
-rafiboot.wasm --ipa <url-or-path>     full run: preflight → pair → sign in → sign → install → verify
+rafiboot.wasm --ipa <url-or-path>     full run: the 7 steps listed below, in order
 rafiboot.wasm                          re-run: reuse saved pairing/token where possible
 ```
 
@@ -46,36 +50,50 @@ rafiboot.wasm                          re-run: reuse saved pairing/token where p
   lookup over the tunnel lists `me.dev-rafi.rafisign`). Any earlier exit
   is a failure with a named step — never a silent or fake success.
 
-## The pipeline (mirrors siboot's proven step order)
+## The pipeline (the built core's actual steps)
 
-1. **Preflight** — anisette server answers; the IPA is downloaded (or a
-   local path is used) and checked against the release SHA-256.
-2. **Pairing** — RPPairing responder under the Bonjour name **RafiBoot**
-   ("Pair with RafiBoot" in Settings › Privacy & Security › Developer
-   Mode), 6-digit code on the page in large digits; a saved pairing is
-   verified and reused on later runs. The pairing is RPPairing-format
-   only — lockdown files are dead on iOS 26.4+.
-3. **Apple ID sign-in** — GrandSlam + 2FA through the vendored
-   `apple_session.rs` logic, with the anisette identity from
-   `../components.conf`: anisette server `ANISETTE_SERVER`, client info
-   `ANISETTE_CLIENT_INFO`, on-device anisette off, rotation off — the
-   same identity RafiSign pre-applies internally (phase 8), so Apple
-   sees one consistent client for the account.
-4. **Team** — pick the personal team (ask only if Apple lists more than
-   one, like siboot does).
-5. **Sign** — register the device and the App IDs, sign the
-   LiveContainer+SideStore IPA with `isideload`'s `sign_app` equivalent:
-   app group preserved, Increased Memory Limit **off** (the combined
-   build must not request it), ExtensionKit extensions signed too.
-6. **Install** — over the LocalDevVPN CoreDevice tunnel: AFC
-   /PublicStaging upload + installation_proxy install.
-7. **Place the pairing file and the certificate into RafiSign's
-   container** (house_arrest), the way siboot does for SideInstaller —
-   so RafiSign's first launch is silent: no pairing prompt, cert ready
-   to import.
-8. **Verify + hand over** — lookup confirms the install; print/open the
-   success page: "open RafiSign, keep LocalDevVPN connected, sign in
-   once — the settings are already set inside."
+An earlier draft of this spec described 8 phases. The built core —
+siboot's crate, whose step order it inherits — runs **7 steps** and
+prints them as `[N/7]` with the titles below, quoted verbatim from the
+binary (the titles keep the upstream wording; they are what the user
+sees). The built core is the authority:
+
+1. **"Checking the internet, LocalDevVPN and this iPhone"** —
+   preflight: connectivity, LocalDevVPN and device checks; the IPA is
+   downloaded (or a local path is used) and checked against the
+   release SHA-256.
+2. **"Pairing this iPhone with siboot"** — RPPairing responder under
+   the Bonjour name **RafiBoot** ("Pair with RafiBoot" in Settings ›
+   Privacy & Security › Developer Mode), 6-digit code on the page in
+   large digits; a saved pairing is verified and reused on later
+   runs. The pairing is RPPairing-format only — lockdown files are
+   dead on iOS 26.4+.
+3. **"Connecting to this iPhone through LocalDevVPN"** — the
+   CoreDevice tunnel comes up and is verified.
+4. **"Signing in to your Apple Account"** — GrandSlam + 2FA through
+   the vendored `apple_session.rs` logic, with the anisette identity
+   from `../components.conf`: anisette server `ANISETTE_SERVER`,
+   client info `ANISETTE_CLIENT_INFO`, on-device anisette off,
+   rotation off — the same identity RafiSign pre-applies internally
+   (phase 8), so Apple sees one consistent client for the account.
+   (On a device that still needs it, this step first prints the
+   variant title "Asking this iPhone for Developer Mode".)
+5. **"Signing SideInstaller for this iPhone"** — the personal team
+   is picked (asked only if Apple lists more than one), the device
+   and the App IDs are registered, and the LiveContainer+SideStore
+   IPA is signed with `isideload`'s `sign_app` equivalent: app group
+   preserved, Increased Memory Limit **off** (the combined build
+   must not request it), ExtensionKit extensions signed too.
+6. **"Installing it"** — over the tunnel: AFC /PublicStaging upload
+   + installation_proxy install.
+7. **"Handing SideInstaller the pairing"** — the pairing file and
+   the certificate are placed into the installed app's container
+   (house_arrest), so RafiSign's first launch is silent: no pairing
+   prompt, cert ready to import. The run then verifies the install
+   (the installed-apps lookup over the tunnel lists
+   `me.dev-rafi.rafisign`) and prints/opens the success page: "open
+   RafiSign, keep LocalDevVPN connected, sign in once — the settings
+   are already set inside."
 
 ## Sources it is compiled from (exact)
 
@@ -116,7 +134,7 @@ rafiboot.wasm                          re-run: reuse saved pairing/token where p
   Wasm pairing host works in this runtime — terminal-only there, ours
   drives it from the same core).
 
-## On-device checks owed when the first build exists
+## On-device checks owed now that the first build exists
 
 - `sha256sum` (or `shasum`/`openssl`) actually present in rootshell's
   shell — the loader fails closed if none is.

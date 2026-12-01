@@ -26,7 +26,7 @@ https://fastly.jsdelivr.net/gh/FrizzleM/siboot@main/minis/bin/siboot-aarch64
 https://gcore.jsdelivr.net/gh/FrizzleM/siboot@main/minis/bin/siboot-aarch64
 https://cdn.jsdelivr.net/gh/FrizzleM/siboot@main/minis/bin/siboot-aarch64"
 RAFISIGN_IPA_URL="https://github.com/Rafi918/rafisign/releases/download/v1.0.0/LiveContainer+SideStore.ipa"
-RAFISIGN_IPA_SHA256=""
+RAFISIGN_IPA_SHA256="d78d09b5d39299fbc32ec0659b5cb50e414680f5e91980e6a8cd5fe5f675a9f6"
 # ---------------------------------------------------------------------------
 
 GREEN='\033[1;32m'
@@ -93,12 +93,12 @@ fi
 ln -sf "$BIN" /usr/local/bin/siboot 2>/dev/null || true
 
 # --- 3. The RafiSign IPA, pinned and verified -------------------------------
-# SEAM (release): the v1.0.0 release of Rafi918/rafisign is not published
-# yet, so RAFISIGN_IPA_SHA256 is empty on purpose and the script stops
-# here instead of trusting an unverified IPA. Publish the release, fill
-# the pin in components.conf and here, and this section runs.
+# RAFISIGN_IPA_SHA256 is pinned above (and in components.conf) from
+# the v1.0.0 release file of Rafi918/rafisign. This guard stays as a
+# fail-closed check: an empty pin stops the script instead of trusting
+# an unverified IPA.
 if [ -z "$RAFISIGN_IPA_SHA256" ]; then
-  fail "نسخة RafiSign الرسمية (إصدار GitHub) بعدها ما منشورة، فبصمة تحققها فارغة — أوقف هنا مقصوداً. من تُنشر النسخة وتنحط بصمتها، هذا السكربت يكمل وحده."
+  fail "بصمة تحقق نسخة RafiSign فارغة بهذا السكربت — أوقف هنا مقصوداً. نزّل السكربت من مستودع Rafi918/rafisign الرسمي بس."
 fi
 
 IPA="$WORK/downloads/RafiSign.ipa"
