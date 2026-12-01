@@ -124,7 +124,7 @@ isideload's manifest only: its idevice spec — entry or table form,
 renamed or not — is rewritten to the vendored sibling path copy
 (path = "../idevice", the sibling layout of SideInstaller's
 rust-core/vendor tree, identical in both trees the patcher scans)
-with default-features = false and exactly the nine design features
+with default-features = false and exactly the ten design features
 our generated manifest requests. version / git keys are dropped: a
 path spec carries no version requirement, so no version conflict
 with the vendored copy can arise at resolution (API drift between
@@ -204,12 +204,22 @@ FORCED_SPEC_RULES = {
 #   forwarder live) through isideload's version spec, next to our
 #   vendored 0.1.63. "../idevice" is the sibling path in
 #   SideInstaller's rust-core/vendor layout, which is the layout
-#   of every tree the patcher scans. The nine features are the
+#   of every tree the patcher scans. The ten features are the
 #   CORE.md design set the generated manifest requests (build
 #   script heredoc) — keep the two in sync.
+#   Stage 12 adds the tenth, "wasm-crypto": idevice's OWN
+#   backend-selection feature (wasm-crypto = ["rustls",
+#   "dep:rustls-rustcrypto"], verified in the vendored 0.1.63
+#   manifest by the TLS prep lane). Without it, idevice's
+#   start_session hits its compile_error! on wasm32 — rustls
+#   enabled with NO backend selected — and no pure-Rust provider
+#   is installed for the device-session TLS. It forwards only to
+#   rustls + rustls-rustcrypto (pure Rust, wasip1-proven by the
+#   prep lane's provider proof); it names no C provider.
 IDEVICE_DESIGN_FEATURES = [
     "remote_pairing", "tunnel_tcp_stack", "rsd", "xpc", "tcp",
     "afc", "installation_proxy", "house_arrest", "amfi",
+    "wasm-crypto",
 ]
 REWRITE_SPEC_RULES = {
     "idevice": {

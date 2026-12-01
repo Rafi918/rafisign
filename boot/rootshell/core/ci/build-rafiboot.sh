@@ -95,6 +95,48 @@
 # `cargo tree --target wasm32-wasip1 -i socket2` must be empty;
 # the all-targets tree keeps listing socket2 via hyper-util on
 # purpose — the dep remains for every non-WASI target.
+# Port round 8 (stage 12) lands the three pieces build #10's
+# result called for. Build #10 (6b0eaa8ca22642e9eb59080d, commit
+# e6cf931) proved stage 11 in CI (targeted socket2 trees empty in
+# both graphs, tokio compiled) and stopped at exactly two errors
+# in the patched hyper-util copy: tokio::net::{TcpSocket,
+# TcpStream} unresolved on wasip1 (tokio's "net" feature does
+# not exist there) plus its set_nodelay cascade. (1) TRANSPORT
+# SEAM: a new patcher, ci/patch_hyper_util_transport.py, runs in
+# io_surgery right after the socket2 patcher and binds the
+# TcpSocket / TcpStream NAMES in the copy's legacy HttpConnector
+# to a new wasi_host module's HostSocket / HostStream on WASI
+# (real AsyncRead/AsyncWrite types over a rootshell host-socket
+# handle); DNS moves through the seam too. The rootshell host-ABI
+# FFI binding is deliberately DEFERRED behind named seam errors
+# (its exact signatures are unverified) — compilation is
+# complete; a connection attempt fails loudly at runtime, never
+# silently. Local gate: `cargo check -p hyper-util --target
+# wasm32-wasip1` CLEAN for both 0.1.20 and 0.1.21, native check
+# clean in a consumer graph. (2) EXECUTOR: prep lane B's
+# ci/patch_executor.py + ci/rafiboot_rt.rs are committed and
+# wired as their own step after == port patches == (core-crate
+# only, per the lane's INTEGRATION.md): multi-thread runtime
+# construction becomes the current-thread executor; unhandled
+# shapes (block_in_place, the spawn_blocking method form,
+# multi-line #[tokio::main]) stop the build at that step with
+# the sites named, and zero replacements prints as the red flag
+# the lane prescribes — printed evidence, not a silent pass.
+# (3) IDEVICE WASM-CRYPTO: idevice's own backend-selection
+# feature (wasm-crypto = ["rustls", "dep:rustls-rustcrypto"]) is
+# enabled in the two GENERATOR fix sites — the heredoc below and
+# IDEVICE_DESIGN_FEATURES in ci/patch_wasm_port.py (the nine
+# design features become ten) — so isideload's rewritten spec
+# and the generated manifest both select it, and idevice's
+# start_session installs the pure-Rust provider instead of
+# hitting its no-backend compile_error!. The TLS prep patcher
+# itself (prep lane C's patch_tls_prep.py) is NOT wired in this
+# stage: its --allow-missing-seam flag does not separate its
+# manifest-audit/A2 role from its source rules (B1 provider
+# inserts into both mains; B2 the WebSocket helper referencing
+# the not-yet-existing rafiboot_net seam module inside
+# isideload), so it lands whole in stage 13, where its audits
+# will find the wasm-crypto fix sites already in place.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -172,6 +214,23 @@ python3 "$ROOT/ci/patch_wasm_port.py" \
   "$WORK/sideinstaller/rust-core/vendor" \
   "$WORK/core-crate"
 
+echo "== executor patches (single-thread WASI executor swap) =="
+# Stage 12, per prep lane B's INTEGRATION.md — the lane's files
+# (ci/patch_executor.py + ci/rafiboot_rt.rs) are committed
+# alongside this script. Placement is the lane's prescription:
+# after == port patches == (the manifest layer defines the graph
+# this source patch is written against), before == port scan ==
+# (so the scan shows the post-patch tree). Core-crate only for
+# v1 — the vendored idevice/isideload are libraries and do not
+# construct the process runtime. Under set -eu the patcher's
+# exit 2 (an unhandled site, named in its output) stops the
+# build HERE, not at a downstream rustc wall; its printed
+# summary is the proof (INTEGRATION.md proof list) — 0
+# replacements is a red flag to report, not a silent pass.
+test -f "$ROOT/ci/patch_executor.py"
+test -f "$ROOT/ci/rafiboot_rt.rs"
+python3 "$ROOT/ci/patch_executor.py" "$WORK/core-crate"
+
 echo "== port scan (report only: source call sites for the next rounds) =="
 # Compilation itself will fail loudly at any call site that uses a
 # vanished API; this scan just prints the map up front — tokio::net /
@@ -226,10 +285,18 @@ path = "src/main.rs"
 # forwards rustls/aws_lc_rs + tokio-rustls/aws-lc-rs (build #6's
 # diagnosis) — with defaults on, the provider enters graph A through
 # OUR OWN spec even after the vendored manifest is patched. Exactly
-# the nine CORE.md design features are requested instead.
+# the ten CORE.md design features are requested instead.
 idevice = { path = "vendor/idevice", default-features = false, features = [
     "remote_pairing", "tunnel_tcp_stack", "rsd", "xpc", "tcp",
     "afc", "installation_proxy", "house_arrest", "amfi",
+    # Stage 12: "wasm-crypto" is idevice's OWN backend-selection
+    # feature (it pulls rustls + rustls-rustcrypto) — with it,
+    # start_session installs the pure-Rust rustls provider on
+    # wasm32; without it, that code path is a compile_error! (no
+    # backend selected). Kept in sync with IDEVICE_DESIGN_FEATURES
+    # in ci/patch_wasm_port.py — the TLS prep lane's audit (A4)
+    # requires exactly this set in this manifest.
+    "wasm-crypto",
 ] }
 # isideload: defaults OFF, only the features CORE.md's pipeline
 # provably needs — "install" (sign_app + on-device install, pipeline
@@ -464,6 +531,23 @@ io_surgery() { # io_surgery <label> <graph-dir> <manifest> <path-style>
       python3 "$ROOT/ci/patch_hyper_util_socket2.py" \
         "$PATCHDIR/$_crate-$_ver" || {
         echo "ERROR: socket2 source patch failed for" >&2
+        echo "       $_crate-$_ver (named site above) — refusing" >&2
+        echo "       to wire an unpatched hyper-util copy." >&2
+        exit 5
+      }
+      # Stage 12: the transport seam lives INSIDE this copy too —
+      # build #10's only errors were tokio::net::{TcpSocket,
+      # TcpStream} unresolved on wasip1, in this copy's legacy
+      # HttpConnector. Runs immediately after the socket2 patcher,
+      # whose stage-11 state it requires and verifies. It binds
+      # the TcpSocket / TcpStream names to the seam's HostSocket /
+      # HostStream on WASI and routes DNS through the seam; the
+      # host-ABI FFI binding is deferred behind named seam errors
+      # by design (see the patcher's header). Same fail-loud
+      # contract: a failure stops the surgery with exit 5.
+      python3 "$ROOT/ci/patch_hyper_util_transport.py" \
+        "$PATCHDIR/$_crate-$_ver" || {
+        echo "ERROR: transport seam patch failed for" >&2
         echo "       $_crate-$_ver (named site above) — refusing" >&2
         echo "       to wire an unpatched hyper-util copy." >&2
         exit 5
