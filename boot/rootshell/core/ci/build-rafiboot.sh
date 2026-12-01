@@ -263,6 +263,52 @@
 # immediately after patch_io_crate (whose patch_wasm_port
 # pass its manifest anchors require), mirroring the
 # hyper-util patchers' fail-loud exit-5 semantics.
+# Port round 12 (stage 18) ports the two VENDORED crates,
+# idevice 0.1.63 + isideload 0.2.22. CircleCI pipeline #6
+# (commit d9130f1) passed every patcher step, compiled
+# reqwest through the stage-17 seam, and stopped in the
+# vendor trees with exactly 4 errors each: idevice's
+# wasmtimer re-exports (E0433 x2 — the dep is optional and
+# enabled only by the browser-oriented `wasm` feature this
+# graph never enables, while lib.rs routes `time` to
+# wasmtimer on every wasm32 target) and provider.rs's
+# tokio::net::TcpStream (E0432 + E0433); isideload's
+# rcgen::KeyPair (E0432 — gated behind rcgen's `crypto`
+# feature, which is a hard compile_error! without one of
+# the ring / aws_lc_rs provider features, both C providers
+# scrubbed from every graph, so NO rcgen provider feature
+# can run on wasip1) and tokio::fs::write (E0433). Local
+# reproduction enumerated isideload's wave in full: 5
+# errors (the KeyPair import, three tokio::fs sites, and
+# the deferred B2 connect_async). ci/patch_vendor_wasi.py
+# fixes the vendor trees in place: a wasip1-only wasmtimer
+# target table in idevice's manifest; provider.rs's
+# TcpStream cfg-split over a new crate-internal wasi_host
+# seam module (stage 12's seam discipline — every host op
+# returns the named seam error until the rootshell ABI
+# binding stage); cert_identity's CSR signed through
+# rcgen's UNGATED SigningKey trait by the pure-Rust rsa
+# crate (same key, same DN, same CSR shape; isideload's
+# rsa spec gains its "sha2" feature for rsa::sha2::Sha256);
+# the three tokio::fs sites moved to std::fs; and the
+# rafiboot_net.rs seam module that patch_tls_prep.py's B2
+# rule requires — so the tls prep step below now runs B2
+# IN FULL on both vendor trees (their --defer-source-rules
+# flags are gone; the $ROOT invocation keeps deferring
+# B1-surface, whose dep belongs to the generator heredoc).
+# idevice's usbmuxd tokio::net sites stay a named frontier
+# (feature-gated off in both graphs; the patcher's audit
+# allowlists exactly those hits and asserts the gate).
+# Local gates: both waves reproduced verbatim, then
+# `cargo check --target wasm32-wasip1` CLEAN for idevice +
+# isideload in a consumer graph mirroring CI's feature
+# selection, native check clean, fixture suite 16/16, and
+# the patcher's output on a fresh tree byte-identical to
+# the gate tree. The patcher runs as its own step
+# immediately before == tls prep patches == (its anchors
+# are the post-port-patch shapes, and rafiboot_net.rs must
+# exist before B2 runs); set -e stops the build on any
+# failure, like the tls prep step it precedes.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -901,15 +947,21 @@ cat "$DIAG_TMP" || true
   cat "$DIAG_TMP"
 } >> "$DIST/build-manifest.txt" || true
 
-echo "== tls prep patches (stage 13: A-series manifest rules in full; B1 full on core-crate only; B1-surface + B2 deferred to the seam stage) =="
+echo "== vendor wasi patches (stage 18: vendored idevice + isideload — wasmtimer wasip1 table, provider seam, rcgen SigningKey CSR signer, std::fs swaps, rafiboot_net seam module) =="
+test -f "$ROOT/ci/patch_vendor_wasi.py"
+python3 "$ROOT/ci/patch_vendor_wasi.py" "$WORK/sideinstaller/rust-core/vendor"
+python3 "$ROOT/ci/patch_vendor_wasi.py" "$ROOT/vendor"
+
+echo "== tls prep patches (stage 13: A-series manifest rules in full; B1 full on core-crate only; B1-surface deferred; B2 in full on the vendor trees since stage 18) =="
 test -f "$ROOT/ci/patch_tls_prep.py"
 # Vendor trees: A1 (idevice own manifest) + A3 (isideload
-# audits + dep lines) in full; B2 deferred — the rafiboot_net
-# seam module does not exist yet.
-python3 "$ROOT/ci/patch_tls_prep.py" --defer-source-rules "$WORK/sideinstaller/rust-core/vendor"
+# audits + dep lines) in full; B2 IN FULL since stage 18 —
+# patch_vendor_wasi.py (step above) writes the rafiboot_net
+# seam module B2 requires.
+python3 "$ROOT/ci/patch_tls_prep.py" "$WORK/sideinstaller/rust-core/vendor"
 # The vendored copies under the surface crate (rewritten by
-# the manifest patcher earlier): same treatment, B2 deferred.
-python3 "$ROOT/ci/patch_tls_prep.py" --defer-source-rules "$ROOT/vendor"
+# the manifest patcher earlier): same treatment, B2 in full.
+python3 "$ROOT/ci/patch_tls_prep.py" "$ROOT/vendor"
 # Siboot core-crate: A2 + A2b + B1 in FULL — A2b adds the
 # rustls / rustls-rustcrypto deps in the same run that B1's
 # inserted provider code names.
