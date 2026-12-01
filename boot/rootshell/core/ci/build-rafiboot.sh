@@ -1035,6 +1035,15 @@ echo "== core wasi patches (stage 19 step 2: the siboot core crate itself — ra
 test -f "$ROOT/ci/patch_core_wasi.py"
 python3 "$ROOT/ci/patch_core_wasi.py" "$WORK/core-crate"
 
+echo "== verify subcommand (stage 20: Command::Verify + parser arm + early dispatch in main; run_verify hashes with sha2/hex; pipeline + report matches by reference — the core verifies its own download because rootshell's shell has no sha256 tool) =="
+# Placement: immediately after the stage-19 core patcher, before
+# == build ==, so its anchors are the stage-19 shapes and every
+# earlier step's inputs stay byte-identical. Under set -eu the
+# patcher's exit 2 stops the build HERE with the audit's named
+# site, not at a downstream rustc wall.
+test -f "$ROOT/ci/patch_verify_cmd.py"
+python3 "$ROOT/ci/patch_verify_cmd.py" "$WORK/core-crate"
+
 echo "== build =="
 cd "$WORK/core-crate"
 # Nothing to uncomment: $ROOT/Cargo.toml was written in final form by

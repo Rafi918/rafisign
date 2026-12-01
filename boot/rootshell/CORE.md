@@ -137,7 +137,15 @@ sees). The built core is the authority:
 ## On-device checks owed now that the first build exists
 
 - `sha256sum` (or `shasum`/`openssl`) actually present in rootshell's
-  shell — the loader fails closed if none is.
+  shell — ANSWERED on a real iPhone, 2026-12-01: none of them is.
+  rootshell's shell has no hash tool at all and no `command` builtin
+  (each name answers "command not found"), and the stage-19 loader
+  stopped silently at exactly this step with its download complete
+  on disk. Verification is therefore the core's own work, upstream
+  siboot's pattern: the stage-20 core carries a `verify FILE SHA256`
+  subcommand, the downloaded wasm checks itself against the loader's
+  pin before anything runs it, and the loader fails closed — with
+  the reason printed — on a mismatch or an unreadable file.
 - Direct execution of `~/bin/rafiboot.wasm` and the `rafiboot` command
   registered in `~/.rootshellrc`.
 - "Pair with RafiBoot" appears in Settings; pairing survives the

@@ -1,5 +1,5 @@
 #!/bin/sh
-# RafiBoot for rootshell — the loader.
+# RafiBoot for rootshell — the loader (stage 20 rewrite).
 #
 # Paste ONE line into a rootshell local shell (rootshell's sh runs a script
 # given with -c; it does not run pipelines of programs):
@@ -13,12 +13,26 @@
 # sign-in (it asks for the credentials itself — this script never sees,
 # asks for, or stores them), the signing and the install.
 #
+# Stage 20: rootshell's shell has NO sha256sum, no shasum, no openssl and
+# no `command` builtin (proven on a real iPhone, 2026-12-01 — the stage-19
+# loader died silently at exactly that step, its download complete on
+# disk). So the check moved into the core itself, upstream siboot's own
+# pattern: the downloaded file verifies ITSELF —
+# `rafiboot.wasm verify FILE SHA256` — and this script only ever runs a
+# file that passed. The script is written in the shapes rootshell's
+# interpreter is proven to run (upstream's install.sh): no pipes, no
+# loops, no &&, no command substitution around the check, no set -e/-u
+# (a failing command under those died without a word — every failure
+# below PRINTS its reason in Arabic before it exits).
+#
 # The pins below are a copy of boot/components.conf — keep them in sync.
-set -eu
 
 # --- pins (copy of boot/components.conf) -----------------------------------
 RAFIBOOT_WASM_URL="https://github.com/Rafi918/rafisign/releases/download/rafiboot-v0.1.0/rafiboot.wasm"
-RAFIBOOT_WASM_SHA256="bc9cba055e64e149702338c1b473fd0c695e65e249d2644268fe1b4764a16b0f"
+# __NEW_WASM_SHA256__ is a placeholder: fill it from the stage-20
+# CircleCI rebuild's dist/rafiboot.wasm.sha256 (and in components.conf)
+# before this loader is published — until then it fails closed, by design.
+RAFIBOOT_WASM_SHA256="__NEW_WASM_SHA256__"
 RAFISIGN_IPA_URL="https://github.com/Rafi918/rafisign/releases/download/v1.0.0/LiveContainer+SideStore.ipa"
 # ---------------------------------------------------------------------------
 
@@ -31,64 +45,85 @@ say "  RafiBoot — مثبّت RafiSign"
 say "  رافي رعد · DEV RAFI · dev-rafi.me"
 say "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-# The Wasm core (rafiboot.wasm) is built (stage 19; CircleCI pipeline
-# #8) for release rafiboot-v0.1.0, pinned above. This guard stays as a
-# fail-closed check:
-# if the pin were ever empty, the loader stops instead of running an
-# unverified file with your Apple ID.
+# Fail closed on an empty pin: never run a file we cannot check.
 if [ -z "$RAFIBOOT_WASM_SHA256" ]; then
   fail "بصمة تحقق محرك RafiBoot فارغة بهذا المحمّل — ما نشغّل أي ملف بدون بصمة تحقق. نزّل المحمّل من مستودع Rafi918/rafisign الرسمي بس."
 fi
 
 cd "$HOME" || fail "ما قدرت أوصل لمجلد البيت."
-[ -d bin ] || mkdir bin
-[ -d .rafiboot ] || mkdir .rafiboot
+if [ ! -d bin ]; then
+  mkdir bin
+fi
+if [ ! -d bin ]; then
+  fail "ما قدرت أنشئ مجلد bin بمجلد البيت — ما أكدر أكمل."
+fi
+if [ ! -d .rafiboot ]; then
+  mkdir .rafiboot
+fi
 
-sha_of() {
-  # Print the SHA-256 of file $1, using whatever tool this shell has.
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | cut -d ' ' -f 1
-  elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" | cut -d ' ' -f 1
-  elif command -v openssl >/dev/null 2>&1; then
-    openssl dgst -sha256 "$1" | sed 's/^.*= //'
-  else
-    return 1
+BIN="bin/rafiboot.wasm"
+NEW="bin/rafiboot-new.wasm"
+
+# Already installed? The core verifies itself against the pin; a pass
+# skips the download entirely.
+have=""
+if [ -f "$BIN" ]; then
+  if "$BIN" verify "$BIN" "$RAFIBOOT_WASM_SHA256"; then
+    have=yes
   fi
-}
+fi
+if [ -n "$have" ]; then
+  ok "محرك RafiBoot موجود وطابق بصمة التحقق."
+fi
 
-BIN="$HOME/bin/rafiboot.wasm"
-if [ -f "$BIN" ] && [ "$(sha_of "$BIN")" = "$RAFIBOOT_WASM_SHA256" ]; then
-  ok "محرك RafiBoot موجود وحديث."
-else
+if [ -z "$have" ]; then
   say "دا أنزّل محرك RafiBoot…"
-  curl -fsSL -o "$BIN.new" "$RAFIBOOT_WASM_URL" \
-    || fail "فشل تنزيل المحرك. تأكد من الإنترنت وارجع شغّل نفس السطر."
-  got="$(sha_of "$BIN.new")" \
-    || fail "ما لقيت أداة لحساب بصمة التحقق (sha256) بهذا الشل — ما أقدر أتحقق من الملف، فما راح أشغّله."
-  if [ "$got" != "$RAFIBOOT_WASM_SHA256" ]; then
-    rm -f "$BIN.new"
-    fail "الملف اللي نزل ما طابق بصمة التحقق الرسمية. ما انشغّل شي. إذا تكررت، لا تحاول من أي رابط ثاني — البصمة الصح تنشر بس بمستودع Rafi918/rafisign."
+  got=""
+  bad=""
+  if curl -fsL --connect-timeout 20 -o "$NEW" "$RAFIBOOT_WASM_URL"; then
+    if "$NEW" verify "$NEW" "$RAFIBOOT_WASM_SHA256"; then
+      got=yes
+    else
+      bad=yes
+    fi
   fi
-  mv -f "$BIN.new" "$BIN"
-  chmod 755 "$BIN" 2>/dev/null || true
+  if [ -z "$got" ]; then
+    say "المحاولة الأولى ما اكتملت — دا أعيد التنزيل…"
+    if curl -fsL --connect-timeout 20 -o "$NEW" "$RAFIBOOT_WASM_URL"; then
+      if "$NEW" verify "$NEW" "$RAFIBOOT_WASM_SHA256"; then
+        got=yes
+      else
+        bad=yes
+      fi
+    fi
+  fi
+  if [ -z "$got" ]; then
+    rm -f "$NEW"
+    if [ -n "$bad" ]; then
+      fail "الملف اللي نزل ما طابق بصمة التحقق الرسمية. ما انشغّل شي. إذا تكررت، لا تحاول من أي رابط ثاني — البصمة الصح تنشر بس بمستودع Rafi918/rafisign."
+    fi
+    fail "فشل تنزيل المحرك. تأكد من الإنترنت وارجع شغّل نفس السطر."
+  fi
+  mv -f "$NEW" "$BIN" || fail "المحرك نزل وطابق بصمة التحقق، بس ما قدرت أثبّته بمكانه. ارجع شغّل نفس السطر."
   ok "المحرك نزل وطابق بصمة التحقق."
 fi
 
 # A `rafiboot` command for later runs (refresh / re-run), like BariStore's.
 RC="$HOME/.rootshellrc"
-if [ -f "$RC" ] && grep -q 'rafiboot()' "$RC"; then
-  :
-else
-  {
-    printf '%s\n' '# RafiBoot'
-    printf '%s\n' 'rafiboot() { "$HOME/bin/rafiboot.wasm" "$@"; }'
-  } >> "$RC"
+rcdone=""
+if [ -f "$RC" ]; then
+  if grep -q 'rafiboot()' "$RC"; then
+    rcdone=yes
+  fi
+fi
+if [ -z "$rcdone" ]; then
+  printf '%s\n' '# RafiBoot' >> "$RC"
+  printf '%s\n' 'rafiboot() { "$HOME/bin/rafiboot.wasm" "$@"; }' >> "$RC"
 fi
 
 # Atelier's installer reads the Wi-Fi address from ifconfig.txt; our core
 # accepts the same file and falls back to asking when it is missing.
-ifconfig > ifconfig.txt 2>/dev/null || true
+ifconfig > ifconfig.txt || true
 
 say "دا أشغّل المحرك — من هنا هو يكمل وياك خطوة خطوة."
-exec "$BIN" --ipa "$RAFISIGN_IPA_URL"
+"$BIN" --ipa "$RAFISIGN_IPA_URL"
