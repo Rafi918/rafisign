@@ -53,6 +53,17 @@
 # now runs AFTER the surgery and is its proof: provider inverted
 # trees must come back empty and tokio's feature tree must show
 # only the wasm five.
+# Port round 5.1 (stage 9) fixes the one fail-closed stop build #7
+# hit: siboot's core-crate manifest ships its OWN upstream
+# [patch.crates-io] section, and stage 8 refused any foreign
+# section outright (exit 5) before graph B was touched. The
+# surgery now MERGES into a pre-existing section: it prints the
+# section for the record, preserves every upstream entry verbatim,
+# and adds reqwest + hyper-util alongside. Exit 5 remains only for
+# a genuine key conflict — upstream already patching one of those
+# two crates to a DIFFERENT target — with both targets printed.
+# The marker comment marks merged sections too, so re-runs stay
+# no-ops.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -229,6 +240,16 @@ echo "== graph surgery (round 5: [patch.crates-io] for reqwest + hyper-util) =="
 # applies to a path package (the copy's .cargo-checksum.json is
 # removed). LOUD: a crate that cannot be resolved, found or patched
 # stops the build (exit 5) — never a silent skip.
+# Stage 9 (build #7's stop): siboot's core-crate manifest ships its
+# own upstream [patch.crates-io] section, which the stage-8 step
+# refused outright (exit 5) before graph B was ever touched. The
+# surgery now merges into a pre-existing section instead: the
+# section is printed for the record, every upstream entry is
+# preserved verbatim, and reqwest + hyper-util are added alongside
+# (the marker comment marks merged sections too, so re-runs stay
+# no-ops). Exit 5 remains for a genuine key conflict only —
+# upstream already patching reqwest or hyper-util to a DIFFERENT
+# target — with both targets printed.
 PATCH_CRATES="reqwest hyper-util"
 PATCHDIR="$WORK/patch-crates"
 mkdir -p "$PATCHDIR"
@@ -265,6 +286,58 @@ patch_io_crate() { # patch_io_crate <crate> <version>
   echo "$_dest"
 }
 
+print_patch_section() { # print_patch_section <manifest>
+  # Print the manifest's full [patch.crates-io] section — the bare
+  # header, any inline entries, any [patch.crates-io.<crate>]
+  # sub-tables and their bodies — up to the next unrelated table
+  # header. Used by the stage-9 merge to put a pre-existing foreign
+  # section on the record before touching it.
+  awk '
+    /^\[patch\.crates-io\]/        { insec=1; print; next }
+    /^\[patch\.crates-io\.[^]]*\]/ { insec=1; print; next }
+    /^\[/                          { if (insec) exit }
+    insec                          { print }
+  ' "$1"
+}
+
+patch_entry_target() { # patch_entry_target <manifest> <crate>
+  # Print how <crate> is targeted by the manifest's EXISTING
+  # [patch.crates-io] section: "path <value>" when its entry —
+  # inline (`crate = { path = "..." }`) or table form
+  # ([patch.crates-io.<crate>] with a path line) — names that path,
+  # "other" when the entry exists but targets something else (a
+  # git source, a table without a path, ...), and nothing when the
+  # crate is not patched there at all.
+  awk -v crate="$2" '
+    function close_entry() {
+      if (insec && cur == crate && !found) { print "other"; found=1 }
+    }
+    found { next }
+    /^\[patch\.crates-io\]/ {
+      close_entry(); insec=1; cur=""; next
+    }
+    /^\[patch\.crates-io\.[^]]*\]/ {
+      close_entry()
+      name=$0; sub(/^\[patch\.crates-io\./, "", name); sub(/\].*$/, "", name)
+      insec=1; cur=name; next
+    }
+    /^\[/ { close_entry(); insec=0; cur=""; next }
+    insec && cur == crate && /^[[:space:]]*path[[:space:]]*=/ {
+      v=$0; sub(/^[[:space:]]*path[[:space:]]*=[[:space:]]*"/, "", v)
+      sub(/".*$/, "", v); print "path " v; found=1; exit
+    }
+    insec && cur == "" && $0 ~ ("^[[:space:]]*" crate "[[:space:]]*=") {
+      v=$0
+      if (v ~ /path[[:space:]]*=/) {
+        sub(/.*path[[:space:]]*=[[:space:]]*"/, "", v); sub(/".*$/, "", v)
+        print "path " v
+      } else print "other"
+      found=1; exit
+    }
+    END { close_entry() }
+  ' "$1"
+}
+
 io_surgery() { # io_surgery <label> <graph-dir> <manifest> <path-style>
   # path-style "abs": patch entries use the absolute copy path
   #   (the generated $ROOT manifest — regenerated every run, so the
@@ -275,13 +348,8 @@ io_surgery() { # io_surgery <label> <graph-dir> <manifest> <path-style>
   _label="$1"; _dir="$2"; _manifest="$3"; _style="$4"
   echo "-- surgery: $_label"
   if grep -q '# rafiboot-surgery (stage 8)' "$_manifest"; then
-    echo "   [patch.crates-io] already written by this step — skipped (idempotent)"
+    echo "   [patch.crates-io] already written or merged by this step — skipped (idempotent)"
     return 0
-  fi
-  if grep -q '^\[patch\.crates-io\]' "$_manifest"; then
-    echo "ERROR: $_manifest already has a [patch.crates-io] section" >&2
-    echo "       that this step did not write — refusing to guess." >&2
-    exit 5
   fi
   ( cd "$_dir" && cargo fetch --target wasm32-wasip1 >/dev/null 2>&1 ) || \
   ( cd "$_dir" && cargo fetch >/dev/null ) || {
@@ -293,12 +361,25 @@ io_surgery() { # io_surgery <label> <graph-dir> <manifest> <path-style>
     echo "ERROR: no Cargo.lock in $_dir after cargo fetch." >&2
     exit 5
   }
-  {
-    echo ""
-    echo "# rafiboot-surgery (stage 8): pristine crates.io copies, patched"
-    echo "# by ci/patch_wasm_port.py — see == graph surgery == in the build log."
-    echo "[patch.crates-io]"
-  } >> "$_manifest"
+  # Stage 9: a pre-existing [patch.crates-io] NOT written by this
+  # step is no longer refused (build #7 stopped there: siboot's
+  # core-crate manifest ships its own upstream section). It is put
+  # on the record here and MERGED into below: upstream entries are
+  # preserved verbatim and ours are added alongside. The only
+  # remaining refusal is a genuine key conflict — the same crate
+  # already patched upstream to a different target — checked per
+  # crate in the loop, BEFORE anything is written to the manifest.
+  _foreign=0
+  if grep -qE '^\[patch\.crates-io(\]|\.)' "$_manifest"; then
+    _foreign=1
+    echo "   pre-existing [patch.crates-io] in $_manifest (not written by this step) — merging:"
+    print_patch_section "$_manifest" | sed 's/^/   | /'
+    echo "   (end of pre-existing section — upstream entries are preserved verbatim)"
+  fi
+  _marker1="# rafiboot-surgery (stage 8): pristine crates.io copies, patched"
+  _marker2="# by ci/patch_wasm_port.py — see == graph surgery == in the build log."
+  _entries="$WORK/.surgery-entries.tmp"
+  : > "$_entries"
   for _crate in $PATCH_CRATES; do
     _ver="$(lock_version "$_dir/Cargo.lock" "$_crate")"
     if [ -z "$_ver" ]; then
@@ -311,9 +392,75 @@ io_surgery() { # io_surgery <label> <graph-dir> <manifest> <path-style>
     if [ "$_style" = "rel" ]; then
       _dest="../patch-crates/$_crate-$_ver"
     fi
-    echo "$_crate = { path = \"$_dest\" }" >> "$_manifest"
+    _skip=0
+    if [ "$_foreign" = 1 ]; then
+      _up="$(patch_entry_target "$_manifest" "$_crate")"
+      case "$_up" in
+        "path $_dest")
+          echo "   $_crate is already patched to the same target upstream — left as-is"
+          _skip=1
+          ;;
+        "")
+          : # not patched upstream — our entry is added below
+          ;;
+        *)
+          echo "ERROR: $_manifest already patches $_crate to a" >&2
+          echo "       different target — refusing to guess." >&2
+          echo "       upstream section lines for $_crate:" >&2
+          print_patch_section "$_manifest" | grep -F "$_crate" | sed 's/^/         /' >&2 || true
+          echo "       upstream target parsed: $_up" >&2
+          echo "       this step would add:    $_crate = { path = \"$_dest\" }" >&2
+          exit 5
+          ;;
+      esac
+    fi
+    if [ "$_skip" = 0 ]; then
+      echo "$_crate = { path = \"$_dest\" }" >> "$_entries"
+    fi
     echo "   patched crates.io: $_crate $_ver -> $_dest"
   done
+  if [ "$_foreign" = 1 ]; then
+    # Merge: insert the marker + our entries into the existing
+    # section — directly under the bare [patch.crates-io] header
+    # when there is one; for a sub-tables-only section the parent
+    # table must be defined BEFORE its sub-tables (TOML), so the
+    # block carries its own header and goes in front of the first
+    # sub-table. Upstream lines are never rewritten.
+    _insert="$WORK/.surgery-insert.tmp"
+    {
+      echo "$_marker1"
+      echo "$_marker2"
+      if ! grep -q '^\[patch\.crates-io\]' "$_manifest"; then
+        echo "[patch.crates-io]"
+      fi
+      cat "$_entries"
+    } > "$_insert"
+    awk -v entries="$_insert" '
+      /^\[patch\.crates-io\]/ && !done {
+        print
+        while ((getline line < entries) > 0) print line
+        close(entries); done=1; next
+      }
+      /^\[patch\.crates-io\.[^]]*\]/ && !done {
+        while ((getline line < entries) > 0) print line
+        close(entries); done=1
+        print; next
+      }
+      { print }
+    ' "$_manifest" > "$_manifest.surgery-tmp"
+    mv "$_manifest.surgery-tmp" "$_manifest"
+    rm -f "$_insert"
+    echo "   merged: our entries added to the pre-existing [patch.crates-io]"
+  else
+    {
+      echo ""
+      echo "$_marker1"
+      echo "$_marker2"
+      echo "[patch.crates-io]"
+      cat "$_entries"
+    } >> "$_manifest"
+  fi
+  rm -f "$_entries"
 }
 
 io_surgery "rafiboot-core (generated final manifest)" "$ROOT" "$ROOT/Cargo.toml" abs
