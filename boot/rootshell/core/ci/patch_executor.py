@@ -42,6 +42,39 @@ wasm32-wasip1 with tokio constrained to the wasm feature set
         because builds #8/#9 proved tokio compiles with them, and
         E5 keeps the door open to dropping "time" later without
         touching call sites again.)
+  E6  tokio::task::block_in_place(|| { BODY })  ->  { BODY }
+      tokio::task::block_in_place(|| EXPR)     ->  (EXPR)
+        (hand-port, stage 13. block_in_place is defined by the
+        multi-thread runtime: it hands the worker thread to the
+        blocking pool so the closure may block without stalling
+        the executor. On the current-thread runtime there is no
+        pool and no other thread — running the closure body
+        inline is the only faithful port, and it preserves the
+        body's value and effects exactly. The transform is
+        delimiter-aware over a comment/string-stripped code view
+        of the whole file (nested braces, strings, char literals
+        and comments inside the body are preserved byte-for-byte
+        and never counted as delimiters), and it REFUSES —
+        loudly, site named — every shape it cannot prove: a
+        `move` closure, a closure with parameters or an explicit
+        return type, the method form, a path other than
+        tokio::task::, a bare block_in_place with no matching
+        tokio::task import (a glob import is ambiguous and is
+        refused), a non-closure argument, and any span whose
+        closing delimiter cannot be proven. The bare form is
+        accepted only when the file imports the name from
+        tokio::task (single or braced import, not renamed).
+        E6 needs no rafiboot_rt shim: the ported code is plain
+        Rust. Build #11 named the two real sites this rule
+        exists for, both in siboot core-crate src/account.rs:
+        a multi-line block closure at :979 and an inline
+        `|| 7` inside a runtime.block_on self-check at :1272.
+        When the bare form was used, the file's own import of
+        the name is removed once every call site is inlined —
+        the import names a function this graph does not have,
+        so leaving it would leave the file uncompilable; a
+        `pub use` re-export of the name is refused instead,
+        because the name would leave the crate.)
 
 Module injection: when any E3/E4 replacement fires in a crate (or
 the crate already references crate::rafiboot_rt), the master
@@ -52,8 +85,11 @@ src/lib.rs). A pre-existing src/rafiboot_rt.rs whose content differs
 from the master is a loud failure — never overwritten.
 
 UNHANDLED sites fail the run (exit 2), each named with file + line:
-  * block_in_place anywhere (it is defined by the multi-thread
-    runtime; no single-thread shim exists);
+  * block_in_place shapes rule E6 cannot prove (a `move` closure,
+    a closure with parameters or an explicit return type, the
+    method form, a path other than tokio::task::, a bare name
+    with no tokio::task import, a non-closure argument, or a
+    span whose closing delimiter cannot be proven);
   * the method form `.spawn_blocking(` (Handle::spawn_blocking) —
     a method call cannot be rewritten to the free-function shim
     without knowing the receiver's role, and on a current-thread
@@ -155,6 +191,180 @@ def code_lines(lines):
 
 
 # ---------------------------------------------------------------------------
+# E6 support: a whole-text code view + delimiter matching
+# ---------------------------------------------------------------------------
+# The line-based transforms above cannot port a multi-line closure.
+# E6 works on the whole file: it locates call sites and counts
+# delimiters in a CODE VIEW — a same-length copy of the text with
+# comment, string-literal and char-literal contents blanked to
+# spaces (newlines preserved) — and splices the replacement out of
+# the ORIGINAL text, so bodies are preserved byte-for-byte.
+
+_WORD_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+
+
+def code_view(text):
+    """Same-length copy of `text` with comments and string/char
+    literal contents blanked to spaces (newlines preserved).
+
+    Handles // comments, NESTED /* */ comments, plain and byte
+    strings, raw strings (r".." / r#".."# / br#".."#), byte chars,
+    and char literals vs lifetimes (the rustc-lexer distinction:
+    a ' followed by one char (or an escape) and a closing ' is a
+    literal; anything else is a lifetime and stays visible). The
+    bias matches strip_line_comment's: anything ambiguous stays
+    visible and fails loudly downstream rather than slipping
+    through.
+    """
+    out = list(text)
+    n = len(text)
+
+    def blank(a, b):
+        for k in range(a, b):
+            if out[k] != "\n":
+                out[k] = " "
+
+    def scan_string(i):
+        # text[i] == '"'; index just past the closing quote.
+        j = i + 1
+        while j < n:
+            if text[j] == "\\":
+                j += 2
+                continue
+            if text[j] == '"':
+                return j + 1
+            j += 1
+        return n
+
+    def scan_raw_string(i, hashes):
+        # i is just past the opening quote; the terminator is a
+        # '"' followed by exactly `hashes` '#' characters.
+        j = i
+        while j < n:
+            if text[j] == '"':
+                k = j + 1
+                h = 0
+                while h < hashes and k < n and text[k] == "#":
+                    k += 1
+                    h += 1
+                if h == hashes:
+                    return k
+            j += 1
+        return n
+
+    def scan_char(i):
+        # text[i] == "'"; index just past a char literal, or None
+        # if this ' starts a lifetime instead.
+        j = i + 1
+        if j >= n:
+            return None
+        if text[j] == "\\":
+            j += 1
+            if j < n and text[j] == "u" and j + 1 < n and text[j + 1] == "{":
+                k = j + 2
+                while k < n and text[k] != "}":
+                    k += 1
+                j = k + 1  # past '}' (or EOF)
+            else:
+                j += 1  # the escaped char itself
+            if j < n and text[j] == "'":
+                return j + 1
+            return None
+        if j + 1 < n and text[j + 1] == "'":
+            return j + 2
+        return None
+
+    i = 0
+    while i < n:
+        c = text[i]
+        if c == "/" and i + 1 < n and text[i + 1] == "/":
+            j = text.find("\n", i)
+            if j == -1:
+                j = n
+            blank(i, j)
+            i = j
+            continue
+        if c == "/" and i + 1 < n and text[i + 1] == "*":
+            depth = 1
+            j = i + 2
+            while j < n and depth:
+                if text[j] == "*" and j + 1 < n and text[j + 1] == "/":
+                    depth -= 1
+                    j += 2
+                elif text[j] == "/" and j + 1 < n and text[j + 1] == "*":
+                    depth += 1
+                    j += 2
+                else:
+                    j += 1
+            blank(i, j)
+            i = j
+            continue
+        if c == '"':
+            j = scan_string(i)
+            blank(i, j)
+            i = j
+            continue
+        if c in "rb" and (i == 0 or text[i - 1] not in _WORD_CHARS):
+            # raw string / byte string / byte char prefixes. The
+            # lookbehind keeps an identifier's trailing r/b (e.g.
+            # `or`) from being mistaken for a prefix.
+            m = re.match(r"(br|r)(#*)\"", text[i:])
+            if m:
+                # raw string: no escapes, terminator is '"' + the
+                # same number of '#' (zero is allowed: r"..").
+                j = scan_raw_string(i + len(m.group(0)), len(m.group(2)))
+                blank(i, j)
+                i = j
+                continue
+            if text.startswith('b"', i):
+                j = scan_string(i + 1)
+                blank(i, j)
+                i = j
+                continue
+            if text.startswith("b'", i):
+                j = scan_char(i + 1)
+                if j is not None:
+                    blank(i, j)
+                    i = j
+                    continue
+            i += 1
+            continue
+        if c == "'":
+            j = scan_char(i)
+            if j is not None:
+                blank(i, j)
+                i = j
+                continue
+            i += 1
+            continue
+        i += 1
+    return "".join(out)
+
+
+_OPEN_TO_CLOSE = {"(": ")", "{": "}", "[": "]"}
+_CLOSE_TO_OPEN = {v: k for k, v in _OPEN_TO_CLOSE.items()}
+
+
+def find_matching(view, open_idx):
+    """Index just past the delimiter matching view[open_idx] in
+    the code view, or None if the delimiters never balance."""
+    stack = [view[open_idx]]
+    j = open_idx + 1
+    n = len(view)
+    while j < n and stack:
+        ch = view[j]
+        if ch in _OPEN_TO_CLOSE:
+            stack.append(ch)
+        elif ch in _CLOSE_TO_OPEN:
+            if _CLOSE_TO_OPEN[ch] != stack[-1]:
+                return None
+            stack.pop()
+        j += 1
+    return j if not stack else None
+
+
+# ---------------------------------------------------------------------------
 # transform rules
 # ---------------------------------------------------------------------------
 
@@ -242,11 +452,321 @@ def xform_main_attr(line, res, line_no):
         m.group("indent"), ", ".join(kept), m.group("trail") or "")
 
 
+RE_BLOCK_IN_PLACE = re.compile(r"(?<![\w])block_in_place(?![\w])")
+RE_TASK_IMPORT_DIRECT = re.compile(r"use\s+tokio::task::block_in_place\s*;")
+RE_TASK_IMPORT_GROUP = re.compile(r"use\s+tokio::task::\{([^}]*)\}")
+TOKIO_TASK_PREFIX = "tokio::task::"
+
+
+def _skip_ws(view, i):
+    n = len(view)
+    while i < n and view[i] in " \t\r\n":
+        i += 1
+    return i
+
+
+def imports_block_in_place(view):
+    """True iff the file imports the bare name from tokio::task:
+    `use tokio::task::block_in_place;` or a braced group containing
+    the unrenamed item. A glob import (`use tokio::task::*;`) is
+    ambiguous — the name could be a local function — and a renamed
+    import binds a different name; neither counts."""
+    if RE_TASK_IMPORT_DIRECT.search(view):
+        return True
+    m = RE_TASK_IMPORT_GROUP.search(view)
+    if m:
+        for item in m.group(1).split(","):
+            if item.strip() == "block_in_place":
+                return True
+    return False
+
+
+def use_statement_spans(view):
+    """(start, end) spans of `use ...;` statements in the code
+    view. A block_in_place occurrence inside one is the import
+    declaration itself, never a call site."""
+    spans = []
+    for m in re.finditer(r"(?<![\w])use\s", view):
+        end = view.find(";", m.start())
+        if end != -1:
+            spans.append((m.start(), end + 1))
+    return spans
+
+
+def find_name_imports(view):
+    """Use statements importing block_in_place from tokio::task.
+
+    Returns a list of (kind, stmt_start, stmt_end, item_start,
+    item_end, is_pub): kind is "direct" (`use tokio::task::
+    block_in_place;`) or "grouped" (`use tokio::task::{...,
+    block_in_place, ...};`); the item span covers just the name.
+    Renamed imports (`as ...`) are not returned — they do not
+    bind the bare name.
+    """
+    out = []
+    for m in re.finditer(r"(?<![\w])(pub\s+)?use\s+tokio::task::",
+                         view):
+        is_pub = bool(m.group(1))
+        p = m.end()
+        end = view.find(";", p)
+        if end == -1:
+            continue
+        if p < len(view) and view[p] == "{":
+            close = find_matching(view, p)
+            if close is None:
+                continue
+            for im in re.finditer(
+                    r"(?<![\w])block_in_place(?![\w])",
+                    view[p + 1:close - 1]):
+                out.append(("grouped", m.start(), end + 1,
+                            p + 1 + im.start(), p + 1 + im.end(),
+                            is_pub))
+        else:
+            im = re.match(r"block_in_place(?![\w])", view[p:])
+            if im:
+                out.append(("direct", m.start(), end + 1,
+                            p, p + im.end(), is_pub))
+    return out
+
+
+def remove_statement(text, a, b):
+    """Remove the statement span [a, b) from the original text,
+    swallowing the line's newline when nothing else shares the
+    line."""
+    while a > 0 and text[a - 1] in " \t":
+        a -= 1
+    k = b
+    while k < len(text) and text[k] in " \t":
+        k += 1
+    if k < len(text) and text[k] == "\n":
+        b = k + 1
+    return text[:a] + text[b:]
+
+
+def remove_group_item(text, view, stmt, item):
+    """Remove one item from a grouped use statement, taking one
+    adjacent comma with it; if the item was the group's only
+    member, remove the whole statement instead."""
+    _kind, s0, s1, i0, i1, _pub = item
+    brace = view.index("{", s0, s1)
+    close = find_matching(view, brace)
+    inner = view[brace + 1:close - 1]
+    others = [x.strip() for x in inner.split(",")
+              if x.strip() and x.strip() != "block_in_place"]
+    if not others:
+        return remove_statement(text, s0, s1)
+    # Prefer swallowing the comma AFTER the item.
+    k = i1
+    while k < len(view) and view[k] in " \t":
+        k += 1
+    if k < len(view) and view[k] == ",":
+        k += 1
+        while k < len(view) and view[k] in " \t":
+            k += 1
+        if k < len(view) and view[k] == "\n":
+            k += 1
+            while k < len(view) and view[k] in " \t":
+                k += 1
+        return text[:i0] + text[k:]
+    # Otherwise the item is last: swallow back to just after the
+    # preceding comma (which stays as the trailing comma).
+    j = i0
+    while j > 0 and view[j - 1] in " \t":
+        j -= 1
+    if j > 0 and view[j - 1] == "\n":
+        j -= 1
+        while j > 0 and view[j - 1] in " \t":
+            j -= 1
+    if j > 0 and view[j - 1] == ",":
+        return text[:j] + text[i1:]
+    return text  # unreachable for a well-formed group; stay safe
+
+
+def xform_block_in_place(text, res):
+    """E6: hand-port every provable block_in_place call in `text`.
+
+    One site is transformed per pass and the file is rescanned, so
+    nested sites port inside-out order-independently. The first
+    unprovable site appends one res.unhandled entry and stops E6
+    for this file (earlier transforms in the file stand — they are
+    correct ports; the run still fails on the named site).
+    """
+    exhausted = True
+    for _pass in range(10000):
+        view = code_view(text)
+        spans = use_statement_spans(view)
+        m = None
+        for cand in RE_BLOCK_IN_PLACE.finditer(view):
+            if any(a <= cand.start() < b for a, b in spans):
+                continue  # the import declaration, not a call
+            m = cand
+            break
+        if not m:
+            exhausted = False
+            break
+        ms = m.start()
+        line_no = text.count("\n", 0, ms) + 1
+        orig_line = text.split("\n")[line_no - 1].strip()
+
+        def refuse(desc):
+            res.unhandled.append(
+                (line_no, "block_in_place (E6): " + desc, orig_line))
+            return text
+
+        # --- classify the callee
+        plen = len(TOKIO_TASK_PREFIX)
+        if ms >= plen and view[ms - plen:ms] == TOKIO_TASK_PREFIX \
+                and (ms == plen or (view[ms - plen - 1] not in _WORD_CHARS
+                                    and view[ms - plen - 1] != ":")):
+            callee_start = ms - plen
+        elif ms >= 1 and view[ms - 1] == ".":
+            return refuse("method form — a method call cannot be "
+                          "rewritten without knowing the receiver's "
+                          "role; hand-port")
+        elif ms >= 1 and view[ms - 1] == ":":
+            return refuse("path is not tokio::task:: — the callee "
+                          "cannot be proven to be tokio's "
+                          "block_in_place; hand-port")
+        elif imports_block_in_place(view):
+            callee_start = ms
+        else:
+            return refuse("bare block_in_place with no "
+                          "`use tokio::task::...` import of the "
+                          "name — ambiguous; hand-port")
+
+        # --- the call's opening paren
+        p = _skip_ws(view, m.end())
+        if p >= len(view) or view[p] != "(":
+            return refuse("not a call (no '(' after the name) — "
+                          "hand-port")
+        call_open = p
+
+        # --- closure header: only `||` (no move, no params)
+        p = _skip_ws(view, call_open + 1)
+        if view[p:p + 4] == "move" \
+                and (p + 4 >= len(view) or view[p + 4] not in _WORD_CHARS):
+            return refuse("`move` closure — capture semantics "
+                          "cannot be proven for the inline port; "
+                          "hand-port")
+        if p >= len(view) or view[p] != "|":
+            return refuse("argument is not a closure literal — "
+                          "hand-port")
+        q = _skip_ws(view, p + 1)
+        if q >= len(view) or view[q] != "|":
+            return refuse("closure has parameters — the inline "
+                          "port drops the parameter list, so a "
+                          "parameter cannot be proven unused; "
+                          "hand-port")
+        body = _skip_ws(view, q + 1)
+        if view[body:body + 2] == "->":
+            return refuse("closure has an explicit return type — "
+                          "hand-port")
+
+        if body < len(view) and view[body] == "{":
+            # --- block form: { BODY } survives byte-for-byte
+            block_end = find_matching(view, body)
+            if block_end is None:
+                return refuse("the closure body's closing '}' "
+                              "cannot be proven")
+            r = _skip_ws(view, block_end)
+            if r >= len(view) or view[r] != ")":
+                return refuse("unexpected tokens between the "
+                              "closure body and the call's ')'")
+            text = text[:callee_start] + text[body:block_end] + text[r + 1:]
+            res.changes.append(
+                ("E6", line_no,
+                 "block_in_place(|| { ... }) -> { ... } "
+                 "(hand-port: body runs inline on the current thread)"))
+        else:
+            # --- expression form: wrap the body in parens
+            stack = ["("]
+            j = call_open + 1
+            call_close = None
+            while j < len(view) and stack:
+                ch = view[j]
+                if ch in _OPEN_TO_CLOSE:
+                    stack.append(ch)
+                elif ch in _CLOSE_TO_OPEN:
+                    if _CLOSE_TO_OPEN[ch] != stack[-1]:
+                        break
+                    stack.pop()
+                    if not stack:
+                        call_close = j
+                        break
+                elif ch == "," and len(stack) == 1:
+                    return refuse("call has more than one argument "
+                                  "— hand-port")
+                j += 1
+            if call_close is None:
+                return refuse("the call's closing ')' cannot be "
+                              "proven")
+            expr = text[body:call_close].strip()
+            if not expr:
+                return refuse("empty closure body — hand-port")
+            text = text[:callee_start] + "(" + expr + ")" \
+                + text[call_close + 1:]
+            res.changes.append(
+                ("E6", line_no,
+                 "block_in_place(|| EXPR) -> (EXPR) "
+                 "(hand-port: body runs inline on the current thread)"))
+    if exhausted:
+        raise PatchError("E6: more than 10000 block_in_place "
+                         "sites in one file — refusing to "
+                         "continue")
+    # The loop ran out of call sites without refusing: every
+    # non-import occurrence was ported. Tidy the file's own
+    # import of the name (see the module docstring) — never
+    # while a live reference stands.
+    for _imp in range(100):
+        view = code_view(text)
+        spans = use_statement_spans(view)
+        live = [mm for mm in RE_BLOCK_IN_PLACE.finditer(view)
+                if not any(a <= mm.start() < b
+                           for a, b in spans)]
+        if live:
+            break
+        imports = find_name_imports(view)
+        if not imports:
+            break
+        item = imports[0]
+        _kind, _s0, _s1, i0, _i1, is_pub = item
+        line_no = text.count("\n", 0, i0) + 1
+        orig_line = text.split("\n")[line_no - 1].strip()
+        if is_pub:
+            res.unhandled.append(
+                (line_no,
+                 "block_in_place (E6): `pub use` re-export of "
+                 "the name — it would leave the crate bound "
+                 "to a function this graph does not have; "
+                 "hand-port",
+                 orig_line))
+            return text
+        if item[0] == "direct":
+            text = remove_statement(text, item[1], item[2])
+        else:
+            text = remove_group_item(text, view, None, item)
+        res.changes.append(
+            ("E6", line_no,
+             "removed the now-dead `use tokio::task::"
+             "block_in_place` import (E6 inlined every "
+             "call site)"))
+    return text
+
+
 def process_file(path):
     with open(path, "r", encoding="utf-8") as fh:
         text = fh.read()
-    lines = text.split("\n")
     res = FileResult(path)
+
+    # --- E6 first: the whole-text hand-port owns every
+    # block_in_place site (transform or named refusal). Remnants
+    # are still caught by the post-patch audit below. (The
+    # changed-check at the end compares against orig_text, not
+    # the post-E6 text, or an E6-only change would register as
+    # "unchanged" and never be written.)
+    orig_text = text
+    text = xform_block_in_place(text, res)
+    lines = text.split("\n")
     needs_shim = "crate::rafiboot_rt::" in text
 
     for idx, code in code_lines(lines):
@@ -254,10 +774,6 @@ def process_file(path):
         line = lines[idx]
 
         # --- unhandled shapes, detected on the code view of the line
-        if "block_in_place" in code:
-            res.unhandled.append((line_no,
-                                  "block_in_place — no single-thread shim exists; hand-port",
-                                  line.strip()))
         if RE_MAIN_ATTR_OPEN.search(code) and not RE_MAIN_ATTR.match(line) \
                 and not RE_MAIN_ATTR_BARE.match(line):
             res.unhandled.append((line_no,
@@ -336,7 +852,7 @@ def process_file(path):
                 res.worklist.append((pat, line_no, desc))
 
     new_text = "\n".join(lines)
-    res.changed = new_text != text
+    res.changed = new_text != orig_text
     return res, new_text, needs_shim
 
 

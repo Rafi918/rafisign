@@ -137,6 +137,60 @@
 # the not-yet-existing rafiboot_net seam module inside
 # isideload), so it lands whole in stage 13, where its audits
 # will find the wasm-crypto fix sites already in place.
+# Port round 9 (stage 13) lands the two pieces build #11's
+# result called for. Build #11 (commit d86b7eb) proved the
+# executor patcher on the real siboot core-crate (15
+# replacements, rafiboot_rt.rs injected, 32 worklist items) and
+# stopped at exactly two UNHANDLED sites, both
+# tokio::task::block_in_place in core-crate src/account.rs
+# (:979 multi-line block closure; :1272 inline `|| 7` inside a
+# runtime.block_on self-check). (1) EXECUTOR E6:
+# ci/patch_executor.py gains the block_in_place hand-port —
+# on a current-thread runtime there is no blocking pool, so a
+# provable call is rewritten to run its closure body inline
+# (`|| { BODY }` -> `{ BODY }` with the body byte-preserved,
+# `|| EXPR` -> `(EXPR)`), brace/paren-depth aware over a
+# comment/string-stripped code view with splices taken from
+# the original text; move closures, parameters, explicit
+# return types, the method form and unprovable closings still
+# refuse with the site named, and a bare call is ported only
+# when the file imports the name from tokio::task (the import
+# itself is then removed — it names a function this graph
+# does not have; a `pub use` re-export refuses). Verified on
+# fabricated replicas of both real shapes: patched fixtures
+# compile for wasm32-wasip1 and run under wasmtime printing
+# the closure's exact value; negative fixtures refuse.
+# (2) TLS PREP: prep lane C's ci/patch_tls_prep.py is
+# committed and wired below as its own step after == graph
+# diagnosis == (i.e. after the executor step, per the lane's
+# sequencing). Scope, from the stage-12 deferral analysis:
+# the A-series manifest rules run in FULL everywhere (A2
+# strips the "aws-lc" local feature from siboot's idevice
+# spec — patch_wasm_port's provider scrubbing does not cover
+# that name — and A2b adds the core-crate's rustls +
+# rustls-rustcrypto deps; A1/A3/A4 audit the wasm-crypto fix
+# sites stage 12 landed). The B-series SOURCE rules run in
+# full ONLY on the siboot core-crate (B1's provider install —
+# safe there because A2b adds the deps it names in the same
+# run, and its code is the lane's wasmtime-proven provider
+# snippet). B1 on the generated surface crate and B2 (the
+# WebSocket helper) are DEFERRED to the seam stage via the
+# patcher's --defer-source-rules mode: B1's inserted code
+# calls rustls_rustcrypto::provider() but no patcher rule
+# adds that dep to the generated manifest (the dep belongs
+# to this script's generator heredoc — a generator fix
+# site), and B2's helper references the rafiboot_net.rs seam
+# module, which does not exist yet; the lane's
+# --allow-missing-seam flag does NOT leave isideload
+# compilable in that state (the helper still references the
+# missing module), so deferral is the only honest mode.
+# Deferred files are verified to be in their exact expected
+# pre-state and reported DEFERRED; the seam stage drops the
+# flag and the same rules apply in full. The patcher also
+# learned to skip .build/ trees: $WORK lives under the
+# surface crate, and FrizzleM/siboot's rootshell crate is
+# ALSO named "siboot" — it must never be mistaken for the
+# core-crate.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -732,6 +786,24 @@ cat "$DIAG_TMP" || true
   echo "== graph diagnosis (stage 7+, report only) =="
   cat "$DIAG_TMP"
 } >> "$DIST/build-manifest.txt" || true
+
+echo "== tls prep patches (stage 13: A-series manifest rules in full; B1 full on core-crate only; B1-surface + B2 deferred to the seam stage) =="
+test -f "$ROOT/ci/patch_tls_prep.py"
+# Vendor trees: A1 (idevice own manifest) + A3 (isideload
+# audits + dep lines) in full; B2 deferred — the rafiboot_net
+# seam module does not exist yet.
+python3 "$ROOT/ci/patch_tls_prep.py" --defer-source-rules "$WORK/sideinstaller/rust-core/vendor"
+# The vendored copies under the surface crate (rewritten by
+# the manifest patcher earlier): same treatment, B2 deferred.
+python3 "$ROOT/ci/patch_tls_prep.py" --defer-source-rules "$ROOT/vendor"
+# Siboot core-crate: A2 + A2b + B1 in FULL — A2b adds the
+# rustls / rustls-rustcrypto deps in the same run that B1's
+# inserted provider code names.
+python3 "$ROOT/ci/patch_tls_prep.py" "$WORK/core-crate"
+# Generated surface crate: A4 audits the heredoc's wasm-crypto
+# fix site; B1 deferred — its rustls-rustcrypto dep belongs
+# to the generator heredoc above, not to a patcher rule.
+python3 "$ROOT/ci/patch_tls_prep.py" --defer-source-rules "$ROOT"
 
 echo "== build =="
 cd "$WORK/core-crate"
