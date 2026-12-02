@@ -20,8 +20,8 @@
 # file comes from jsDelivr; every copy is checked against SHA256 by
 # the Python below, before anything in it runs.
 # RAFIBOOT_NO_START=1 installs without starting it.
-SHA256=57b7cc50f57891462056a84fa48cc4f939da1869ee2ec752b425286255cbbb6d
-VERSION=1.0.1
+SHA256=838973c4d67dd19dce70df53c18d43a814883c26357a256ec437196415a8c476
+VERSION=1.0.2
 BRANCH=main
 FILE=ashell/bin/rafiboot.zip
 BASES="${RAFIBOOT_BASE:-https://raw.githubusercontent.com/Rafi918/rafisign/$BRANCH https://cdn.jsdelivr.net/gh/Rafi918/rafisign@$BRANCH https://fastly.jsdelivr.net/gh/Rafi918/rafisign@$BRANCH https://gcore.jsdelivr.net/gh/Rafi918/rafisign@$BRANCH}"

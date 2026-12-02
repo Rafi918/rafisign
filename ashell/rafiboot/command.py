@@ -12,7 +12,8 @@ in rafiboot's folder, not a .siboot one.
 
 One exception, made once at start: a pairing this iPhone already made
 with upstream siboot (its record in the sibling ~/Documents/.siboot)
-is imported — see import_upstream_pairing."""
+is imported — see import_upstream_pairing; the host identity files
+upstream left follow it — see import_upstream_state."""
 
 import os
 import sys
@@ -82,12 +83,61 @@ def import_upstream_pairing():
             pass
 
 
+def import_upstream_state():
+    """The rest of the host identity upstream siboot left in
+    ~/Documents/.siboot: host-uuid (the UUID every RemoteXPC
+    handshake presents) and device-port (where the iPhone's pairing
+    service answered last time — it is not always on its usual
+    port, and knocking the saved one first is instant). Same rules
+    as the pairing import: only what rafiboot lacks, validated
+    before it is kept, a file of rafiboot's own never overwritten,
+    anything wrong logged and left behind. Never raises."""
+    try:
+        from siboot import state as engine_state
+        from siboot.log import line as log
+    except Exception:
+        return
+    import uuid as uuid_mod
+
+    def parses(name, data):
+        text = data.decode("utf-8").strip()
+        if name == "host-uuid":
+            uuid_mod.UUID(text)
+        else:
+            if not 0 < int(text) < 65536:
+                raise ValueError("port out of range")
+
+    for name in ("host-uuid", "device-port"):
+        try:
+            ours = engine_state.path(name)
+            if os.path.exists(ours):
+                continue
+            theirs = os.path.join(DOCS, ".siboot", name)
+            if not os.path.isfile(theirs):
+                continue
+            with open(theirs, "rb") as f:
+                data = f.read()
+            try:
+                parses(name, data)
+            except Exception:
+                log("pairing: siboot's saved %s doesn't parse; leaving it" % name)
+                continue
+            engine_state.write_private(ours, data)
+            log("pairing: siboot's saved %s, imported" % name)
+        except Exception as e:
+            try:
+                log("pairing: importing siboot's %s failed (%s); going on without it" % (name, e))
+            except Exception:
+                pass
+
+
 if not build():
     print("rafiboot isn't installed whole. Paste its install line again:")
     print("curl -fsSL https://raw.githubusercontent.com/Rafi918/rafisign/main/ashell/install.sh | sh")
     sys.exit(1)
 sys.path.insert(0, build())
 import_upstream_pairing()
+import_upstream_state()
 from rafiboot import launcher  # noqa: E402
 
 sys.exit(launcher.run(sys.argv[1:], build))

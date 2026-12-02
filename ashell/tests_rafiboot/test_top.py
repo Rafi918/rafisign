@@ -49,6 +49,68 @@ class Steps(unittest.TestCase):
             self.assertTrue(any("؀" <= c <= "ۿ" for c in title), title)
 
 
+class Step3Tunnel(unittest.TestCase):
+    """Step 3's patience: a NoRoute against a saved pairing is
+    retried (the tunnel drops the first knocks while a-Shell
+    returns to the foreground); other failures are not."""
+
+    class App:
+        def __init__(self, outcomes):
+            self.outcomes = list(outcomes)
+            self.calls = 0
+            self.statuses = []
+            self.lock = threading.Lock()
+            self.i = {"device": {"devmode": True}}
+
+        def set_step(self, *args):
+            pass
+
+        def status(self, text):
+            self.statuses.append(text)
+
+        def check_cancel(self):
+            pass
+
+        def device(self):
+            self.calls += 1
+            outcome = self.outcomes.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+    def run_step(self, app, paired_now):
+        slept = flow.time.sleep
+        flow.time.sleep = lambda seconds: None
+        try:
+            return flow.step3_tunnel(app, paired_now)
+        finally:
+            flow.time.sleep = slept
+
+    def test_no_route_is_retried_with_a_saved_pairing(self):
+        from siboot.device import session as session_mod
+        session = object()
+        app = self.App([session_mod.NoRoute(session_mod.NO_ROUTE), session])
+        self.assertIs(self.run_step(app, paired_now=False), session)
+        self.assertEqual(app.calls, 2)
+        self.assertTrue(any("إعادة محاولة" in s for s in app.statuses))
+
+    def test_no_route_gives_up_after_three(self):
+        from siboot import app as app_mod
+        from siboot.device import session as session_mod
+        app = self.App([session_mod.NoRoute(session_mod.NO_ROUTE)] * 3)
+        with self.assertRaises(app_mod.Failure):
+            self.run_step(app, paired_now=False)
+        self.assertEqual(app.calls, 3)
+
+    def test_other_failures_are_not_retried_with_a_saved_pairing(self):
+        from siboot import app as app_mod
+        from siboot.device import session as session_mod
+        app = self.App([session_mod.OpenError("boom")])
+        with self.assertRaises(app_mod.Failure):
+            self.run_step(app, paired_now=False)
+        self.assertEqual(app.calls, 1)
+
+
 class FakeAFC:
     """An AFC stand-in: files in a dict, write/read/mkdir/remove."""
 

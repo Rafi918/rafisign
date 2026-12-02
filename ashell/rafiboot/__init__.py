@@ -10,7 +10,7 @@ this package decides the order, the words, and what is handed over.
 RAFI · dev-rafi.me
 """
 
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 
 # Where rafiboot is published: install.sh and `rafiboot update` read
 # ashell/install.sh and ashell/bin/rafiboot.zip from this branch.

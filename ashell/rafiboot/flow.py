@@ -128,16 +128,23 @@ def step3_tunnel(app, paired_now):
     session, last = None, None
     # An iPhone paired just now starts its pairing service then:
     # looked for again a few times (upstream's run does the same).
-    for attempt in range(3 if paired_now else 1):
+    # A saved pairing earns the same patience for a NoRoute: the
+    # tunnel can drop the first knocks while a-Shell comes back to
+    # the foreground (the engine's own route check retries for
+    # exactly this), and one silent scan is not a verdict.
+    for attempt in range(3):
         if attempt:
-            time.sleep(3)
+            time.sleep(4)
             app.check_cancel()
+            app.status("إعادة محاولة الاتصال بالجهاز")
         try:
             session = app.device()
             last = None
             break
         except (session_mod.OpenError, app_mod.NotPairedYet) as e:
             last = e
+            if not paired_now and not isinstance(e, session_mod.NoRoute):
+                break
     if last is not None:
         if isinstance(last, session_mod.NotPaired) and not paired_now:
             # The saved pairing is refused: forget it and pair again.

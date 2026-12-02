@@ -361,6 +361,42 @@ class PairingImport(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(docs, ".rafiboot", "pairing.plist")))
         self.assertIn("doesn't parse", self.log_text(docs))
 
+    @staticmethod
+    def plant_file(docs, folder, name, data):
+        d = os.path.join(docs, folder)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, name), "wb") as f:
+            f.write(data)
+
+    def test_host_identity_files_imported(self):
+        home, docs = self.installed_home()
+        uuid_data = b"12345678-1234-5678-1234-567812345678\n"
+        port_data = b"49153"
+        self.plant_file(docs, ".siboot", "host-uuid", uuid_data)
+        self.plant_file(docs, ".siboot", "device-port", port_data)
+        self.assertEqual(self.version(home), "rafiboot %s" % BUILD_VERSION)
+        for name, data in (("host-uuid", uuid_data), ("device-port", port_data)):
+            with open(os.path.join(docs, ".rafiboot", name), "rb") as f:
+                self.assertEqual(f.read(), data)
+        self.assertIn("host-uuid, imported", self.log_text(docs))
+
+    def test_a_host_uuid_that_does_not_parse_is_left(self):
+        home, docs = self.installed_home()
+        self.plant_file(docs, ".siboot", "host-uuid", b"not a uuid")
+        self.assertEqual(self.version(home), "rafiboot %s" % BUILD_VERSION)
+        self.assertFalse(os.path.exists(os.path.join(docs, ".rafiboot", "host-uuid")))
+        self.assertIn("doesn't parse", self.log_text(docs))
+
+    def test_our_host_uuid_is_never_overwritten(self):
+        home, docs = self.installed_home()
+        ours = b"87654321-4321-8765-4321-876543218765"
+        self.plant_file(docs, ".rafiboot", "host-uuid", ours)
+        self.plant_file(docs, ".siboot", "host-uuid",
+                        b"12345678-1234-5678-1234-567812345678")
+        self.version(home)
+        with open(os.path.join(docs, ".rafiboot", "host-uuid"), "rb") as f:
+            self.assertEqual(f.read(), ours)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
