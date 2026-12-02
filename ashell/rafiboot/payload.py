@@ -7,7 +7,7 @@ it before anything signs.
 """
 
 IPA_URL = "https://github.com/Rafi918/rafisign/releases/download/v1.0.0/LiveContainer+SideStore.ipa"
-IPA_SHA256 = "a393fd5ac37a53f385b64617a3634bd2b958d7790574d43763c4f04e696edb2a"
+IPA_SHA256 = "1562711a003484c1dabd5ec7994988c547d2282357e5ba621041e60b64b51775"
 IPA_NAME = "LiveContainer+SideStore.ipa"
 # The kept copy's name in the downloads folder (catalog.downloads_dir()).
 KEPT_NAME = "RafiSign.ipa"
