@@ -74,7 +74,7 @@ LC_MIRROR_SHA256 = "bec41bc21d75a0f2e85a0aa589ce5772e24e410deb017486758a3bc0503c
 # itself (the fork of this very build, published as Rafi918/rafisign
 # v1.0.0), taken only by its SHA-256, the phase-8 verified build.
 RAFISIGN_URL = "https://github.com/Rafi918/rafisign/releases/download/v1.0.0/LiveContainer+SideStore.ipa"
-RAFISIGN_SHA256 = "d78d09b5d39299fbc32ec0659b5cb50e414680f5e91980e6a8cd5fe5f675a9f6"
+RAFISIGN_SHA256 = "a393fd5ac37a53f385b64617a3634bd2b958d7790574d43763c4f04e696edb2a"
 
 # Madeira's nightly: what its CI uploads for every push to `main`; its
 # releases before 0.2.0 predate the self-refresh.
