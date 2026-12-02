@@ -35,6 +35,7 @@ typedef NS_ENUM(NSInteger, MultitaskSpecified){
 @property LCOrientationLock orientationLock;
 @property MultitaskSpecified multitaskSpecified;
 @property bool fixFilePickerNew;
+@property bool autoPiPOnExit;
 @property bool fixLocalNotification;
 @property bool fixBackgroundTaskIdentifiers;
 @property bool doUseLCBundleId;

@@ -642,6 +642,22 @@
     [self save];
 }
 
+- (bool)autoPiPOnExit {
+    if(_info[@"autoPiPOnExit"] != nil) {
+        return [_info[@"autoPiPOnExit"] boolValue];
+    } else {
+        // RafiSign fix wave (F2.2): auto-PiP on exit defaults ON for
+        // YouTube — the guest students actually watch video in. Every
+        // other app defaults OFF until the user opts in per app.
+        return [self.bundleIdentifier isEqualToString:@"com.google.ios.youtube"];
+    }
+}
+
+- (void)setAutoPiPOnExit:(bool)autoPiPOnExit {
+    _info[@"autoPiPOnExit"] = @(autoPiPOnExit);
+    [self save];
+}
+
 - (bool)fixLocalNotification {
     if(_info[@"fixLocalNotification"] != nil) {
         return [_info[@"fixLocalNotification"] boolValue];

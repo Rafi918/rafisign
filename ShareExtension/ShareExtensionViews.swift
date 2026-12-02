@@ -76,6 +76,26 @@ struct ShareExtensionRootView: View {
                     }
                 }
             }
+            // Link routing v1 (§4.5.2): one «دائماً» toggle per
+            // recommended guest. Launching with the toggle on stores
+            // the guest as this site's remembered default; the next
+            // share from the site launches it with no picker at all.
+            if viewModel.payload.sharedURL != nil {
+                let recommended = viewModel.recommendedApps()
+                if !recommended.isEmpty {
+                    VStack(spacing: 6) {
+                        ForEach(recommended) { app in
+                            Toggle(isOn: Binding(
+                                get: { viewModel.isAlwaysOpenSelected(app) },
+                                set: { viewModel.setAlwaysOpenSelected($0, for: app) }
+                            )) {
+                                Text("دائماً افتح روابط هذا الموقع بـ\(app.displayName)")
+                                    .font(.footnote)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

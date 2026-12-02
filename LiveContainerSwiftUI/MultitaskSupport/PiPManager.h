@@ -10,6 +10,20 @@
 #import "FoundationPrivate.h"
 #import "AppSceneViewController.h"
 
+// RafiSign fix wave (F2.1): the window-side surface PiPManager
+// drives when PiP starts/stops. Implemented by
+// DecoratedAppSceneViewController (virtual windows: minimize /
+// unminimize the decorated window) and by the native scene's
+// Coordinator in MultitaskAppWindow.swift (native "minimize" =
+// background the guest scene through its settings). PiPManager
+// talks only to this protocol, never to a concrete window class.
+API_AVAILABLE(ios(16.0))
+@protocol LCPiPWindowControlling <NSObject>
+- (void)minimizeWindowPiP;
+- (void)unminimizeWindowPiP;
+- (void)updateVerticalConstraints;
+@end
+
 API_AVAILABLE(ios(16.0))
 @interface PiPManager : NSObject<AVPictureInPictureControllerDelegate>
 @property (class, nonatomic, readonly) PiPManager *shared;

@@ -50,31 +50,57 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
     // self-exit apart from the other paths that clear show (scene
     // disconnect, caps eviction).
     @Binding var guestExited: Bool
+    // RafiSign fix wave (F1.1): set ONLY by the parent view's
+    // explicit-close paths (scene disconnect = user swiped the card
+    // away, caps eviction). updateUIViewController and
+    // dismantleUIViewController terminate the guest only when this
+    // is true — show == false alone no longer kills the process.
+    @Binding var closeRequested: Bool
     let bundleId: String
     let dataUUID: String
     let initSize: CGSize
     let onAppInitialize: (Int32, Error?) -> Void
-    
+
     class Coordinator: NSObject, AppSceneViewControllerDelegate {
         let onExit: () -> Void
         let onAppInitialize: (Int32, Error?) -> Void
-        init(onAppInitialize: @escaping (Int32, Error?) -> Void, onExit: @escaping () -> Void) {
+        // RafiSign fix wave (F1.1/F2.2/F3.1): the coordinator keeps
+        // the bundle id (per-app gates), the explicit-close binding
+        // (read by dismantleUIViewController), and a weak ref to
+        // its view controller (PiP entry point + orientation
+        // forwarding target).
+        let bundleId: String
+        let dataUUID: String
+        var closeRequested: Binding<Bool>?
+        weak var appSceneVC: AppSceneViewController?
+        private var isObservingOrientation = false
+        init(bundleId: String, dataUUID: String, onAppInitialize: @escaping (Int32, Error?) -> Void, onExit: @escaping () -> Void) {
+            self.bundleId = bundleId
+            self.dataUUID = dataUUID
             self.onAppInitialize = onAppInitialize
             self.onExit = onExit
         }
-        
+
+        deinit {
+            if isObservingOrientation {
+                NotificationCenter.default.removeObserver(self, name: UIDevice.orientationDidChangeNotification, object: nil)
+            }
+        }
+
         func appSceneVCAppDidExit(_: AppSceneViewController!) {
             onExit()
         }
-        
+
         func appSceneVC(_ vc: AppSceneViewController!, didInitializeWithError error: (any Error)!) {
+            appSceneVC = vc
             DispatchQueue.main.async {
                 (vc.view.window?.windowScene?.statusBarManager as? LCStatusBarManager)?.nativeWindowViewController = vc
             }
             onAppInitialize(vc.pid, error)
         }
-        
+
         func appSceneVCWillActivateScene(_ vc: AppSceneViewController!) {
+            appSceneVC = vc
             vc.updateSettings { settings in
                 guard let settings else { return }
                 let defaultInsets = vc.view.window?.safeAreaInsets ?? .zero
@@ -90,10 +116,18 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
             }
             // fix live resize
             vc.contentView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            // RafiSign fix wave (F3.1): follow device rotation for
+            // this native scene from now on.
+            startObservingOrientationIfNeeded()
+            forwardOrientation()
         }
-        
+
         func appSceneVC(_ vc: AppSceneViewController!, didUpdateFrom settings: UIMutableApplicationSceneSettings!, transitionContext context: Any!, lifecycleActionType actionType: UInt32) {
-            settings.interruptionPolicy = 0
+            // RafiSign fix wave (F1.2): keep the reconnect
+            // interruption policy that setUpAppPresenter installs
+            // for native scenes — forwarding a settings diff must
+            // not stomp it back to terminate-on-interruption.
+            settings.interruptionPolicy = 2
             //settings.peripheryInsets = vc.view.window?.safeAreaInsets ?? .zero
             vc.presenter.scene.updateSettings(settings, withTransitionContext: context, completion: nil)
             // Not sure what actionType 2 is, but it's only set when this scene enters foreground, so we can pass URL scheme here
@@ -102,10 +136,83 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
                 vc.openURLScheme(launchUrl)
             }
         }
+
+        // MARK: - RafiSign fix wave (F2.2): native PiP entry point
+
+        /// Starts the synthetic PiP for this native guest. Called by
+        /// the PiP button overlaid on the native scene in
+        /// MultitaskAppWindow and by SceneDelegate's auto-PiP-on-exit
+        /// (through AppSceneViewController's registry + PiPManager
+        /// directly). PiPManager drives this coordinator back through
+        /// the LCPiPWindowControlling conformance below.
+        func startPiP() {
+            guard let vc = appSceneVC, vc.isAppRunning else { return }
+            PiPManager.shared!.startPiP(withVC: vc)
+        }
+
+        // MARK: - RafiSign fix wave (F3.1): device-orientation forwarding
+
+        private func startObservingOrientationIfNeeded() {
+            guard !isObservingOrientation else { return }
+            isObservingOrientation = true
+            UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+            NotificationCenter.default.addObserver(self, selector: #selector(deviceOrientationDidChange), name: UIDevice.orientationDidChangeNotification, object: nil)
+        }
+
+        @objc private func deviceOrientationDidChange() {
+            forwardOrientation()
+        }
+
+        /// Asks this guest's own window scene to rotate, then re-sends
+        /// the frame through the existing swap logic in
+        /// updateFrameWithSettingsBlock. The per-app orientation lock
+        /// (LCOrientationLock, previously dead in multitask mode
+        /// because the guest-side hooks skip LiveProcess) is honoured
+        /// here, host-side: Landscape forces landscape, Portrait
+        /// never rotates, Disabled follows the device.
+        func forwardOrientation() {
+            guard let vc = appSceneVC, vc.isAppRunning, !vc.isDetached,
+                  let windowScene = vc.view.window?.windowScene else { return }
+            let lock = MultitaskRelaunchManager.lookupAppModelOnMainThread(bundleId: bundleId)?.appInfo.orientationLock ?? .Disabled
+            let target: UIInterfaceOrientationMask
+            switch lock {
+            case .Landscape:
+                target = .landscape
+            case .Portrait:
+                target = .portrait
+            default:
+                let device = UIDevice.current.orientation
+                guard device.isLandscape || device.isPortrait else { return }
+                target = device.isLandscape ? .landscape : .portrait
+            }
+            if UIInterfaceOrientationIsLandscape(windowScene.interfaceOrientation) != (target == .landscape) {
+                windowScene.requestGeometryUpdate(UIWindowSceneGeometryPreferencesIOS(interfaceOrientations: target)) { error in
+                    print("[RafiSign] geometry update failed: \(error)")
+                }
+            }
+            vc.updateFrame { _ in }
+        }
     }
-    
+
+    // RafiSign fix wave (F2.2): live coordinators by dataUUID, so
+    // the window view's PiP button can reach its own scene's
+    // coordinator. Registered in makeCoordinator, removed in
+    // dismantleUIViewController.
+    private static var coordinatorsByDataUUID: [String: Coordinator] = [:]
+
+    static func requestPiP(dataUUID: String) {
+        coordinatorsByDataUUID[dataUUID]?.startPiP()
+    }
+
     func makeCoordinator() -> Coordinator {
-        Coordinator(onAppInitialize: onAppInitialize, onExit: {
+        let coordinator = Coordinator(bundleId: bundleId, dataUUID: dataUUID, onAppInitialize: onAppInitialize, onExit: {
+            // RafiSign fix wave (F1.4): if the view controller did
+            // not already record a death cause (a foreground or
+            // backgrounded interruption records its own), this exit
+            // is the guest ending itself.
+            if AppSceneViewController.rsDeathCause(forBundleId: bundleId) == nil {
+                AppSceneViewController.rsRecordDeathCause("self-exit", forBundleId: bundleId)
+            }
             // RafiSign batch 2 (W4): a clean exit frees the guest's
             // multitask ledger slot — without this the ledger only
             // ever grew, and every leftover was later presumed jetsam.
@@ -115,15 +222,23 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
             guestExited = true
             show = false
         })
+        coordinator.closeRequested = $closeRequested
+        AppSceneViewSwiftUI.coordinatorsByDataUUID[dataUUID] = coordinator
+        return coordinator
     }
-    
+
     func makeUIViewController(context: Context) -> UIViewController {
         return AppSceneViewController(bundleId: bundleId, dataUUID: dataUUID, delegate: context.coordinator)
     }
-    
+
     func updateUIViewController(_ vc: UIViewController, context _: Context) {
         if let vc = vc as? AppSceneViewController {
-            if !show {
+            // RafiSign fix wave (F1.1): terminate ONLY on an
+            // explicit close. show == false also happens for a
+            // guest self-exit (process already dead — terminate is
+            // a no-op there) and must never be the sole reason to
+            // kill a guest that is merely detached or re-rendered.
+            if !show, closeRequested {
                 vc.terminate()
             }
         }
@@ -138,7 +253,51 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
         // and thanks to the launch-cancellation flag this also
         // cancels a start that is still in flight. For an
         // already-dead guest terminate() is a no-op.
-        (uiViewController as? AppSceneViewController)?.terminate()
+        // RafiSign fix wave (F1.1): the termination now requires
+        // the explicit-close signal (carried on the coordinator,
+        // because dismantle can run without a final
+        // updateUIViewController). The B2-10 cases are preserved:
+        // both explicit-close paths in MultitaskAppWindow (scene
+        // disconnect, caps eviction) set closeRequested before
+        // clearing show.
+        if coordinator.closeRequested?.wrappedValue == true {
+            (uiViewController as? AppSceneViewController)?.terminate()
+        }
+        // RafiSign fix wave (F2.2): leave the coordinator registry.
+        if AppSceneViewSwiftUI.coordinatorsByDataUUID[coordinator.dataUUID] === coordinator {
+            AppSceneViewSwiftUI.coordinatorsByDataUUID.removeValue(forKey: coordinator.dataUUID)
+        }
+    }
+}
+
+// RafiSign fix wave (F2.1): the native scene's PiP window surface.
+// PiPManager calls these instead of casting the delegate to the
+// decorated view controller. Native "minimize" backgrounds the
+// guest scene through its settings (the PiP window itself is
+// system-owned and stays on screen); WillStart calls this BEFORE
+// PiPManager freezes scene updates, and WillStop unfreezes first,
+// so both pushes land. updateVerticalConstraints is the native
+// equivalent of the decorated window's constraint refresh:
+// re-activate the scene so frame/orientation/insets are re-sent.
+@available(iOS 16.1, *)
+extension AppSceneViewSwiftUI.Coordinator: LCPiPWindowControlling {
+    func minimizeWindowPiP() {
+        appSceneVC?.updateSettings { settings in
+            settings?.foreground = false
+        }
+    }
+
+    func unminimizeWindowPiP() {
+        appSceneVC?.updateSettings { settings in
+            settings?.foreground = true
+            settings?.deactivationReasons = 0
+        }
+    }
+
+    func updateVerticalConstraints() {
+        if let vc = appSceneVC {
+            appSceneVCWillActivateScene(vc)
+        }
     }
 }
 
@@ -153,6 +312,10 @@ struct MultitaskAppWindow: View {
     // RafiSign batch 2 (pass 2b): true only when the guest process
     // itself exited (see AppSceneViewSwiftUI.guestExited).
     @State private var guestDidExit = false
+    // RafiSign fix wave (F1.1): true only when THIS view initiated
+    // an explicit close (scene disconnect, caps eviction). Gates
+    // termination in AppSceneViewSwiftUI.
+    @State private var closeRequested = false
     @EnvironmentObject var sceneDelegate: SceneDelegate
     @Environment(\.openWindow) var openWindow
     @AppStorage("LCMultitaskMode", store: LCUtils.appGroupUserDefault) var multitaskMode: MultitaskMode = .virtualWindow
@@ -169,7 +332,7 @@ struct MultitaskAppWindow: View {
         let isVirtualWindowMode = multitaskMode == .virtualWindow
         if show, let appInfo {
             GeometryReader { geometry in
-                AppSceneViewSwiftUI(show: $show, guestExited: $guestDidExit, bundleId: appInfo.bundleId, dataUUID: appInfo.dataUUID, initSize: geometry.size,
+                AppSceneViewSwiftUI(show: $show, guestExited: $guestDidExit, closeRequested: $closeRequested, bundleId: appInfo.bundleId, dataUUID: appInfo.dataUUID, initSize: geometry.size,
                                     onAppInitialize: { pid, error in
                     DispatchQueue.main.async {
                         if error == nil {
@@ -183,6 +346,28 @@ struct MultitaskAppWindow: View {
                 })
                 .background(.black)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // RafiSign fix wave (F2.2): the native scene's PiP
+                // action — upstream PiPManager was reachable only
+                // from the virtual window's title menu. Shown only
+                // for apps whose auto-PiP-on-exit flag is on (the
+                // video apps; default ON for YouTube), so students
+                // see one obvious PiP button on the apps that can
+                // use it. The coordinator for this scene is reached
+                // through the registry keyed by dataUUID.
+                .overlay(alignment: .topTrailing) {
+                    if MultitaskRelaunchManager.lookupAppModelOnMainThread(bundleId: appInfo.bundleId)?.appInfo.autoPiPOnExit == true {
+                        Button {
+                            AppSceneViewSwiftUI.requestPiP(dataUUID: appInfo.dataUUID)
+                        } label: {
+                            Image(systemName: "pip.enter")
+                                .font(.system(size: 15, weight: .semibold))
+                                .padding(9)
+                                .background(.ultraThinMaterial, in: Circle())
+                        }
+                        .padding(.top, 52)
+                        .padding(.trailing, 12)
+                    }
+                }
             }
             .ignoresSafeArea(.all, edges: .all)
             .navigationTitle(Text("\(appInfo.displayName) - \(String(pid))"))
@@ -191,14 +376,24 @@ struct MultitaskAppWindow: View {
                     // RafiSign batch 2 (W4): scene disconnect is also
                     // a clean exit for the multitask ledger.
                     RafiSignMultitaskCaps.noteExited(dataUUID: appInfo.dataUUID)
+                    // RafiSign fix wave (F1.1/F1.4): swiping the
+                    // scene's card away IS an explicit close — arm
+                    // the close signal so the guest terminates, and
+                    // record the death cause as manual.
+                    AppSceneViewController.rsRecordDeathCause("manual", forBundleId: appInfo.bundleId)
+                    closeRequested = true
                     show = false
                 }
             }
             // RafiSign batch 1 (SS2.8.8): cap eviction - the caps
             // engine posts this with the dataUUID to close; show=false
             // terminates the scene through the existing path above.
+            // RafiSign fix wave (F1.1/F1.4): eviction is also an
+            // explicit close from the app's side — same arming.
             .onReceive(NotificationCenter.default.publisher(for: Notification.Name("RafiSignEvictMultitaskGuest"))) { note in
                 if (note.userInfo?["dataUUID"] as? String) == appInfo.dataUUID {
+                    AppSceneViewController.rsRecordDeathCause("manual", forBundleId: appInfo.bundleId)
+                    closeRequested = true
                     show = false
                 }
             }
@@ -240,6 +435,20 @@ struct MultitaskAppWindow: View {
             VStack {
                 Text("lc.multitaskAppWindow.appTerminated".loc)
                     .font(.largeTitle)
+                // RafiSign fix wave (F1.4): when the system stopped
+                // the guest (an interruption, foreground or
+                // backgrounded), say so plainly under the terminated
+                // label — the generic label alone reads as if the
+                // app failed. Shown when the relaunch bound was hit
+                // or the terminated screen was not skipped.
+                if let appInfo,
+                   let cause = AppSceneViewController.rsDeathCause(forBundleId: appInfo.bundleId),
+                   cause.hasPrefix("interruption") {
+                    Text("rafisign.multitaskAppWindow.stoppedBySystem".loc)
+                        .font(.body)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal)
+                }
                 if let errorMessage {
                     Text(errorMessage)
                         .font(.system(.body, design: .monospaced))
@@ -311,6 +520,23 @@ class MultitaskRelaunchManager: NSObject {
             RafiSignHistory.record(kind: "auto-relaunch", outcome: "refused",
                                    detail: "bound reached for \(bundleId): \(relaunchMaxPerWindow) auto-relaunches within \(Int(relaunchWindow / 60)) min; guest left closed")
             return
+        }
+
+        // RafiSign fix wave (F1.4): a relaunch after the system
+        // stopped the guest while it was backgrounded is a
+        // RECOVERY, and the repair history says so — the death is
+        // not silently papered over as if nothing happened.
+        // Fix wave audit C1: AppSceneViewController is
+        // API_AVAILABLE(ios(16.0)) while this manager compiles at
+        // the 15.0 deployment target, so the read is availability-
+        // guarded. The death cause is advisory (history labelling
+        // only); multitask guests cannot exist below iOS 16, so
+        // skipping the read there loses nothing.
+        if #available(iOS 16.0, *) {
+            if AppSceneViewController.rsDeathCause(forBundleId: bundleId) == "interruption-while-backgrounded" {
+                RafiSignHistory.record(kind: "guest-recovery", outcome: "relaunching",
+                                       detail: "\(bundleId) was stopped by the system while backgrounded; relaunching on return")
+            }
         }
 
         Task {
@@ -398,7 +624,21 @@ class MultitaskRelaunchManager: NSObject {
         }
     }
     
-    @MainActor private static func lookupAppModel(bundleId: String) -> LCAppModel? {
+    // RafiSign fix wave (F2.2/F3.1): internal (was private) — the
+    // native coordinator's per-app gates (auto-PiP flag,
+    // orientation lock) and SceneDelegate's auto-PiP lookup go
+    // through this same matcher.
+    @MainActor static func lookupAppModel(bundleId: String) -> LCAppModel? {
+        lookupAppModelOnMainThread(bundleId: bundleId)
+    }
+
+    /// Non-isolated twin of lookupAppModel for callers that are on
+    /// the main thread by construction (UIKit scene/delegate
+    /// callbacks, which Swift concurrency does not annotate).
+    /// DataManager's model is only mutated on the main thread, so
+    /// reading it there is safe — the same pattern
+    /// MultitaskWindowManager.openAppWindow already uses.
+    static func lookupAppModelOnMainThread(bundleId: String) -> LCAppModel? {
         let sharedModel = DataManager.shared.model
         if let app = sharedModel.apps.first(where: { $0.appInfo.relativeBundlePath == bundleId }) {
             return app

@@ -60,6 +60,10 @@ struct ShareApp: Identifiable, Hashable {
     let isHidden: Bool
     let isLocked: Bool
     let isJITNeeded: Bool
+    /// URL schemes the guest declares in its Info.plist
+    /// (CFBundleURLTypes), mirroring LCAppInfo.urlSchemes().
+    /// Used by link routing v1's scheme fallback (§4.5.4).
+    let urlSchemes: [String]
     let containers: [ShareContainer]
     let iconURL: URL?
     let lastLaunched: Date?

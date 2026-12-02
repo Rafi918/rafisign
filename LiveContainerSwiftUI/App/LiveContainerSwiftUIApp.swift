@@ -11,8 +11,21 @@ struct LiveContainerSwiftUIApp : SwiftUI.App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     
     init() {
+        // RafiSign fix wave (standalone design 1.4): a secondary
+        // LiveContainer copy (multiLCStatus == 2) has its SideStore
+        // frameworks stripped by archiveIPA and shares this app-group
+        // suite with the primary, so the RafiSign launch pass must run
+        // in the primary only. Detection is upstream's own:
+        // SharedModel.updateMultiLCStatus() sets 2 when
+        // LCUtils.appUrlScheme() != "livecontainer"
+        // (LiveContainerSwiftUI/Utilities/Shared.swift). A copy's
+        // launch only enumerates the shared guests below, exactly
+        // like upstream.
+        let isSecondaryCopy = DataManager.shared.model.multiLCStatus == 2
         // RafiSign: pre-apply best settings before anything else can run.
-        RafiSignFirstRun.seedIfNeeded()
+        if !isSecondaryCopy {
+            RafiSignFirstRun.seedIfNeeded()
+        }
         let fm = FileManager()
         var tempApps: [LCAppModel] = []
         var tempArm32EmuApps: [LCAppModel] = []
@@ -75,15 +88,22 @@ struct LiveContainerSwiftUIApp : SwiftUI.App {
         // O-1 step 2), the settings guard (repair-rope M1), the
         // multitask caps generation roll (SS2.8.8), then the watchdog
         // (M3/M4/M5) on a background task so launch never blocks on it.
-        RafiSignFirstRun.seedLCDefaultsIfNeeded()
-        RafiSignSettingsGuard.verifyAndRepair()
-        RafiSignMultitaskCaps.beginGeneration()
-        RafiSignCatalog.applyCapsTable()
-        Task {
-            await RafiSignHealth.launchRefreshPass(apps: tempApps + tempHiddenApps)
-            await RafiSignUpdates.runAutoUpdates(apps: tempApps + tempHiddenApps)
-            // V2-7: rebuild host quick actions from last-used guests.
-            RafiSignQuickActions.refresh(apps: tempApps + tempHiddenApps)
+        // Fix wave: the whole pass is skipped in a secondary copy (see
+        // isSecondaryCopy above) — the seed, guard and caps/catalog
+        // writers would race the primary on the shared suite, and the
+        // watchdog refresh calls RafiSignRefreshAllApps() in
+        // SideStoreSupport.framework, which a copy does not have.
+        if !isSecondaryCopy {
+            RafiSignFirstRun.seedLCDefaultsIfNeeded()
+            RafiSignSettingsGuard.verifyAndRepair()
+            RafiSignMultitaskCaps.beginGeneration()
+            RafiSignCatalog.applyCapsTable()
+            Task {
+                await RafiSignHealth.launchRefreshPass(apps: tempApps + tempHiddenApps)
+                await RafiSignUpdates.runAutoUpdates(apps: tempApps + tempHiddenApps)
+                // V2-7: rebuild host quick actions from last-used guests.
+                RafiSignQuickActions.refresh(apps: tempApps + tempHiddenApps)
+            }
         }
         if let tempURLSchemes {
             UserDefaults.lcShared().set(Array(tempURLSchemes), forKey: "LCGuestURLSchemes")

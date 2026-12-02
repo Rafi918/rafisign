@@ -29,6 +29,7 @@ enum RafiSignFirstRun {
     private static let lcDefaultsSeededKey = "RafiSignLCDefaultsSeeded.v1"
     private static let lcDefaultsSeededKeyV2 = "RafiSignLCDefaultsSeeded.v2"
     private static let lcDefaultsSeededKeyV3 = "RafiSignLCDefaultsSeeded.v3"
+    private static let lcDefaultsSeededKeyV4 = "RafiSignLCDefaultsSeeded.v4"
 
     /// Runs once, at host app launch, before the embedded SideStore can be
     /// opened for the first time.
@@ -89,6 +90,7 @@ enum RafiSignFirstRun {
         guard !hostDefaults.bool(forKey: lcDefaultsSeededKey) else {
             migrateLCDefaultsToV2IfNeeded()
             migrateLCDefaultsToV3IfNeeded()
+            migrateLCDefaultsToV4IfNeeded()
             return
         }
         LCUtils.appGroupUserDefault.set(4, forKey: "LCJITEnablerType")
@@ -100,6 +102,8 @@ enum RafiSignFirstRun {
         // A fresh install is born at the current LC-defaults revision.
         hostDefaults.set(true, forKey: lcDefaultsSeededKeyV2)
         hostDefaults.set(true, forKey: lcDefaultsSeededKeyV3)
+        forceNativeMultitaskMode()
+        hostDefaults.set(true, forKey: lcDefaultsSeededKeyV4)
     }
 
     /// B2-13 (revised) migration: batch 1 left `LCMultitaskMode`
@@ -114,6 +118,21 @@ enum RafiSignFirstRun {
               !hostDefaults.bool(forKey: lcDefaultsSeededKeyV3) else { return }
         seedNativeMultitaskMode()
         hostDefaults.set(true, forKey: lcDefaultsSeededKeyV3)
+    }
+
+    /// Batch-3 fix-wave migration: the .v3 migration above ran on
+    /// upgraded devices but its write was nil-guarded, so it stamped
+    /// .v3 without changing a stored `LCMultitaskMode`. This revision
+    /// force-writes nativeWindow exactly once (see
+    /// forceNativeMultitaskMode); afterwards the Settings picker is
+    /// the only writer and a user's switch back to virtual windows
+    /// stands.
+    private static func migrateLCDefaultsToV4IfNeeded() {
+        let hostDefaults = UserDefaults.standard
+        guard hostDefaults.bool(forKey: lcDefaultsSeededKey),
+              !hostDefaults.bool(forKey: lcDefaultsSeededKeyV4) else { return }
+        forceNativeMultitaskMode()
+        hostDefaults.set(true, forKey: lcDefaultsSeededKeyV4)
     }
 
     /// B2-13 (revised): guests should feel like normal standalone
@@ -132,6 +151,17 @@ enum RafiSignFirstRun {
         if groupDefaults.object(forKey: "LCMultitaskMode") == nil {
             groupDefaults.set(1, forKey: "LCMultitaskMode")
         }
+    }
+
+    /// Batch-3 fix-wave: B2-13's nil-guarded seed never landed on
+    /// upgraded devices — any stored LCMultitaskMode (e.g. 0 written
+    /// by the upstream Settings picker under batch 1, where virtual
+    /// was the presented default) defeated it while the .v3 flag
+    /// still stamped. Force nativeWindow exactly once; afterwards
+    /// the Settings picker is the only writer and a user's switch
+    /// back to virtual windows stands.
+    private static func forceNativeMultitaskMode() {
+        LCUtils.appGroupUserDefault.set(1, forKey: "LCMultitaskMode")
     }
 
     /// B2-9 migration: devices seeded by batch 1 carry only the .v1

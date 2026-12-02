@@ -8,6 +8,13 @@ final class ShareExtensionViewModel: ObservableObject {
     @Published var visibleApps: [ShareApp] = []
     @Published var hiddenApps: [ShareApp] = []
     @Published var recommendedBundleIDs: [String] = []
+    /// App ids matched by the scheme fallback (§4.5.4) for non-http(s)
+    /// shared links, in allApps order.
+    @Published var schemeMatchedAppIDs: [String] = []
+    /// The picker's «دائماً» (always) intent, as app ids: on launch, a
+    /// selected app is written to RafiSignLinkDefaults for the current
+    /// payload's key (§4.5.2).
+    @Published var alwaysOpenSelections: Set<String> = []
     @Published var hiddenUnlocked = false
     @Published var isLaunching = false
     @Published var errorMessage: String?
@@ -48,6 +55,8 @@ final class ShareExtensionViewModel: ObservableObject {
                 } else {
                     await MainActor.run {
                         self.recommendedBundleIDs = []
+                        self.schemeMatchedAppIDs = []
+                        self.alwaysOpenSelections = []
                     }
                 }
             } catch {
@@ -76,20 +85,29 @@ final class ShareExtensionViewModel: ObservableObject {
 
     func recommendedApps() -> [ShareApp] {
         let candidates = hiddenUnlocked ? visibleApps + hiddenApps : visibleApps
-        guard !recommendedBundleIDs.isEmpty else {
-            return []
+        var result: [ShareApp] = []
+
+        if !recommendedBundleIDs.isEmpty {
+            var rank: [String: Int] = [:]
+            for bundleID in recommendedBundleIDs {
+                let normalizedID = bundleID.lowercased()
+                if rank[normalizedID] == nil {
+                    rank[normalizedID] = rank.count
+                }
+            }
+            result = candidates
+                .filter { rank[$0.bundleIdentifier.lowercased()] != nil }
+                .sorted { (rank[$0.bundleIdentifier.lowercased()] ?? Int.max) < (rank[$1.bundleIdentifier.lowercased()] ?? Int.max) }
         }
 
-        var rank: [String: Int] = [:]
-        for bundleID in recommendedBundleIDs {
-            let normalizedID = bundleID.lowercased()
-            if rank[normalizedID] == nil {
-                rank[normalizedID] = rank.count
+        // Scheme fallback matches (§4.5.4) rank after AASA matches.
+        if !schemeMatchedAppIDs.isEmpty {
+            let matched = candidates.filter { app in
+                schemeMatchedAppIDs.contains(app.id) && !result.contains(where: { $0.id == app.id })
             }
+            result.append(contentsOf: matched)
         }
-        return candidates
-            .filter { rank[$0.bundleIdentifier.lowercased()] != nil }
-            .sorted { (rank[$0.bundleIdentifier.lowercased()] ?? Int.max) < (rank[$1.bundleIdentifier.lowercased()] ?? Int.max) }
+        return result
     }
 
     func suggestedApps() -> [ShareApp] {
@@ -115,14 +133,134 @@ final class ShareExtensionViewModel: ObservableObject {
     }
 
     private func refreshRecommendation(for url: URL) async {
-        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else {
-            recommendedBundleIDs = []
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "http" || scheme == "https" {
+            schemeMatchedAppIDs = []
+            guard let host = url.host?.lowercased() else {
+                recommendedBundleIDs = []
+                return
+            }
+            // Link routing v1 fast path (§4.5.3): a stored default for
+            // this host whose guest is still installed, still has the
+            // recorded container, and needs no auth/JIT launches
+            // immediately — no picker, no further choices. The launch
+            // itself (buildLaunchURL + LCLaunchExtension* handoff) is
+            // the unchanged existing path.
+            if let sharedDefaults,
+               let entry = RafiSignLinkDefaults.entry(forHost: host, in: sharedDefaults),
+               let target = validatedDefaultTarget(entry) {
+                await launch(app: target.app, container: target.container, context: currentContext)
+                return
+            }
+            let bundleIDs = await AssociatedDomainResolver.bundleIDs(for: host)
+            recommendedBundleIDs = bundleIDs
+            // AASA equivalence (§4.5.3): a default stored under another
+            // host applies here when this host's AASA names the
+            // default's bundleID (youtu.be ≡ youtube.com).
+            if let sharedDefaults,
+               let match = RafiSignLinkDefaults.entry(matchingBundleIDs: bundleIDs, in: sharedDefaults),
+               let target = validatedDefaultTarget(match.entry) {
+                await launch(app: target.app, container: target.container, context: currentContext)
+                return
+            }
+            preselectAlwaysOpen(for: url)
             return
         }
-        let bundleIDs = await AssociatedDomainResolver.bundleIDs(for: host)
-        await MainActor.run {
-            self.recommendedBundleIDs = bundleIDs
+
+        // Scheme fallback (§4.5.4): a non-http(s) shared link matches
+        // guests by the URL schemes they declare, and a stored
+        // "scheme:<scheme>" default launches the same way.
+        recommendedBundleIDs = []
+        guard !scheme.isEmpty else {
+            schemeMatchedAppIDs = []
+            return
         }
+        if let sharedDefaults,
+           let entry = RafiSignLinkDefaults.entry(forScheme: scheme, in: sharedDefaults),
+           let target = validatedDefaultTarget(entry),
+           target.app.urlSchemes.contains(where: { $0.lowercased() == scheme }) {
+            await launch(app: target.app, container: target.container, context: currentContext)
+            return
+        }
+        schemeMatchedAppIDs = schemeMatchedApps(forScheme: scheme).map(\.id)
+        preselectAlwaysOpen(for: url)
+    }
+
+    /// A stored default may drive the fast path only while it still
+    /// names a real, directly launchable guest: installed under the
+    /// recorded bundle path, same bundleID, recorded container still
+    /// present, and not hidden, locked or JIT-needed — those fall back
+    /// to the picker/auth flow, never a silent launch (§4.5.3).
+    private func validatedDefaultTarget(_ entry: RafiSignLinkDefaults.Entry) -> (app: ShareApp, container: ShareContainer)? {
+        guard let app = allApps.first(where: { $0.relativeBundlePath == entry.relativeBundlePath }),
+              !app.isBuiltInSideStore,
+              app.bundleIdentifier.lowercased() == entry.bundleID.lowercased(),
+              !app.isHidden, !app.isLocked, !app.isJITNeeded,
+              let container = app.containers.first(where: { $0.folderName == entry.containerFolderName }) else {
+            return nil
+        }
+        return (app, container)
+    }
+
+    private func schemeMatchedApps(forScheme scheme: String) -> [ShareApp] {
+        let lowered = scheme.lowercased()
+        let candidates = hiddenUnlocked ? visibleApps + hiddenApps : visibleApps
+        return candidates.filter { app in
+            !app.isBuiltInSideStore && app.urlSchemes.contains { $0.lowercased() == lowered }
+        }
+    }
+
+    /// Pre-checks the «دائماً» toggle for the app a stored default
+    /// already names (exact key first, then the AASA-equivalence scan),
+    /// so the picker shows the remembered choice instead of hiding it.
+    private func preselectAlwaysOpen(for url: URL) {
+        alwaysOpenSelections = []
+        guard let sharedDefaults, let key = RafiSignLinkDefaults.key(for: url) else {
+            return
+        }
+        if let entry = RafiSignLinkDefaults.entry(forKey: key, in: sharedDefaults),
+           let app = allApps.first(where: { $0.relativeBundlePath == entry.relativeBundlePath }) {
+            alwaysOpenSelections.insert(app.id)
+            return
+        }
+        if let match = RafiSignLinkDefaults.entry(matchingBundleIDs: recommendedBundleIDs, in: sharedDefaults),
+           let app = allApps.first(where: { $0.relativeBundlePath == match.entry.relativeBundlePath }) {
+            alwaysOpenSelections.insert(app.id)
+        }
+    }
+
+    func isAlwaysOpenSelected(_ app: ShareApp) -> Bool {
+        alwaysOpenSelections.contains(app.id)
+    }
+
+    func setAlwaysOpenSelected(_ selected: Bool, for app: ShareApp) {
+        if selected {
+            alwaysOpenSelections.insert(app.id)
+        } else {
+            alwaysOpenSelections.remove(app.id)
+        }
+    }
+
+    /// Write path (§4.5.2): launching an app whose «دائماً» toggle is
+    /// on stores it as the default for the payload's key, with the
+    /// container actually launched. URL payloads only — a shared file
+    /// is not a link and never creates a default.
+    private func storeLinkDefaultIfRequested(app: ShareApp, container: ShareContainer) {
+        guard alwaysOpenSelections.contains(app.id),
+              let url = payload.sharedURL,
+              let key = RafiSignLinkDefaults.key(for: url),
+              let sharedDefaults else {
+            return
+        }
+        RafiSignLinkDefaults.set(
+            RafiSignLinkDefaults.Entry(
+                relativeBundlePath: app.relativeBundlePath,
+                containerFolderName: container.folderName,
+                bundleID: app.bundleIdentifier
+            ),
+            forKey: key,
+            in: sharedDefaults
+        )
     }
 
     static func authenticateUser() async throws -> Bool {
@@ -277,6 +415,11 @@ final class ShareExtensionViewModel: ObservableObject {
             return nil
         }
 
+        // Declared URL schemes, read from the same Info.plist
+        // LCAppInfo.urlSchemes() reads on the host side.
+        let urlSchemes = (infoPlist["CFBundleURLTypes"] as? [[String: Any]] ?? [])
+            .flatMap { ($0["CFBundleURLSchemes"] as? [String]) ?? [] }
+
         return ShareApp(
             id: "\(isShared ? "shared" : "private")|\(relativeBundlePath)",
             relativeBundlePath: relativeBundlePath,
@@ -286,6 +429,7 @@ final class ShareExtensionViewModel: ObservableObject {
             isHidden: appInfo["isHidden"] as? Bool ?? false,
             isLocked: appInfo["isLocked"] as? Bool ?? false,
             isJITNeeded: appInfo["isJITNeeded"] as? Bool ?? false,
+            urlSchemes: urlSchemes,
             containers: usableContainers,
             iconURL: iconURL(for: appURL),
             lastLaunched: appInfo["lastLaunched"] as? Date,
@@ -319,6 +463,7 @@ final class ShareExtensionViewModel: ObservableObject {
             isHidden: false,
             isLocked: false,
             isJITNeeded: false,
+            urlSchemes: [],
             containers: [container],
             iconURL: builtInSideStoreIconURL(),
             lastLaunched: nil,
@@ -417,6 +562,8 @@ final class ShareExtensionViewModel: ObservableObject {
                     return
                 }
             }
+
+            storeLinkDefaultIfRequested(app: app, container: container)
 
             if app.isBuiltInSideStore {
                 try launchBuiltInSideStore(context: context)

@@ -64,7 +64,66 @@ class SceneDelegate: NSObject, UIWindowSceneDelegate, ObservableObject { // Make
     func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem, completionHandler: @escaping (Bool) -> Void) {
         completionHandler(RafiSignQuickActions.handle(shortcutItem))
     }
-    
+
+    // RafiSign fix wave (F2.2): auto-PiP on exit. When a scene is
+    // about to resign active, a foreground NATIVE guest whose
+    // per-app autoPiPOnExit flag is on (default: YouTube) starts
+    // the synthetic PiP — the start must begin while the host is
+    // still active, which is why this hangs off WillResignActive
+    // and not DidEnterBackground. Guests with their own player PiP
+    // get their chance from the real background transition below
+    // (F1.3/F2.3); the synthetic PiP is the fallback that works for
+    // every guest.
+    func sceneWillResignActive(_ scene: UIScene) {
+        // Fix wave audit C2/C3: AppSceneViewController and
+        // PiPManager are API_AVAILABLE(ios(16.0)) while this class
+        // compiles at the 15.0 deployment target, so the body is
+        // availability-guarded (a method annotation is not safe
+        // for UIWindowSceneDelegate optional methods). The method
+        // is also a plain class method in the header, so it is
+        // called with parens like every other ObjC class method in
+        // this tree.
+        if #available(iOS 16.0, *) {
+            guard let windowScene = scene as? UIWindowScene else { return }
+            for vc in AppSceneViewController.liveGuestViewControllers() {
+                guard vc.isNativeWindow, vc.isAppRunning, !vc.isDetached,
+                      vc.view.window?.windowScene == windowScene,
+                      MultitaskRelaunchManager.lookupAppModelOnMainThread(bundleId: vc.bundleId)?.appInfo.autoPiPOnExit == true
+                else { continue }
+                PiPManager.shared!.startPiP(withVC: vc)
+            }
+        }
+    }
+
+    // RafiSign fix wave (F1.3): real background/foreground
+    // transitions for every live guest scene. Backgrounding pushes
+    // foreground=NO into each guest's scene settings, so the guest
+    // app itself runs its background path and saves state (YouTube
+    // persists playback position) before the system can kill it;
+    // foregrounding restores foreground=YES and re-sends settings.
+    // A guest the system killed while detached reports its deferred
+    // exit from reattachForForeground, and the window layer's
+    // relaunch path treats it as a recovery (F1.4). SceneDelegate
+    // fires per scene; detach/reattach are idempotent, so looping
+    // over all live guests from every scene's callback is safe.
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        // Fix wave audit C2/C3: see sceneWillResignActive above.
+        if #available(iOS 16.0, *) {
+            for vc in AppSceneViewController.liveGuestViewControllers() {
+                vc.detachForBackground()
+            }
+        }
+    }
+
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        // Fix wave audit C2/C3: see sceneWillResignActive above.
+        if #available(iOS 16.0, *) {
+            for vc in AppSceneViewController.liveGuestViewControllers() {
+                vc.reattachForForeground()
+            }
+        }
+    }
+
 }
 
 

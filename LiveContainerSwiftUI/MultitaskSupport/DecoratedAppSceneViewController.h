@@ -1,8 +1,9 @@
 #import "FoundationPrivate.h"
 #import "AppSceneViewController.h"
+#import "PiPManager.h"
 
 API_AVAILABLE(ios(16.0))
-@interface DecoratedAppSceneViewController : UIViewController<AppSceneViewControllerDelegate>
+@interface DecoratedAppSceneViewController : UIViewController<AppSceneViewControllerDelegate, LCPiPWindowControlling>
 @property(nonatomic) AppSceneViewController* appSceneVC;
 @property(nonatomic) UIStackView *view;
 @property(nonatomic) UINavigationBar *navigationBar;

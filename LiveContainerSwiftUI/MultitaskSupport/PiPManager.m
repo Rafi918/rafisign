@@ -28,8 +28,26 @@ static PiPManager* sharedInstance = nil;
     return sharedInstance;
 }
 
+// RafiSign fix wave (F2.1): the mode-agnostic window controller
+// behind the current PiP session — the AppSceneViewController's
+// delegate, whichever window mode created it, as long as it
+// implements the PiP window protocol. The old code cast the
+// delegate straight to DecoratedAppSceneViewController, which the
+// native scene's Coordinator is not.
+- (id<LCPiPWindowControlling>)displayingWindowController {
+    id delegate = self.displayingVC.delegate;
+    if([delegate conformsToProtocol:@protocol(LCPiPWindowControlling)]) {
+        return delegate;
+    }
+    return nil;
+}
+
 - (DecoratedAppSceneViewController *)displayingDecoratedVC {
-    return (id)self.displayingVC.delegate;
+    id controller = [self displayingWindowController];
+    if([controller isKindOfClass:DecoratedAppSceneViewController.class]) {
+        return controller;
+    }
+    return nil;
 }
 
 - (BOOL)isPiP {
@@ -54,7 +72,7 @@ static PiPManager* sharedInstance = nil;
 - (void)startPiPWithVC:(AppSceneViewController*)vc {
     [self.pipController stopPictureInPicture];
     if(self.displayingVC) {
-        [self.displayingDecoratedVC unminimizeWindowPiP];
+        [self.displayingWindowController unminimizeWindowPiP];
         [self pictureInPictureControllerDidStopPictureInPicture:self.pipController];
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([self.pipController isPictureInPictureActive] * 0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -88,7 +106,7 @@ static PiPManager* sharedInstance = nil;
 
 // PIP delegate
 - (void)pictureInPictureControllerWillStartPictureInPicture:(AVPictureInPictureController *)pictureInPictureController {
-    [self.displayingDecoratedVC minimizeWindowPiP];
+    [self.displayingWindowController minimizeWindowPiP];
     if(self.displayingVC.usesHostingControllerAPI) {
         self.pipVideoCallContentView.frame = CGRectMake(0, 0, self.displayingVC.view.bounds.size.width, self.displayingVC.view.bounds.size.height);
         self.pipVideoCallViewController.additionalSafeAreaInsets = self.displayingVC.view.safeAreaInsets;
@@ -114,14 +132,14 @@ static PiPManager* sharedInstance = nil;
 
 - (void)pictureInPictureControllerWillStopPictureInPicture:(AVPictureInPictureController *)pictureInPictureController {
     self.displayingVC.shouldIgnoreSceneUpdates = NO;
-    [self.displayingDecoratedVC unminimizeWindowPiP];
+    [self.displayingWindowController unminimizeWindowPiP];
 }
 
 - (void)pictureInPictureControllerDidStopPictureInPicture:(AVPictureInPictureController *)pictureInPictureController {
     [self.displayingVC.view insertSubview:self.displayingVC.contentView atIndex:0];
     [self.displayingVC setBackgroundNotificationEnabled:true];
     // resize if needed (eg orientation differs)
-    [self.displayingDecoratedVC updateVerticalConstraints];
+    [self.displayingWindowController updateVerticalConstraints];
     
     self.pipVideoCallContentView.transform = CGAffineTransformIdentity;
     if([NSUserDefaults.lcSharedDefaults boolForKey:@"LCAutoEndPiP"]) {

@@ -107,7 +107,46 @@
         [self adjustNavigationBarButtonSpacingWithNegativeSpacing:-8.0 rightMargin:-4.0];
     });
 
+    // RafiSign fix wave (F3.2): watch device rotation so a maximized
+    // virtual window can ask the host scene to rotate (below).
+    [[UIDevice currentDevice] beginGeneratingDeviceOrientationNotifications];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(rsDeviceOrientationDidChange:) name:UIDeviceOrientationDidChangeNotification object:nil];
+
     return self;
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:UIDeviceOrientationDidChangeNotification object:nil];
+}
+
+// RafiSign fix wave (F3.2): a maximized virtual window is bounded
+// by the host (main) scene's frame, so rotation has to be
+// requested on that scene — the guest then follows through the
+// existing appSceneVC:didUpdateFromSettings: frame conversion.
+// Only while maximized: a windowed guest must never rotate the
+// whole app. The native-scene equivalent (with the per-app
+// orientation-lock gate) is F3.1 in MultitaskAppWindow.swift.
+- (void)rsDeviceOrientationDidChange:(NSNotification *)note {
+    if(!self.isMaximized) {
+        return;
+    }
+    UIDeviceOrientation orientation = UIDevice.currentDevice.orientation;
+    if(!UIDeviceOrientationIsLandscape(orientation) && !UIDeviceOrientationIsPortrait(orientation)) {
+        return;
+    }
+    UIWindowScene *windowScene = self.view.window.windowScene;
+    if(!windowScene) {
+        return;
+    }
+    BOOL wantsLandscape = UIDeviceOrientationIsLandscape(orientation);
+    if(UIInterfaceOrientationIsLandscape(windowScene.interfaceOrientation) == wantsLandscape) {
+        return;
+    }
+    UIInterfaceOrientationMask mask = wantsLandscape ? UIInterfaceOrientationMaskLandscape : UIInterfaceOrientationMaskPortrait;
+    UIWindowSceneGeometryPreferencesIOS *prefs = [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:mask];
+    [windowScene requestGeometryUpdateWithPreferences:prefs errorHandler:^(NSError * _Nonnull error) {
+        NSLog(@"[RafiSign] virtual-window geometry update failed: %@", error);
+    }];
 }
 
 - (void)setupDecoratedView {

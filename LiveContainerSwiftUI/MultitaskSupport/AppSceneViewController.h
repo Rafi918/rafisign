@@ -34,6 +34,22 @@ API_AVAILABLE(ios(16.0))
 @property(nonatomic) _UIScenePresenter *presenter;
 @property(nonatomic) _UISceneHostingController *hostingController API_AVAILABLE(ios(17.0));
 - (instancetype)initWithBundleId:(NSString*)bundleId dataUUID:(NSString*)dataUUID delegate:(id<AppSceneViewControllerDelegate>)delegate;
+// RafiSign fix wave (F1.1/F1.3): guest lifecycle preservation.
+// isNativeWindow is written once in init; the detach state below is
+// driven by SceneDelegate background/foreground callbacks so a guest
+// receives a real background transition (and can save its state)
+// instead of being held foreground until the system kills it.
+@property(nonatomic, readonly) bool isNativeWindow;
+@property(nonatomic, readonly) bool isDetached;
+@property(nonatomic, readonly) bool diedWhileDetached;
++ (NSArray<AppSceneViewController*>*)liveGuestViewControllers;
+- (void)detachForBackground;
+- (void)reattachForForeground;
+// RafiSign fix wave (F1.4): per-guest death-cause record in the
+// app-group defaults, keyed RafiSignGuestDeathCause.<bundleId> — the
+// same bundle-id string the launch chain passes to this class.
++ (void)rsRecordDeathCause:(NSString*)cause forBundleId:(NSString*)bundleId;
++ (NSString*)rsDeathCauseForBundleId:(NSString*)bundleId;
 - (void)setBackgroundNotificationEnabled:(bool)enabled;
 - (void)updateFrameWithSettingsBlock:(void (^)(UIMutableApplicationSceneSettings *settings))block;
 - (void)updateSettingsWithBlock:(void(^)(UIMutableApplicationSceneSettings *settings))block;

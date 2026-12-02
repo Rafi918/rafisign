@@ -21,6 +21,14 @@ struct RafiSignRepairView: View {
     @State private var guestCertMessage: String?
     @State private var guestCertBusy = false
     @State private var guidanceNeeded = false
+    @State private var linkDefaults: [LinkDefaultRow] = []
+
+    /// One row of the link-defaults management list (§4.5.6).
+    private struct LinkDefaultRow: Identifiable {
+        let key: String
+        let entry: RafiSignLinkDefaults.Entry
+        var id: String { key }
+    }
 
     private var apps: [LCAppModel] { sharedModel.apps + sharedModel.hiddenApps }
 
@@ -36,12 +44,14 @@ struct RafiSignRepairView: View {
             multitaskSection
             updatesSection
             tourSection
+            linkDefaultsSection
             exportSection
         }
         .navigationTitle("إصلاح")
         .onAppear {
             report = RafiSignHealth.evaluate(apps: apps)
             diagnosticText = RafiSignDiagnostic.buildText(apps: apps)
+            reloadLinkDefaults()
             guestCertStatus = RafiSignGuestCert.status()
             guidanceNeeded = RafiSignGuestCert.guidanceNeeded
             RafiSignGuestCert.refreshValidation {
@@ -331,6 +341,48 @@ struct RafiSignRepairView: View {
                 sharedModel.selectedTab = .apps
             }
         }
+    }
+
+    // MARK: Link defaults (fixwave §4.5.6)
+
+    /// Read/remove only: defaults are created from the share sheet's
+    /// «دائماً» toggle, never from here. This list exists so support
+    /// can see a remembered choice and undo it; students never need it.
+    private var linkDefaultsSection: some View {
+        Section(header: Text("روابط التطبيقات")) {
+            if linkDefaults.isEmpty {
+                Text("ما كو روابط محفوظة — تنحفظ من تشارك رابط وتفعّل خيار «دائماً» من قائمة المشاركة")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            ForEach(linkDefaults) { row in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.key).font(.subheadline)
+                        Text(linkDefaultGuestName(row.entry))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("حذف") {
+                        RafiSignLinkDefaults.remove(forKey: row.key, in: LCUtils.appGroupUserDefault)
+                        reloadLinkDefaults()
+                    }
+                    .font(.caption)
+                }
+            }
+        }
+    }
+
+    private func reloadLinkDefaults() {
+        linkDefaults = RafiSignLinkDefaults.all(in: LCUtils.appGroupUserDefault)
+            .map { LinkDefaultRow(key: $0.key, entry: $0.value) }
+            .sorted { $0.key < $1.key }
+    }
+
+    private func linkDefaultGuestName(_ entry: RafiSignLinkDefaults.Entry) -> String {
+        if let app = apps.first(where: { $0.appInfo.relativeBundlePath == entry.relativeBundlePath }) {
+            return app.appInfo.displayName() ?? entry.bundleID
+        }
+        return entry.bundleID
     }
 
     // MARK: Export (M7)

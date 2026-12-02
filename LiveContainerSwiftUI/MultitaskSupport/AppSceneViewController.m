@@ -28,10 +28,128 @@
 @property(nonatomic) NSExtension* extension;
 @property(nonatomic) bool isAppTerminationCleanUpCalled;
 @property(nonatomic) bool isLaunchCancelled;
+// RafiSign fix wave (F1.1): detach state. isDetached is set by
+// detachForBackground while the host is backgrounded; an extension
+// interruption in that state is a system kill, not a guest exit, so
+// it is recorded (F1.4) and its exit delegate deferred until the
+// host returns to the foreground (reattachForForeground).
+@property(nonatomic) bool isDetached;
+@property(nonatomic) bool diedWhileDetached;
+@property(nonatomic) bool sceneResourcesDestroyed;
+@property(nonatomic) bool exitDelegateFired;
 @end
 
 @implementation AppSceneViewController
 
+// RafiSign fix wave (F1.3): registry of live guest view controllers
+// so SceneDelegate can push real background/foreground transitions
+// to every guest scene. Weak: a controller leaves the registry when
+// it is deallocated; explicit-close teardown is guarded separately
+// by sceneResourcesDestroyed.
+static NSHashTable<AppSceneViewController*> *rsLiveGuestViewControllers = nil;
+
++ (void)initialize {
+    if(self == [AppSceneViewController class]) {
+        rsLiveGuestViewControllers = [NSHashTable weakObjectsHashTable];
+    }
+}
+
++ (NSArray<AppSceneViewController*>*)liveGuestViewControllers {
+    return rsLiveGuestViewControllers.allObjects ?: @[];
+}
+
+// RafiSign fix wave (F1.4): death-cause record. Values used:
+// "self-exit", "interruption-while-foreground",
+// "interruption-while-backgrounded", "manual" (the last one is
+// recorded by the SwiftUI close paths, which know the close was
+// explicit). Read by MultitaskRelaunchManager and by the terminated
+// screen so a system kill is never presented as a guest failure.
+static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCause.";
+
++ (void)rsRecordDeathCause:(NSString*)cause forBundleId:(NSString*)bundleId {
+    if(bundleId.length == 0 || cause.length == 0) {
+        return;
+    }
+    [NSUserDefaults.lcSharedDefaults setObject:cause forKey:[RafiSignGuestDeathCauseKeyPrefix stringByAppendingString:bundleId]];
+}
+
++ (NSString*)rsDeathCauseForBundleId:(NSString*)bundleId {
+    if(bundleId.length == 0) {
+        return nil;
+    }
+    return [NSUserDefaults.lcSharedDefaults stringForKey:[RafiSignGuestDeathCauseKeyPrefix stringByAppendingString:bundleId]];
+}
+
++ (void)rsClearDeathCauseForBundleId:(NSString*)bundleId {
+    if(bundleId.length == 0) {
+        return;
+    }
+    [NSUserDefaults.lcSharedDefaults removeObjectForKey:[RafiSignGuestDeathCauseKeyPrefix stringByAppendingString:bundleId]];
+}
+
+// RafiSign fix wave (F1.1): single funnel for extension
+// interruption/cancellation. Returns YES when the interruption was
+// absorbed silently (guest was detached/backgrounded): the death
+// cause is recorded, the scene resources are destroyed, and the
+// exit delegate is deferred to reattachForForeground so the window
+// layer runs its relaunch path as a recovery on return, instead of
+// tearing the window down while the user is away. Returns NO when
+// the caller should continue with the historic foreground
+// behaviour (full cleanup, plus the error callback on the
+// cancellation path).
+- (BOOL)rsHandleExtensionInterruption {
+    if(self.isDetached) {
+        [AppSceneViewController rsRecordDeathCause:@"interruption-while-backgrounded" forBundleId:self.bundleId];
+        self.diedWhileDetached = YES;
+        [self rsDestroySceneResources];
+        return YES;
+    }
+    [AppSceneViewController rsRecordDeathCause:@"interruption-while-foreground" forBundleId:self.bundleId];
+    [self appTerminationCleanUp];
+    return NO;
+}
+
+// RafiSign fix wave (F1.3): push a genuine background transition to
+// the guest scene. Deliberately NOT routed through
+// setBackgroundNotificationEnabled:, whose hosting-API path
+// force-sets foreground=YES (the #942 workaround) — that is exactly
+// the behaviour that starved guests of a background transition.
+// updateSettingsWithBlock is a no-op while PiP is active
+// (shouldIgnoreSceneUpdates), so a PiP'd guest is left untouched.
+- (void)detachForBackground {
+    if(self.isDetached || self.sceneResourcesDestroyed) {
+        return;
+    }
+    self.isDetached = YES;
+    [self updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+        settings.foreground = NO;
+    }];
+}
+
+// RafiSign fix wave (F1.3/F1.4): return path. A guest that died
+// while detached gets its deferred exit now (the window layer's
+// relaunch branch treats it as a recovery). A surviving guest is
+// foregrounded again and, for native scenes, re-activated so
+// frame/orientation/insets are re-sent (F1.2).
+- (void)reattachForForeground {
+    if(self.diedWhileDetached) {
+        self.diedWhileDetached = NO;
+        self.isDetached = NO;
+        [self rsFireExitDelegateIfNeeded];
+        return;
+    }
+    if(!self.isDetached || self.sceneResourcesDestroyed) {
+        return;
+    }
+    self.isDetached = NO;
+    [self updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+        settings.foreground = YES;
+        settings.deactivationReasons = 0;
+    }];
+    if(self.isNativeWindow && [self.delegate respondsToSelector:@selector(appSceneVCWillActivateScene:)]) {
+        [self.delegate appSceneVCWillActivateScene:self];
+    }
+}
 
 - (instancetype)initWithBundleId:(NSString*)bundleId dataUUID:(NSString*)dataUUID delegate:(id<AppSceneViewControllerDelegate>)delegate {
     self = [super initWithNibName:nil bundle:nil];
@@ -95,14 +213,21 @@
     
     __weak typeof(self) weakSelf = self;
     [_extension setRequestCancellationBlock:^(NSUUID *uuid, NSError *error) {
-        [weakSelf appTerminationCleanUp];
-        [weakSelf.delegate appSceneVC:weakSelf didInitializeWithError:error];
+        // RafiSign fix wave (F1.1): a cancellation while detached is
+        // absorbed silently; the error callback is a launch-time
+        // surface and must not fire for a backgrounded guest.
+        if(![weakSelf rsHandleExtensionInterruption]) {
+            [weakSelf.delegate appSceneVC:weakSelf didInitializeWithError:error];
+        }
     }];
     [_extension setRequestInterruptionBlock:^(NSUUID *uuid) {
-        [weakSelf appTerminationCleanUp];
+        [weakSelf rsHandleExtensionInterruption];
     }];
     [_extension beginExtensionRequestWithInputItems:@[item] completion:^(NSUUID *identifier) {
         if(identifier) {
+            // RafiSign fix wave (F1.4): a fresh successful launch
+            // clears the previous death record for this guest.
+            [AppSceneViewController rsClearDeathCauseForBundleId:self.bundleId];
             [MultitaskManager registerMultitaskContainerWithContainer:self.dataUUID];
             self.identifier = identifier;
             self.pid = [self.extension pidForRequestIdentifier:self.identifier];
@@ -132,7 +257,9 @@
             [delegate appSceneVC:self didInitializeWithError:error];
         }
     }];
-    
+
+    // RafiSign fix wave (F1.3): join the live-guest registry.
+    [rsLiveGuestViewControllers addObject:self];
     return self;
 }
 
@@ -149,7 +276,15 @@
         settings.cornerRadiusConfiguration = [[PrivClass(BSCornerRadiusConfiguration) alloc] initWithTopLeft:self.view.layer.cornerRadius bottomLeft:self.view.layer.cornerRadius bottomRight:self.view.layer.cornerRadius topRight:self.view.layer.cornerRadius];
         settings.displayConfiguration = UIScreen.mainScreen.displayConfiguration;
         settings.foreground = YES;
-        //settings.interruptionPolicy = 2; // reconnect
+        if(self.isNativeWindow) {
+            // RafiSign fix wave (F1.2): native scenes use the
+            // reconnect interruption policy, so a system
+            // interruption of the guest scene reconnects it instead
+            // of terminating it outright. Virtual windows keep the
+            // historic policy (their minimize path is already a
+            // true resume).
+            settings.interruptionPolicy = 2; // reconnect
+        }
         settings.level = 1;
         settings.persistenceIdentifier = self.dataUUID;
         settings.statusBarDisabled = !self.isNativeWindow;
@@ -248,7 +383,7 @@
     
     __weak typeof(self) weakSelf = self;
     [self.extension setRequestInterruptionBlock:^(NSUUID *uuid) {
-        [weakSelf appTerminationCleanUp];
+        [weakSelf rsHandleExtensionInterruption];
     }];
     self.contentView.layer.anchorPoint = CGPointMake(0, 0);
     self.contentView.layer.position = CGPointMake(0, 0);
@@ -365,11 +500,18 @@
     return _pid > 0 && getpgid(_pid) > 0;
 }
 
-- (void)appTerminationCleanUp {
-    if(_isAppTerminationCleanUpCalled) {
+// RafiSign fix wave (F1.1): cleanup split in two halves so a
+// backgrounded guest's death can destroy its scene resources
+// WITHOUT firing the exit delegate — the delegate call is what
+// tears the window down and (in native mode) gates the relaunch,
+// and for a detached guest both must wait until the host returns
+// to the foreground. appTerminationCleanUp keeps its historic
+// combined semantics for every existing caller.
+- (void)rsDestroySceneResources {
+    if(_sceneResourcesDestroyed) {
         return;
     }
-    _isAppTerminationCleanUpCalled = true;
+    _sceneResourcesDestroyed = true;
     dispatch_async(dispatch_get_main_queue(), ^{
         if(self.sceneID) {
             [[PrivClass(FBSceneManager) sharedInstance] destroyScene:self.sceneID withTransitionContext:nil];
@@ -385,10 +527,28 @@
             [self.presenter invalidate];
         }
         self.presenter = nil;
-        
-        [self.delegate appSceneVCAppDidExit:self];
+
         [MultitaskManager unregisterMultitaskContainerWithContainer:self.dataUUID];
     });
+}
+
+- (void)rsFireExitDelegateIfNeeded {
+    if(_exitDelegateFired) {
+        return;
+    }
+    _exitDelegateFired = true;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self.delegate appSceneVCAppDidExit:self];
+    });
+}
+
+- (void)appTerminationCleanUp {
+    if(_isAppTerminationCleanUpCalled) {
+        return;
+    }
+    _isAppTerminationCleanUpCalled = true;
+    [self rsDestroySceneResources];
+    [self rsFireExitDelegateIfNeeded];
 }
 
 - (void)setBackgroundNotificationEnabled:(bool)enabled {

@@ -32720,6 +32720,23 @@
           }
         }
       }
+    },
+    "rafisign.multitaskAppWindow.stoppedBySystem" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "أوقف النظام هذا التطبيق لتحرير الذاكرة. بياناتك محفوظة — أعد فتحه بأي وقت."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS stopped this app to free memory. Your data is untouched — reopen it any time."
+          }
+        }
+      }
     }
   },
   "version" : "1.0"
