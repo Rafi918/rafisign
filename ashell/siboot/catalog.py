@@ -70,6 +70,12 @@ STEMS = {SIDEINSTALLER: "SideInstaller", SIDESTORE: "SideStore", LIVECONTAINER: 
 LC_MIRROR = "https://github.com/LiveContainerMirror/LiveContainer/releases/download/nightly/LiveContainer+SideStore.ipa"
 LC_MIRROR_SHA256 = "bec41bc21d75a0f2e85a0aa589ce5772e24e410deb017486758a3bc0503c8de7"
 
+# RafiBoot 2.0: LiveContainer + SideStore's stable channel is RafiSign
+# itself (the fork of this very build, published as Rafi918/rafisign
+# v1.0.0), taken only by its SHA-256, the phase-8 verified build.
+RAFISIGN_URL = "https://github.com/Rafi918/rafisign/releases/download/v1.0.0/LiveContainer+SideStore.ipa"
+RAFISIGN_SHA256 = "d78d09b5d39299fbc32ec0659b5cb50e414680f5e91980e6a8cd5fe5f675a9f6"
+
 # Madeira's nightly: what its CI uploads for every push to `main`; its
 # releases before 0.2.0 predate the self-refresh.
 MADEIRA_ARTIFACT = "Madeira-ipa"
@@ -328,6 +334,8 @@ def latest(build, channel, ios):
         version = tag.lstrip("v")
         return Release(version, "https://github.com/%s/releases/download/%s/Madeira-%s.ipa" % (
             MADEIRA_REPO, tag, version), tag)
+    if build == LIVECONTAINER and channel == STABLE:
+        return Release("1.0.0", RAFISIGN_URL, RAFISIGN_SHA256, RAFISIGN_SHA256, date="2026-11-30")
     if build == CUSTOM:
         raise CatalogError("A custom IPA isn't downloaded.")
     repo, asset = REPOS[build], ASSETS[build]

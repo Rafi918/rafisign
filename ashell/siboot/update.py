@@ -67,7 +67,7 @@ def sha256_of(path):
 def command_path():
     """The `siboot` command, where install.sh puts it (a-Shell looks for
     commands in ~/Documents/bin)."""
-    return os.path.join(os.path.dirname(state.home()), "bin", "siboot")
+    return os.path.join(os.path.dirname(state.home()), "bin", "rafiboot")
 
 
 def place(zip_path, sha256):

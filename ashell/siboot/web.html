@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#050b18">
 <link rel="icon" href="assets/SibootLogo.png">
 <link rel="apple-touch-icon" href="assets/SibootLogo.png">
-<title>siboot</title>
+<title>RAFI</title>
 <!--
   siboot's app, served by siboot itself on this iPhone's loopback (web.py)
   while it runs in a-Shell, and shown in a-Shell's own browser:
@@ -1019,7 +1019,7 @@ function render() {
     fill('req', J([S.device.vpn, S.run.running]), requirement);
     fill('surface', J([S.run, S.choice, S.custom, busy(), !!ui.upload, S.builds, ui.runPopup]), surface);
     fill('advanced', J([ui.advanced, S.choice, S.versions, S.builds, S.run.running]), advanced);
-    fill('footer', 'footer', () => h('p', {class: 'footer'}, 'an app by Frizzle'));
+    fill('footer', 'footer', () => h('p', {class: 'footer'}, 'RAFI · dev-rafi.me'));
   } else if (r === 'myapps') {
     fill('top', 'top', topBar);
     fill('header', J(myApps()), myAppsHeader);
@@ -1030,9 +1030,9 @@ function render() {
     fill('grid', J([S.updates.length]), toolGrid);
   } else if (r === 'about') {
     fill('top', 'top', topBar);
-    fill('header', 'header', () => brand('SibootLogo', 'siboot', null, 'SideInstaller, from a terminal'));
+    fill('header', 'header', () => brand('SibootLogo', 'RAFI', null, 'SideInstaller, from a terminal'));
     fill('body', J([S.version, taskFor('about'), busy()]), aboutBody);
-    fill('footer', 'footer', () => h('p', {class: 'footer'}, 'an app by Frizzle'));
+    fill('footer', 'footer', () => h('p', {class: 'footer'}, 'RAFI · dev-rafi.me'));
   } else if (r.startsWith('tools/sources/')) {
     const key = r.slice('tools/sources/'.length);
     fill('top', 'back', () => topBar('Sources', 'tools/sources'));
@@ -1101,7 +1101,7 @@ function installHeader() {
   if (d.vpn === true) dot = dotLine(d.paired && d.name ? d.name + (d.ios ? ' · iOS ' + d.ios : '') : 'Tunnel connected', 'positive');
   else if (d.vpn === false) dot = dotLine('Tunnel off', 'negative');
   else dot = dotLine(d.paired ? 'Paired with ' + (d.name || 'this iPhone') : 'Not paired yet', 'muted');
-  return brand('SibootLogo', 'siboot', dot);
+  return brand('SibootLogo', 'RAFI', dot);
 }
 
 function appCard() {

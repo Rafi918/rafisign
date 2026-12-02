@@ -186,7 +186,7 @@ class App:
             "device": {"paired": False, "name": "", "udid": "", "model": "", "ios": "", "devmode": None,
                        "vpn": None},
             "account": {"email": "", "team": "", "team_name": "", "free": None},
-            "choice": None, "custom": None, "run": self._run(catalog.SIDEINSTALLER), "task": None,
+            "choice": None, "custom": None, "run": self._run(catalog.LIVECONTAINER), "task": None,
             "question": None, "next_id": 0, "pairing": None, "versions": None, "madeira_stable": None,
             "apps": None, "certs": None, "targets": None, "app_ids": None, "jit_apps": None,
             "catalog": sources.cached_catalog(), "sources": sources.sources(), "refreshing": False,
@@ -220,7 +220,7 @@ class App:
                       "version": k.get("version"), "size": k.get("size")} for p, k in catalog.all_kept()]
         with self.lock:
             i = self.i
-            choice = i["choice"] or {"build": catalog.SIDEINSTALLER, "channel": catalog.STABLE, "version": None}
+            choice = i["choice"] or {"build": catalog.LIVECONTAINER, "channel": catalog.STABLE, "version": None}
             builds = [{"key": b, "name": catalog.NAMES[b], "short": catalog.SHORT[b],
                        "channels": catalog.channels(b, i["madeira_stable"] is True)} for b in catalog.ALL]
             versions = None
@@ -412,7 +412,7 @@ class App:
                 self.i["task"] = None
             r = self.i["run"]
             if not r["running"] and (r["done"] or r["error"]):
-                self.i["run"] = self._run(catalog.from_key(r["build"]) or catalog.SIDEINSTALLER)
+                self.i["run"] = self._run(catalog.from_key(r["build"]) or catalog.LIVECONTAINER)
 
     # ------------------------------------------------------------ the device
 
@@ -658,7 +658,7 @@ class App:
 
     def _choice(self):
         with self.lock:
-            return dict(self.i["choice"] or {"build": catalog.SIDEINSTALLER, "channel": catalog.STABLE,
+            return dict(self.i["choice"] or {"build": catalog.LIVECONTAINER, "channel": catalog.STABLE,
                                              "version": None})
 
     def load_versions(self):
@@ -990,6 +990,21 @@ class App:
                     raise Failure("%s is installed, but couldn't be given the pairing file (%s). Write it from "
                                   "Tools › Pairing." % (prepared.name, e))
                 notes.append("Couldn't give %s the pairing file (%s)." % (prepared.name, e))
+        # RafiBoot 2.0's one addition to this step: RafiSign's single-sign-in
+        # seed (rafiboot.handover, format v1), written with the install it
+        # belongs to. A miss doesn't fail the install: RafiSign then asks
+        # for the one sign-in at its first launch instead.
+        if prepared.build == catalog.LIVECONTAINER and record is not None:
+            try:
+                from rafiboot import handover as rafi_handover
+                gs, account = apple
+                with gs.anisette_lock:
+                    seed_server = gs.anisette.server
+                rafi_handover.place_seed(session, prepared.bundle_id, account, team, sh.cert,
+                                         self.i["device"]["udid"], seed_server)
+            except Exception as e:
+                log("install: RafiSign's sign-in seed wasn't written (%s)" % e)
+                notes.append("RafiSign is installed. Sign in once when you first open it.")
         if build == catalog.CUSTOM:
             ipa = self.keep_custom(prepared)
         first = all(e.team != team.id for e in install.installed())

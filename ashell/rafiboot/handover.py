@@ -57,7 +57,7 @@ def seed_json(account, team, cert, udid, server):
         "certificate": {"p12Base64": base64.b64encode(data).decode(),
                         "p12Password": cert.machine_id,
                         "serial": cert.serial,
-                        "expiresAt": int(cert.expires) if cert.expires else 0},
+                        "expiresAt": int(getattr(cert, "expires", 0) or 0)},
         "anisetteServer": server,
         "deviceUDID": udid,
     }

@@ -1,15 +1,10 @@
 #!/usr/bin/env python3
-"""Builds rafiboot for a-Shell: ashell/bin/rafiboot.zip from the two
-packages in ashell/ (rafiboot, the top half; siboot, the vendored
-engine) plus THIRD_PARTY_NOTICES.md, the same bytes from the same
-files every time (names in order, one date, one mode), and puts its
-SHA-256 and version into ashell/install.sh, which checks every
-download against them. Then checks the zip imports.
+"""Builds siboot for a-Shell: ashell/bin/siboot.zip from the package in
+ashell/siboot, the same bytes from the same files every time (names in order,
+one date, one mode), and puts its SHA-256 and version into ashell/install.sh,
+which checks every download against them. Then checks the zip imports.
 
     python3 ashell/build.py
-
-Needs a Python with the engine's one library importable
-(`cryptography`, 3.4.8 as a-Shell ships) for the import check.
 """
 
 import hashlib
@@ -20,31 +15,33 @@ import sys
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PACKAGES = ("rafiboot", "siboot")
-EXTRA = ("THIRD_PARTY_NOTICES.md",)
-OUT = os.path.join(HERE, "bin", "rafiboot.zip")
+PACKAGE = os.path.join(HERE, "siboot")
+OUT = os.path.join(HERE, "bin", "siboot.zip")
 INSTALL = os.path.join(HERE, "install.sh")
 DATE = (2026, 1, 1, 0, 0, 0)
 
 
 def files():
+    # Upstream's walk of the siboot package, plus RafiBoot 2.0's own
+    # rafiboot package (the seed) when it sits beside it.
     out = []
-    for pkg in PACKAGES:
-        root = os.path.join(HERE, pkg)
-        for dirpath, dirs, names in os.walk(root):
+    roots = [PACKAGE]
+    extra = os.path.join(os.path.dirname(PACKAGE), "rafiboot")
+    if os.path.isdir(extra) and os.path.abspath(extra) != os.path.abspath(PACKAGE):
+        roots.append(extra)
+    for root_pkg in roots:
+        for root, dirs, names in os.walk(root_pkg):
             dirs[:] = sorted(d for d in dirs if d != "__pycache__")
             for name in sorted(names):
                 if name.endswith(".pyc") or name.startswith("."):
                     continue
-                path = os.path.join(dirpath, name)
-                out.append((os.path.relpath(path, HERE).replace(os.sep, "/"), path))
-    for name in EXTRA:
-        out.append((name, os.path.join(HERE, name)))
+                path = os.path.join(root, name)
+                out.append((os.path.relpath(path, os.path.dirname(PACKAGE)).replace(os.sep, "/"), path))
     return sorted(out)
 
 
 def version():
-    with open(os.path.join(HERE, "rafiboot", "__init__.py"), encoding="utf-8") as f:
+    with open(os.path.join(PACKAGE, "__init__.py"), encoding="utf-8") as f:
         return re.search(r'^VERSION = "([^"]+)"', f.read(), re.M).group(1)
 
 
@@ -77,9 +74,7 @@ def stamp(sha, v):
 
 def check():
     """The zip, alone on the path, imports and names its version."""
-    probe = ("import sys; sys.path[:0] = [sys.argv[1]]; "
-             "import rafiboot.main, rafiboot.web, rafiboot.flow, rafiboot.app; "
-             "print(rafiboot.VERSION)")
+    probe = "import sys; sys.path[:0] = [sys.argv[1]]; import siboot.main, siboot.web, rafiboot.handover; print(siboot.VERSION)"
     got = subprocess.run([sys.executable, "-I", "-c", probe, OUT], capture_output=True, text=True,
                          cwd=os.path.dirname(OUT))
     if got.returncode != 0:
@@ -93,4 +88,4 @@ if __name__ == "__main__":
     stamp(sha, v)
     if check() != v:
         sys.exit("the zip says another version")
-    print("rafiboot %s: %s, %d bytes\nSHA-256 %s (in install.sh)" % (v, os.path.relpath(OUT), size, sha))
+    print("siboot %s: %s, %d bytes\nSHA-256 %s (in install.sh)" % (v, os.path.relpath(OUT), size, sha))

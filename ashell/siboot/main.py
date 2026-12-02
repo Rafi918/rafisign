@@ -27,10 +27,10 @@ from .log import line as log
 
 UPDATED = 75        # main()'s answer when siboot is to start again into a new build
 
-USAGE = """siboot          open siboot
-siboot update   update siboot
-siboot log      print the log
-siboot --version"""
+USAGE = """rafiboot          open rafiboot
+rafiboot update   update rafiboot
+rafiboot log      print the log
+rafiboot --version"""
 
 BOLD, DIM, GREEN, RED, CYAN = "1", "2", "32", "31", "36"
 # Terminal lines are 34 columns at most: the smallest iPhone upright.
@@ -90,7 +90,7 @@ def first_start():
     for i, line in enumerate(CHECKLIST):
         say(style(BOLD + ";" + CYAN, line) if i == 0 else line)
     say()
-    say(style(BOLD, "Press Return to open siboot."))
+    say(style(BOLD, "Press Return to open rafiboot."))
     read_line()
     try:
         state.write_private(seen, b"")
@@ -221,7 +221,7 @@ def main(argv, restarted=False, kept=None):
     leave_group_folder()
     command = argv[0] if argv else None
     if command in ("--version", "-V"):
-        say("siboot %s" % VERSION)
+        say("rafiboot %s" % VERSION)
         return 0
     if command in ("-h", "--help", "help") or (command not in (None, "update", "log")) or len(argv) > 1:
         say(USAGE)
@@ -234,13 +234,13 @@ def main(argv, restarted=False, kept=None):
     there = running if running and running.answers() else None
     if command == "update":
         if there:
-            say(style(BOLD, "siboot is running: update it"))
+            say(style(BOLD, "rafiboot is running: update it"))
             say(style(BOLD, "from About › Check for updates."))
             show_page(there.url())
             return 0
         return update()
     if there and not restarted:
-        say(style(BOLD, "siboot is running already."))
+        say(style(BOLD, "rafiboot is running already."))
         show_page(there.url())
         return 0
     return serve(running, restarted, {} if kept is None else kept)
@@ -254,10 +254,10 @@ def update():
         say(style(RED, "! %s" % e))
         return 1
     if version is None:
-        say("siboot %s is the newest." % VERSION)
+        say("rafiboot %s is the newest." % VERSION)
     else:
         say(style(GREEN, "✓") + " " + style(BOLD, "Updated to %s." % version))
-        say("Type siboot to open it.")
+        say("Type rafiboot to open it.")
     return 0
 
 
@@ -278,8 +278,8 @@ def serve(saved, restarted, kept):
     from . import app as app_mod
     from . import web
     if not restarted:
-        say(style(BOLD, "siboot %s" % VERSION))
-        say(style(DIM, "an app by Frizzle"))
+        say(style(BOLD, "RAFI %s" % VERSION))
+        say(style(DIM, "RAFI · dev-rafi.me"))
         say()
         first_start()
         local_network_first()
@@ -300,7 +300,7 @@ def serve(saved, restarted, kept):
     log("siboot %s %s on port %d" % (VERSION, "started again" if restarted else "starting", port))
     if not restarted:
         show_page(running.url())
-        say(style(GREEN, "▶") + " " + style(BOLD, "siboot runs in this window."))
+        say(style(GREEN, "▶") + " " + style(BOLD, "rafiboot runs in this window."))
         say(style(DIM, "Type quit to close it, log for"))
         say(style(DIM, "its log."))
     app.refresh_catalog()
@@ -342,5 +342,5 @@ def serve(saved, restarted, kept):
         say(style(GREEN, "✓") + " siboot updated; starting it.")
         return UPDATED
     log("quit")
-    say("siboot closed. Type siboot to open it again.")
+    say("rafiboot closed. Type rafiboot to open it again.")
     return 0
