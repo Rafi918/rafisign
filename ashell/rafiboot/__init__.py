@@ -1,4 +1,4 @@
-"""RafiBoot 2.0's only package of its own: the single-sign-in seed
+"""RafiBoot 2.1's only package of its own: the single-sign-in seed
 (rafiboot.handover, format v1) and the payload it describes
 (rafiboot.payload). Everything else in the build is upstream
 siboot's own package, its own flow, its own page — see
@@ -7,4 +7,4 @@ siboot's own package, its own flow, its own page — see
 RAFI · dev-rafi.me
 """
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"

@@ -874,6 +874,8 @@ class App:
 
         # 2 · Get pairing file, 3 · Open the device link.
         paired_now = False
+        had_record = flow.load_record() is not None
+        repaired = False
         while True:
             if flow.load_record() is None:
                 self.set_step("pair", WAITING)
@@ -906,6 +908,20 @@ class App:
                 self.set_step("connect", PENDING)
                 continue
             if isinstance(last, session_mod.NoRoute):
+                # RafiBoot 2.1: with a saved pairing the iPhone's pairing
+                # service may never have started (it starts when the iPhone
+                # pairs), so no route answers however long the ports are
+                # knocked on. Pair fresh, in this same run, once — the
+                # repair the NotPaired branch above already makes.
+                if had_record and not repaired:
+                    repaired = True
+                    log("install: no route to the iPhone with the saved pairing; pairing again")
+                    try:
+                        os.remove(flow.record_path())
+                    except OSError:
+                        pass
+                    self.set_step("connect", PENDING)
+                    continue
                 raise Failure(str(last))
             raise Failure("Couldn't reach this iPhone (%s). Check LocalDevVPN and try again." % last)
         with self.lock:
