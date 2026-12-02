@@ -186,7 +186,7 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
                 target = device.isLandscape ? .landscape : .portrait
             }
             if windowScene.interfaceOrientation.isLandscape != (target == .landscape) {
-                windowScene.requestGeometryUpdate(UIWindowSceneGeometryPreferencesIOS(interfaceOrientations: target)) { error in
+                windowScene.requestGeometryUpdate(UIWindowSceneGeometryPreferences.iOS(interfaceOrientations: target)) { error in
                     print("[RafiSign] geometry update failed: \(error)")
                 }
             }
@@ -283,13 +283,13 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
 extension AppSceneViewSwiftUI.Coordinator: LCPiPWindowControlling {
     func minimizeWindowPiP() {
         appSceneVC?.updateSettings { settings in
-            settings?.foreground = false
+            settings?.isForeground = false
         }
     }
 
     func unminimizeWindowPiP() {
         appSceneVC?.updateSettings { settings in
-            settings?.foreground = true
+            settings?.isForeground = true
             settings?.deactivationReasons = 0
         }
     }
