@@ -6,9 +6,9 @@ is the phase-8 verified build; step 1 checks every download against
 it before anything signs.
 """
 
-IPA_URL = "https://github.com/Rafi918/rafisign/releases/download/v1.0.0/LiveContainer+SideStore.ipa"
-IPA_SHA256 = "1562711a003484c1dabd5ec7994988c547d2282357e5ba621041e60b64b51775"
-IPA_NAME = "LiveContainer+SideStore.ipa"
+IPA_URL = "https://github.com/Rafi918/rafisign/releases/download/v1.0.0/RafiSign.ipa"
+IPA_SHA256 = "c3a64acb82d8691d3ba12855a3d2289a85c944d6994ec212e0ef838fc6925e5c"
+IPA_NAME = "RafiSign.ipa"
 # The kept copy's name in the downloads folder (catalog.downloads_dir()).
 KEPT_NAME = "RafiSign.ipa"
 

@@ -38,8 +38,8 @@ from siboot.apple import gsa, portal  # noqa: E402
 from siboot.pairing import identity as pairing_identity  # noqa: E402
 from rafiboot import handover, payload  # noqa: E402
 
-PIN = "1562711a003484c1dabd5ec7994988c547d2282357e5ba621041e60b64b51775"
-URL = "https://github.com/Rafi918/rafisign/releases/download/v1.0.0/LiveContainer+SideStore.ipa"
+PIN = "c3a64acb82d8691d3ba12855a3d2289a85c944d6994ec212e0ef838fc6925e5c"
+URL = "https://github.com/Rafi918/rafisign/releases/download/v1.0.0/RafiSign.ipa"
 
 
 # ------------------------------------------------------------------ (a)
