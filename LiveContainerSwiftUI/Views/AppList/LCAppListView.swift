@@ -54,6 +54,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     // RafiSign batch 1: F3 install confirmer + F7 overflow sheet state.
     @StateObject private var installConfirmer = RafiSignInstallConfirmer()
     @State private var showHiddenApps = false
+    // RafiSign batch 2 (pass 2c): the first-entry apps tour card.
+    @State private var showAppsTour = false
     
     @State var webViewOpened = false
     @State var webViewURL : URL = URL(string: "about:blank")!
@@ -412,7 +414,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             LCCustomSortView()
         }
         // RafiSign batch 1 (F3): the pre-install report card.
-        .sheet(item: $installConfirmer.current) { report in
+        // Batch 2 (C2): a swipe-dismiss bypasses the card's buttons, so
+        // onDismiss resolves the awaited confirm as a refusal — after
+        // a button tap the continuation is already gone and this is a
+        // no-op.
+        .sheet(item: $installConfirmer.current, onDismiss: { installConfirmer.resolve(false) }) { report in
             RafiSignInstallCardView(report: report, confirmer: installConfirmer)
         }
         // RafiSign batch 1 (F7): visually hidden guests.
@@ -458,6 +464,27 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
         }
         .searchable(text: $searchContext.query)
+        // RafiSign batch 2 (pass 2c): the first-entry apps tour — a
+        // bottom card over the list, offered once per install (flag
+        // RafiSignAppsTourDone.v1) and replayable from the repair
+        // screen. A deep-link launch always wins over it: the offer
+        // is checked on plain entries only, and handleURL drops the
+        // card if a link arrives while it is up.
+        .overlay {
+            if showAppsTour {
+                RafiSignAppsTourView {
+                    showAppsTour = false
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: showAppsTour)
+        .onAppear {
+            maybeShowAppsTour()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: RafiSignAppsTour.replayNotification)) { _ in
+            maybeShowAppsTour()
+        }
 
     }
     
@@ -751,7 +778,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     installedVersion: finalNewApp.version() ?? "",
                     signedByProfile: RafiSignProfiles.activeID.flatMap { RafiSignProfile.read(id: $0)?.name }),
                 for: bundleID)
-            RafiSignStats.bump("installs")
         }
         
         // patch and sign it
@@ -769,7 +795,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 installProgress.addChild(signProgress!, withPendingUnitCount: 20)
             }, forceSign: false)
         })
-        
+
+        // RafiSign batch 2 (X6): the installs stat counts installs that
+        // actually signed — the app stays listed after a signing
+        // failure, but it was never installed in the stat's sense.
+        if signSuccess {
+            RafiSignStats.bump("installs")
+        }
+
         // we leave it unsigned even if signing failed
         if let signError {
             if signSuccess {
@@ -1047,7 +1080,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
     
-    func launchAppWithBundleId(bundleId : String, container : String?, urlStr: String? = nil, forceJIT: Bool? = nil) async {
+    func launchAppWithBundleId(bundleId : String, container : String?, urlStr: String? = nil, forceJIT: Bool? = nil, fullscreen: Bool? = nil) async {
         if bundleId == "" {
             return
         }
@@ -1096,7 +1129,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
 
         do {
-            try await appFound.runApp(multitask: nil, containerFolderName: container, urlStr: urlStr, forceJIT: forceJIT)
+            try await appFound.runApp(multitask: nil, containerFolderName: container, urlStr: urlStr, forceJIT: forceJIT, fullscreen: fullscreen)
         } catch {
             errorInfo = error.localizedDescription
             errorShow = true
@@ -1226,7 +1259,24 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         UIPasteboard.general.string = errorInfo
     }
     
+    /// RafiSign batch 2 (pass 2c): offer the first-entry tour when
+    /// this is a plain entry — never while a deep link is pending
+    /// or a launch was just handled (the launch owns the screen
+    /// then; the tour waits for the next plain entry, because its
+    /// done flag is only set when the tour is finished or skipped).
+    func maybeShowAppsTour() {
+        guard !showAppsTour, !RafiSignAppsTour.isDone else { return }
+        guard sharedModel.deepLink == nil else { return }
+        guard !RafiSignAppsTour.deepLinkHandledRecently else { return }
+        showAppsTour = true
+    }
+
     func handleURL(url : URL) {
+        // RafiSign batch 2 (pass 2c): a deep-link launch always wins
+        // over the apps tour — stamp it (so an onAppear racing this
+        // handler defers) and drop the card if it happens to be up.
+        RafiSignAppsTour.noteDeepLinkHandled()
+        showAppsTour = false
         if url.isFileURL {
             Task { await installFromUrl(urlStr: url.absoluteString) }
             return
@@ -1254,10 +1304,15 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 var bundleId : String? = nil
                 var containerName : String? = nil
                 var forceJIT: Bool? = nil
+                var fullscreen: Bool? = nil
                 var urlStr: String? = nil
                 for queryItem in components.queryItems ?? [] {
                     if queryItem.name == "bundle-name", let bundleId1 = queryItem.value {
                         bundleId = bundleId1
+                    } else if queryItem.name == "rafisign-fullscreen", queryItem.value == "1" {
+                        // RafiSign batch 2 (B2-12): shortcut launch —
+                        // open the guest already fullscreen.
+                        fullscreen = true
                     } else if queryItem.name == "container-folder-name", let containerName1 = queryItem.value {
                         containerName = containerName1
                     } else if queryItem.name == "jit", let forceJIT1 = queryItem.value {
@@ -1274,7 +1329,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     }
                 }
                 if let bundleId, bundleId != "ui"{
-                    Task { await launchAppWithBundleId(bundleId: bundleId, container: containerName, urlStr: urlStr, forceJIT: forceJIT) }
+                    Task { await launchAppWithBundleId(bundleId: bundleId, container: containerName, urlStr: urlStr, forceJIT: forceJIT, fullscreen: fullscreen) }
                 }
             }
         } else if url.host == "install" {

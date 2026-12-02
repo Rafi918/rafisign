@@ -17,6 +17,7 @@ struct RafiSignGuestPanel: View {
     @ObservedObject var model: LCAppModel
     @EnvironmentObject var sharedModel: SharedModel
     @State private var refreshToken = 0
+    @State private var launchError: String?
 
     private var appInfo: LCAppInfo { model.appInfo }
     private var bundleID: String { appInfo.bundleIdentifier() ?? "" }
@@ -38,6 +39,31 @@ struct RafiSignGuestPanel: View {
             }
         }
         .id(refreshToken)
+        .alert("تعذّر تشغيل التطبيق", isPresented: Binding(
+            get: { launchError != nil },
+            set: { if !$0 { launchError = nil } }
+        )) {
+            Button("زين") { launchError = nil }
+        } message: {
+            Text(launchError ?? "")
+        }
+    }
+
+    /// M4: panel launches used to swallow every failure with try? —
+    /// a failed launch (including the JIT-less signing class) showed
+    /// nothing and recorded nothing. Failures now surface to the user
+    /// and land in history with their classified error.
+    private func launch(_ app: LCAppModel, forceJIT: Bool = false) {
+        Task {
+            do {
+                try await app.runApp(forceJIT: forceJIT ? true : nil)
+            } catch {
+                let cls = RafiSignErrorClassifier.classify(error: error)
+                RafiSignHistory.record(kind: "launch", outcome: "failed", errorClass: cls,
+                                       detail: "\(app.appInfo.bundleIdentifier() ?? "?"): \(error.localizedDescription)")
+                launchError = error.localizedDescription
+            }
+        }
     }
 
     // MARK: V2-1 one-tap JIT
@@ -46,7 +72,7 @@ struct RafiSignGuestPanel: View {
         Group {
             if appInfo.isJITNeeded {
                 Button {
-                    Task { try? await model.runApp(forceJIT: true) }
+                    launch(model, forceJIT: true)
                 } label: {
                     Label("شغّل مع JIT", systemImage: "bolt")
                 }
@@ -59,7 +85,7 @@ struct RafiSignGuestPanel: View {
     private var safeLaunchRow: some View {
         Button {
             RafiSignMode.armSafeLaunch(relativeBundlePath: relativePath)
-            Task { try? await model.runApp() }
+            launch(model)
         } label: {
             Label("تشغيل آمن (بدون تعديلات هالمرة)", systemImage: "shield")
         }
@@ -103,8 +129,8 @@ struct RafiSignGuestPanel: View {
     }
 
     // MARK: V2-8 compatibility preset (Developer Mode; repair card offers it in both)
-
-    private var compatKey: String { "RafiSignCompatPreset:\(relativePath)" }
+    // X3: the unused compatKey property was removed (the preset enum
+    // keys itself).
 
     private var compatRow: some View {
         Group {
@@ -139,7 +165,7 @@ struct RafiSignGuestPanel: View {
             }
             ForEach(clones, id: \.appInfo.relativeBundlePath) { clone in
                 Button {
-                    Task { try? await clone.runApp() }
+                    launch(clone)
                 } label: {
                     Label("شغّل النسخة: \(clone.appInfo.remark ?? clone.appInfo.relativeBundlePath ?? "")",
                           systemImage: "play.square")

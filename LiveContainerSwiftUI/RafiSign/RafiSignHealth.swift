@@ -10,6 +10,7 @@
 //
 
 import Foundation
+import Security
 import UserNotifications
 #if canImport(SideStoreSupport)
 import SideStoreSupport
@@ -117,9 +118,14 @@ struct RafiSignHealthReport {
     var tier: RafiSignLadderTier
     var lastVerifiedRefresh: Date?
     var guardFindings: [RafiSignSettingsGuard.Finding]
-    var handoverState: String // imported / failed:<reason> / none / pending
+    var handoverState: String // imported / session-live / failed:<reason> / none / pending
     var line: RafiSignIOSLine
     var budget: RafiSignHistory.BudgetDecision
+    /// B2-1: the JIT-less guest-signing certificate record's health —
+    /// a plain-Arabic issue string when it needs the automatic repair
+    /// (or the repair screen's manual action), nil when healthy.
+    var guestCertIssue: String?
+    var guestCertUpdatedAt: Date?
 }
 
 enum RafiSignHealth {
@@ -144,6 +150,7 @@ enum RafiSignHealth {
         } else {
             tier = .unknown
         }
+        let guestCert = RafiSignGuestCert.status()
         return RafiSignHealthReport(
             expiry: expiry,
             daysRemaining: days,
@@ -152,23 +159,55 @@ enum RafiSignHealth {
             guardFindings: RafiSignSettingsGuard.verify(),
             handoverState: handoverState(),
             line: RafiSignIOSLine.current,
-            budget: RafiSignHistory.budgetDecision()
+            budget: RafiSignHistory.budgetDecision(),
+            guestCertIssue: guestCert.issue,
+            guestCertUpdatedAt: guestCert.updatedAt
         )
     }
 
-    /// The handover's visible state, from the guest defaults receipt /
-    /// tombstone the import hook leaves (read host-side from the guest
-    /// plist — the same file the seed writes).
+    /// The handover's visible state. M1: the receipt/tombstone alone
+    /// lie — an old tombstone warned forever even with a live session,
+    /// and a stale receipt outranked a newer failure. The truth is the
+    /// session itself: the guest keychain items the import writes
+    /// (service com.SideStore.SideStore). "imported" is claimed only
+    /// for the latest outcome; a tombstone warns only when NO live
+    /// session exists alongside it.
     static func handoverState() -> String {
         let prefs = RafiSignPaths.readGuestPreferences()
-        if prefs["RafiBootHandoverImported.v1"] != nil { return "imported" }
-        if let tomb = prefs["RafiBootHandoverFailed.v1"] as? [String: Any],
-           let reason = tomb["reason"] as? String {
+        let receipt = prefs["RafiBootHandoverImported.v1"] as? [String: Any]
+        let tomb = prefs["RafiBootHandoverFailed.v1"] as? [String: Any]
+        let receiptAt = (receipt?["importedAt"] as? NSNumber)?.doubleValue ?? -1
+        let tombAt = (tomb?["at"] as? NSNumber)?.doubleValue ?? -1
+        if receipt != nil && receiptAt >= tombAt { return "imported" }
+        if liveSessionPresent() { return "session-live" }
+        if let reason = tomb?["reason"] as? String {
             return "failed:\(reason)"
         }
         let seedPath = LCPath.docPath.appendingPathComponent("SideStore/Documents/RafiBootHandover.json")
         if FileManager.default.fileExists(atPath: seedPath.path) { return "pending" }
         return "none"
+    }
+
+    /// The audit-specified live-session check (M1): both session items
+    /// present and non-empty in the guest's keychain. Host-side reads
+    /// of guest-written items are proven — the settings cert import
+    /// reads the same keychain the same way.
+    private static func liveSessionPresent() -> Bool {
+        func itemPresent(_ account: String) -> Bool {
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: "com.SideStore.SideStore",
+                kSecAttrAccount as String: account,
+                kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+                kSecReturnData as String: true,
+                kSecMatchLimit as String: kSecMatchLimitOne,
+            ]
+            var result: CFTypeRef?
+            guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+                  let data = result as? Data else { return false }
+            return !data.isEmpty
+        }
+        return itemPresent("appleIDEmailAddress") && itemPresent("appleIDXcodeToken")
     }
 
     // MARK: M4 — escalation alerts, scheduled from the read-back expiry
@@ -202,6 +241,9 @@ enum RafiSignHealth {
     /// foreground refresh when the ladder says one is due and the H2
     /// budget allows it; records the attempt either way. Never signs in.
     static func launchRefreshPass(apps: [LCAppModel]) async {
+        // B2-1: the guest-signing certificate record heals itself
+        // first — silently, before anything tries to sign a guest.
+        RafiSignGuestCert.autoRepairPass()
         let report = evaluate(apps: apps)
         scheduleEscalationAlerts(expiry: report.expiry)
         guard report.tier == .watch || report.tier == .warn || report.tier == .urge || report.tier == .critical else { return }
@@ -238,20 +280,25 @@ enum RafiSignHealth {
             throw NSError(domain: "RafiSign", code: 2, userInfo: [NSLocalizedDescriptionKey: "SideStoreSupport not linked"])
             #endif
             let after = RafiSignProfileExpiry.effectiveExpiry(apps: DataManager.shared.model.apps)
+            // W3: a refresh is VERIFIED only when the true expiry
+            // provably moved. An intent that completes without moving
+            // it is SideStore's silent-failure class — recording it as
+            // "ok" used to calm the ladder and stamp the verified key
+            // on no evidence. It is now recorded "unverified": visible
+            // in history, but it neither calms the ladder nor stamps.
+            let verified = before != nil && after != nil && after! > before!
             if budgeted {
-                if let before, let after, after > before {
-                    RafiSignHistory.recordRefreshAttempt(outcome: "ok", detail: "\(source): expiry moved \(before) -> \(after)")
+                if verified {
+                    RafiSignHistory.recordRefreshAttempt(outcome: "ok", detail: "\(source): expiry moved \(before!) -> \(after!)")
                 } else {
-                    // The intent completed without a readable expiry
-                    // move (the guest rewrites the profile on its own
-                    // schedule); the intent's own success is the
-                    // verification signal available host-side.
-                    RafiSignHistory.recordRefreshAttempt(outcome: "ok", detail: "\(source): intent completed")
+                    RafiSignHistory.recordRefreshAttempt(outcome: "unverified", detail: "\(source): intent completed, expiry did not move")
                 }
-            } else {
+            } else if verified {
                 RafiSignHistory.record(kind: "manual-refresh", outcome: "ok", detail: source)
                 RafiSignStats.bump("refreshSuccess")
                 UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "RafiSignLastVerifiedRefresh")
+            } else {
+                RafiSignHistory.record(kind: "manual-refresh", outcome: "unverified", detail: source)
             }
             scheduleEscalationAlerts(expiry: after ?? before)
         } catch {
@@ -352,5 +399,206 @@ enum RafiSignHealth {
         RafiSignHistory.record(kind: "readiness", outcome: passed ? "ok" : "failed",
                                detail: "line=\(line.stampToken) ios=\(RafiSignIOSLine.versionString)")
         return ReadinessResult(passed: passed, lines: lines, stamp: stamp)
+    }
+}
+
+// MARK: - B2-1: the JIT-less guest-signing certificate record
+
+/// Guests are signed JIT-less with the certificate RECORD in the
+/// app-group defaults (LCCertificateData) — a copy of the embedded
+/// SideStore's keychain certificate. The record goes stale silently:
+/// it survives reinstalls (it can predate the current install
+/// entirely), and neither sign-in nor Refresh All rewrites it — in
+/// batch 1 the only cure was a settings button nobody could find.
+///
+/// Batch 2 makes the record SELF-HEALING (the user's order: "update
+/// it from your side — not teach them every time"). On every launch
+/// the record is compared against the host's current provisioning;
+/// when it is missing, stale, revoked, or team-mismatched, the app
+/// re-imports it from the keychain itself, verifies by re-reading,
+/// and records the outcome in history. The repair screen keeps the
+/// same action as a manual override with before/after status. Only
+/// when the keychain holds no certificate at all is guidance
+/// surfaced — once, never as repeated nagging.
+enum RafiSignGuestCert {
+    struct Status {
+        var present: Bool
+        var updatedAt: Date?
+        var teamID: String?
+        var validation: Int? // last stored verdict: 0 valid, 1 revoked, 2 error
+        var stale: Bool
+        var teamMismatch: Bool
+        var issue: String? // plain Arabic, nil when healthy
+        var diagnosticToken: String // missing / revoked / team / unreadable / stale / none
+    }
+
+    struct ReimportOutcome {
+        var succeeded: Bool
+        var message: String
+        var before: Status
+        var after: Status
+        var keychainMissing: Bool
+    }
+
+    private static let validationKey = "RafiSignGuestCertValidation"
+    private static let guidanceNeededKey = "RafiSignGuestCertGuidanceNeeded"
+
+    static var hostTeamID: String? {
+        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let plist = RafiSignProfileExpiry.provisionPlist(at: url) else { return nil }
+        return (plist["TeamIdentifier"] as? [String])?.first
+    }
+
+    private static var hostCreationDate: Date? {
+        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let plist = RafiSignProfileExpiry.provisionPlist(at: url) else { return nil }
+        return plist["CreationDate"] as? Date
+    }
+
+    static func status() -> Status {
+        let data = LCUtils.certificateData()
+        let updatedAt = LCUtils.appGroupUserDefault.object(forKey: "LCCertificateUpdateDate") as? Date
+        let teamID = data.flatMap { LCUtils.getCertTeamId(withKeyData: $0, password: LCSharedUtils.certificatePassword() ?? "") }
+        let validation = (UserDefaults.standard.dictionary(forKey: validationKey)?["status"] as? NSNumber)?.intValue
+        let hostTeam = hostTeamID
+        let mismatch = data != nil && hostTeam != nil && teamID != nil && teamID != hostTeam
+        let stale = data != nil && hostCreationDate != nil && (updatedAt == nil || updatedAt! < hostCreationDate!)
+        let issue: String
+        let token: String
+        if data == nil {
+            issue = "سجل شهادة توقيع الضيوف فارغ — الضيوف ما تنوقّع أبداً"
+            token = "missing"
+        } else if validation == 1 {
+            issue = "الشهادة اللي بسجل توقيع الضيوف ملغاة"
+            token = "revoked"
+        } else if mismatch {
+            issue = "شهادة توقيع الضيوف لفريق ثاني — مو فريق حسابك الحالي"
+            token = "team"
+        } else if teamID == nil {
+            issue = "سجل شهادة توقيع الضيوف ما ينقرأ"
+            token = "unreadable"
+        } else if stale {
+            issue = "سجل شهادة توقيع الضيوف قديم — أقدم من توقيع التطبيق الحالي"
+            token = "stale"
+        } else {
+            issue = ""
+            token = "none"
+        }
+        return Status(present: data != nil, updatedAt: updatedAt, teamID: teamID,
+                      validation: validation, stale: stale, teamMismatch: mismatch,
+                      issue: token == "none" ? nil : issue, diagnosticToken: token)
+    }
+
+    /// Validates the record as it stands (upstream's own checker, the
+    /// one the JIT-less diagnose view uses) and stores the verdict
+    /// for status(). The completion runs on the main queue.
+    static func refreshValidation(completion: (() -> Void)? = nil) {
+        guard LCUtils.certificateData() != nil else {
+            DispatchQueue.main.async { completion?() }
+            return
+        }
+        LCUtils.validateCertificate { status, _, _, error in
+            let verdict = error != nil ? 2 : Int(status)
+            UserDefaults.standard.set(["status": verdict, "at": Date().timeIntervalSince1970],
+                                      forKey: validationKey)
+            DispatchQueue.main.async { completion?() }
+        }
+    }
+
+    /// The keychain read, mirroring LCSettingsView's
+    /// importCertificateFromSideStore query for query.
+    private static func keychainItem(account: String) -> (OSStatus, Data?) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecAttrService as String: "com.kdt.livecontainer",
+            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        return (status, item as? Data)
+    }
+
+    /// The re-import itself: keychain certificate -> app-group record
+    /// (data + password + update date = now), then verification by
+    /// re-reading — record present, team matches the host's, update
+    /// date fresh, fresh validation verdict not "revoked". Used by
+    /// the automatic pass and by the repair screen's manual action.
+    static func reimportFromSideStore(completion: @escaping (ReimportOutcome) -> Void) {
+        let before = status()
+        let (certStatus, certData) = keychainItem(account: "signingCertificate")
+        guard certStatus == errSecSuccess, let data = certData else {
+            let message = certStatus == errSecItemNotFound
+                ? "SideStore المدمج ما عنده شهادة محفوظة بعد — افتحه وسجّل دخولك مرة وحدة، وبعدها ارجع اضغط الزر"
+                : "تعذّرت قراءة الشهادة من مخزن المفاتيح (خطأ \(certStatus))"
+            completion(ReimportOutcome(succeeded: false, message: message, before: before, after: before,
+                                       keychainMissing: certStatus == errSecItemNotFound))
+            return
+        }
+        let (_, passwordData) = keychainItem(account: "signingCertificatePassword")
+        let password = passwordData.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        let defaults = LCUtils.appGroupUserDefault
+        defaults.set(data, forKey: "LCCertificateData")
+        defaults.set(password, forKey: "LCCertificatePassword")
+        defaults.set(Date(), forKey: "LCCertificateUpdateDate")
+        // The stored verdict described the OLD record; drop it, then
+        // validate the new record before judging the outcome.
+        UserDefaults.standard.removeObject(forKey: validationKey)
+        refreshValidation {
+            let after = status()
+            let verified = after.present && after.validation != 1
+                && (hostTeamID == nil || after.teamID == hostTeamID)
+                && after.updatedAt != nil && Date().timeIntervalSince(after.updatedAt!) < 300
+            if verified {
+                clearGuidance()
+                RafiSignHistory.record(kind: "guest-cert", outcome: "ok",
+                                       detail: "reimport: updated \(before.updatedAt.map { "\($0)" } ?? "none") -> \(after.updatedAt!), team \(after.teamID ?? "?")")
+                completion(ReimportOutcome(succeeded: true,
+                                           message: "انحدّث سجل الشهادة — الضيوف تنوقّع بشهادة التطبيق الحالية هسه",
+                                           before: before, after: after, keychainMissing: false))
+            } else {
+                RafiSignHistory.record(kind: "guest-cert", outcome: "failed",
+                                       detail: "reimport written but verification failed (issue: \(after.diagnosticToken))")
+                completion(ReimportOutcome(succeeded: false,
+                                           message: "انكتب السجل بس التحقق منه ما نجح — جرّب مرة ثانية من شاشة الإصلاح",
+                                           before: before, after: after, keychainMissing: false))
+            }
+        }
+    }
+
+    /// The launch pass (called from launchRefreshPass): validate the
+    /// record as it stands, and if it then shows any issue, repair it
+    /// in-process — silently, no user action. Guidance is raised only
+    /// when the keychain holds no certificate to import.
+    static func autoRepairPass() {
+        refreshValidation {
+            let current = status()
+            guard current.issue != nil else { return }
+            reimportFromSideStore { outcome in
+                if !outcome.succeeded && outcome.keychainMissing {
+                    raiseGuidance()
+                }
+            }
+        }
+    }
+
+    // MARK: One-time guidance (no repeated nagging)
+
+    static var guidanceNeeded: Bool {
+        UserDefaults.standard.bool(forKey: guidanceNeededKey)
+    }
+
+    static func clearGuidance() {
+        UserDefaults.standard.set(false, forKey: guidanceNeededKey)
+    }
+
+    private static func raiseGuidance() {
+        if !guidanceNeeded {
+            RafiSignHistory.record(kind: "guest-cert", outcome: "guidance",
+                                   detail: "no certificate in the embedded store keychain; repair-screen guidance raised once")
+        }
+        UserDefaults.standard.set(true, forKey: guidanceNeededKey)
     }
 }

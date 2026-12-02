@@ -59,11 +59,15 @@ enum RafiSignSelfUpdate {
         if Date().timeIntervalSince1970 - last < checkThrottle {
             return storedOffer()
         }
-        setState { $0["lastCheck"] = Date().timeIntervalSince1970 }
         var request = URLRequest(url: releasesURL)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
+            // X2: the throttle stamp is written only once a check has
+            // actually completed — batch 1 stamped BEFORE fetching,
+            // so a failed check (offline launch) burned the throttle
+            // and hid real offers for hours.
+            setState { $0["lastCheck"] = Date().timeIntervalSince1970 }
             guard (response as? HTTPURLResponse)?.statusCode == 200,
                   let dict = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let tag = dict["tag_name"] as? String,

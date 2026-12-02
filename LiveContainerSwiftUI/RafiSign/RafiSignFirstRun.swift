@@ -27,6 +27,8 @@ enum RafiSignFirstRun {
     private static let seededKey = "RafiSignFirstRunSeeded.v1"
     private static let seededKeyV2 = "RafiSignFirstRunSeeded.v2"
     private static let lcDefaultsSeededKey = "RafiSignLCDefaultsSeeded.v1"
+    private static let lcDefaultsSeededKeyV2 = "RafiSignLCDefaultsSeeded.v2"
+    private static let lcDefaultsSeededKeyV3 = "RafiSignLCDefaultsSeeded.v3"
 
     /// Runs once, at host app launch, before the embedded SideStore can be
     /// opened for the first time.
@@ -75,13 +77,114 @@ enum RafiSignFirstRun {
     ///   LCSettingsView binds that key to.
     /// - `LCLaunchInMultitaskMode` = true in the standard defaults -
     ///   the domain LCAppModel.runApp reads it from.
+    /// - B2-9 terminated-app seed: see seedTerminatedAppBehaviour().
+    /// - B2-11 dock width seed: see seedDockWidth().
+    /// - B2-13 (revised) multitask-mode seed: see
+    ///   seedNativeMultitaskMode(). `LCLaunchInMultitaskMode` stays
+    ///   true (batch 1) — guests launch into multitask, but as
+    ///   native system scenes that feel like standalone apps.
     /// Guarded by its own one-shot flag so a later user change stands.
     static func seedLCDefaultsIfNeeded() {
         let hostDefaults = UserDefaults.standard
-        guard !hostDefaults.bool(forKey: lcDefaultsSeededKey) else { return }
+        guard !hostDefaults.bool(forKey: lcDefaultsSeededKey) else {
+            migrateLCDefaultsToV2IfNeeded()
+            migrateLCDefaultsToV3IfNeeded()
+            return
+        }
         LCUtils.appGroupUserDefault.set(4, forKey: "LCJITEnablerType")
         hostDefaults.set(true, forKey: "LCLaunchInMultitaskMode")
+        seedTerminatedAppBehaviour()
+        seedDockWidth()
+        seedNativeMultitaskMode()
         hostDefaults.set(true, forKey: lcDefaultsSeededKey)
+        // A fresh install is born at the current LC-defaults revision.
+        hostDefaults.set(true, forKey: lcDefaultsSeededKeyV2)
+        hostDefaults.set(true, forKey: lcDefaultsSeededKeyV3)
+    }
+
+    /// B2-13 (revised) migration: batch 1 left `LCMultitaskMode`
+    /// unset, which upstream reads as virtual windows — guests
+    /// staged as windows inside the host. The migration seeds the
+    /// native-window mode once (see seedNativeMultitaskMode);
+    /// `LCLaunchInMultitaskMode` is deliberately NOT touched, so
+    /// multiple guests stay alive at once.
+    private static func migrateLCDefaultsToV3IfNeeded() {
+        let hostDefaults = UserDefaults.standard
+        guard hostDefaults.bool(forKey: lcDefaultsSeededKey),
+              !hostDefaults.bool(forKey: lcDefaultsSeededKeyV3) else { return }
+        seedNativeMultitaskMode()
+        hostDefaults.set(true, forKey: lcDefaultsSeededKeyV3)
+    }
+
+    /// B2-13 (revised): guests should feel like normal standalone
+    /// apps — several alive at once, each in its own system scene:
+    /// full-screen on iPhone, its own card in the app switcher, no
+    /// virtual-window chrome or dock staging. Seed `LCMultitaskMode`
+    /// = 1 (MultitaskMode.nativeWindow) into the app-group suite —
+    /// the suite MultitaskAppWindow's @AppStorage,
+    /// LCMultitaskSettingView's picker, LCUtils' launch routing and
+    /// AppSceneViewController all read. W9 discipline: write only
+    /// when absent, so a mode the user picked in the
+    /// «وضع متعدد المهام» settings always stands (and the picker
+    /// shows this seeded value as the current selection).
+    private static func seedNativeMultitaskMode() {
+        let groupDefaults = LCUtils.appGroupUserDefault
+        if groupDefaults.object(forKey: "LCMultitaskMode") == nil {
+            groupDefaults.set(1, forKey: "LCMultitaskMode")
+        }
+    }
+
+    /// B2-9 migration: devices seeded by batch 1 carry only the .v1
+    /// flag, so the terminated-app seed would never reach them. The
+    /// migration applies it once, then stamps .v2. Runs from the same
+    /// launch entry as the seed itself.
+    private static func migrateLCDefaultsToV2IfNeeded() {
+        let hostDefaults = UserDefaults.standard
+        guard hostDefaults.bool(forKey: lcDefaultsSeededKey),
+              !hostDefaults.bool(forKey: lcDefaultsSeededKeyV2) else { return }
+        seedTerminatedAppBehaviour()
+        seedDockWidth()
+        hostDefaults.set(true, forKey: lcDefaultsSeededKeyV2)
+    }
+
+    /// B2-11: the multitask dock's running-app tiles are oversized
+    /// at the upstream width (90pt, ~67pt icons). Seed 64pt (~48pt
+    /// icons) into the app-group suite — the suite MultitaskDockView
+    /// reads `LCDockWidth` from (falling back to its 72pt constant
+    /// when the stored value is absent or 0). Same W9 discipline:
+    /// write only when absent, so a width the user picked in the
+    /// «وضع متعدد المهام» settings always stands.
+    private static func seedDockWidth() {
+        let groupDefaults = LCUtils.appGroupUserDefault
+        if groupDefaults.object(forKey: "LCDockWidth") == nil {
+            groupDefaults.set(64.0, forKey: "LCDockWidth")
+        }
+    }
+
+    /// B2-9: a guest that exits on its own (e.g. a tweak's first-run
+    /// self-restart) must not strand the user on LiveContainer's dead
+    /// «يجب إنهاء هذا التطبيق» label. Both keys live in the app-group
+    /// suite - the suite `NSUserDefaults.lcSharedDefaults` reads
+    /// (LiveContainer/LCBootstrap.m builds it with initWithSuiteName:
+    /// appGroupID, the same suite LCUtils.appGroupUserDefault wraps):
+    /// - `LCSkipTerminatedScreen`: the guest window closes cleanly
+    ///   instead of leaving the label (read by
+    ///   DecoratedAppSceneViewController appSceneVCAppDidExit: and by
+    ///   MultitaskAppWindow).
+    /// - `LCRestartTerminatedApp`: MultitaskRelaunchManager relaunches
+    ///   only when BOTH keys are true, so seeding the first alone
+    ///   would close the window and never bring the guest back.
+    /// W9 discipline: write only when the key is absent, so a value
+    /// the user picked in the «وضع متعدد المهام» settings (which
+    /// binds both keys to this same suite) always stands.
+    private static func seedTerminatedAppBehaviour() {
+        let groupDefaults = LCUtils.appGroupUserDefault
+        if groupDefaults.object(forKey: "LCSkipTerminatedScreen") == nil {
+            groupDefaults.set(true, forKey: "LCSkipTerminatedScreen")
+        }
+        if groupDefaults.object(forKey: "LCRestartTerminatedApp") == nil {
+            groupDefaults.set(true, forKey: "LCRestartTerminatedApp")
+        }
     }
 
     private static func seedSideStoreDefaults() {
@@ -101,21 +204,28 @@ enum RafiSignFirstRun {
                 defaults = existing
             }
 
+            // W9: a key under an active user override is NOT the
+            // seed's to rewrite — the .v2 migration re-running this
+            // merge used to silently revert e.g. a repair-screen
+            // server switch while the override store still claimed
+            // the user's choice. Skip overridden keys, exactly as
+            // the guard's verifyAndRepair honours them.
+            let overrides = RafiSignOverrides.all()
             // On-Device Anisette OFF (SideStore issue #1693 repair step 1).
-            defaults["useOnDeviceAnisette"] = false
+            if overrides["useOnDeviceAnisette"] == nil { defaults["useOnDeviceAnisette"] = false }
             // Auto-rotation OFF: always start from the selected server.
-            defaults["disableAnisetteRotation"] = true
+            if overrides["disableAnisetteRotation"] == nil { defaults["disableAnisetteRotation"] = true }
             // Selected anisette server: "SideStore (New)".
-            defaults["menuAnisetteURL"] = "https://new.ani.sidestore.io"
+            if overrides["menuAnisetteURL"] == nil { defaults["menuAnisetteURL"] = "https://new.ani.sidestore.io" }
             // Client-info override for the 2026-11-20 GrandSlam rejection
             // (SideStore issue #1761): "Mac OS X", not "macOS;", akd client.
-            defaults["customAnisetteClientInfo"] = "<MacBookPro13,3> <Mac OS X;10.12.6;16G29> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+            if overrides["customAnisetteClientInfo"] == nil { defaults["customAnisetteClientInfo"] = "<MacBookPro13,3> <Mac OS X;10.12.6;16G29> <com.apple.AuthKit/1 (com.apple.akd/1.0)>" }
             // Refresh machinery on (also SideStore's registered defaults;
             // written explicitly so they persist in the guest domain).
-            defaults["isBackgroundRefreshEnabled"] = true
-            defaults["isBackgroundServiceEnabled"] = true
+            if overrides["isBackgroundRefreshEnabled"] == nil { defaults["isBackgroundRefreshEnabled"] = true }
+            if overrides["isBackgroundServiceEnabled"] == nil { defaults["isBackgroundServiceEnabled"] = true }
             // LocalDevVPN loopback transport.
-            defaults["useLocalVPN"] = true
+            if overrides["useLocalVPN"] == nil { defaults["useLocalVPN"] = true }
 
             let data = try PropertyListSerialization.data(fromPropertyList: defaults, format: .xml, options: 0)
             try data.write(to: plistURL, options: .atomic)

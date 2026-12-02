@@ -96,7 +96,8 @@ enum RafiSignSettingsGuard {
     /// for overrides whose value no longer matches reality.
     @discardableResult
     static func verifyAndRepair() -> [Finding] {
-        let prefs = RafiSignPaths.readGuestPreferences()
+        // X1: the batch-1 dead read of the guest prefs lived here —
+        // the mutate closure below works on its own plist snapshot.
         let overrides = RafiSignOverrides.all()
         var repaired: [String] = []
         var stoodDown: [String] = []
@@ -104,7 +105,12 @@ enum RafiSignSettingsGuard {
         RafiSignPaths.mutateGuestPreferences { plist in
             for row in table {
                 if let existingOverride = overrides[row.key] {
-                    let current = plist[row.key].map { "\($0)" } ?? ""
+                    // X1: prefer the real string value; stringifying
+                    // is only the fallback for non-string plist values.
+                    let current: String
+                    if let s = plist[row.key] as? String { current = s }
+                    else if let v = plist[row.key] { current = "\(v)" }
+                    else { current = "" }
                     let stood = RafiSignOverrides.noteLaunchComparison(
                         settingKey: row.key, currentValueMatchesOverride: current == existingOverride.value)
                     if stood {

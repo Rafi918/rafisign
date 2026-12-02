@@ -85,6 +85,18 @@ struct RafiSignOnboardingView: View {
                 step("G9", "وضع المطور",
                      "الإعدادات ← الخصوصية والأمان ← وضع المطوّر: شغّله، أعد التشغيل، ووافق")
             }
+            // B2-6: the guest-signing certificate refreshes itself —
+            // these cards exist only so the fallback is findable, and
+            // every label below is the EXACT on-screen text (upstream
+            // Arabic, verified against the app's own strings).
+            step("G10", "شهادة توقيع الضيوف تتحدث وحدها",
+                 "عند كل تشغيل يفحصها التطبيق ويحدّثها من يمه — أو بضغطة «حدّث شهادة توقيع الضيوف» من شاشة الإصلاح")
+            step("G11", "احتياط: افتح قسم الشهادة",
+                 "إذا ضيف ما اشتغل: افتح تبويب «الإعدادات» وانزل لقسم «بدون-JIT» — ابحث عن هذا النص بالضبط")
+            step("G12", "احتياط: حدّث الشهادة يدوياً",
+                 "بنفس القسم اضغط الزر اللي اسمه بالضبط «حدث الشهادة من SideStore» — وأبداً لا تضغط «حذف الشهادة»، هذا يمسحها بدل ما يحدّثها")
+            step("G13", "احتياط: شوف حالة الشهادة",
+                 "بنفس القسم اضغط «تشخيص وضع بدون-JIT»")
             if line == .supported18 {
                 Section {
                     Text("على نظامك: جدّد بإيدك مرة بالأسبوع زيادة على الأتمتة — افتح RafiSign واضغط «جدّد هسه» من شاشة الإصلاح")

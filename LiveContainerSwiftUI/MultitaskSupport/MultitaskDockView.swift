@@ -141,7 +141,9 @@ class AppInfoProvider {
 
     public struct Constants {
         // MARK: - Layout & Sizing
-        static let defaultDockWidth: CGFloat = 90.0
+        // RafiSign batch 2 (B2-11): 90pt tiles read as oversized on
+        // a phone; 72 is the fresh fallback (the seed writes 64).
+        static let defaultDockWidth: CGFloat = 72.0
         static let minAdaptiveDockWidth: CGFloat = 50.0
         static let minAdaptiveIconSize: CGFloat = 10.0
         static let maxIconSize: CGFloat = 100.0

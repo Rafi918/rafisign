@@ -18,7 +18,7 @@
 @end
 
 @implementation DecoratedAppSceneViewController
-- (instancetype)initWindowName:(NSString*)windowName bundleId:(NSString*)bundleId dataUUID:(NSString*)dataUUID rootVC:(UIViewController*)rootVC {
+- (instancetype)initWindowName:(NSString*)windowName bundleId:(NSString*)bundleId dataUUID:(NSString*)dataUUID rootVC:(UIViewController*)rootVC launchFullscreen:(BOOL)launchFullscreen {
     self = [super initWithNibName:nil bundle:nil];
     self.view = [[UIStackView alloc] initWithFrame:self.view.frame];
     [MultitaskDockManager.shared.windowHostingView addSubview:self.view];
@@ -26,8 +26,24 @@
     
     _dataUUID = dataUUID;
     _scaleRatio = 1.0;
-    _isMaximized = [NSUserDefaults.lcUserDefaults boolForKey:@"LCLaunchMultitaskMaximized"];
+    // RafiSign batch 2 (B2-12): a shortcut launch starts maximized —
+    // setupDecoratedView then stores the normalized windowed frame
+    // as usual and the scene's FIRST settings frame is the
+    // fullscreen frame (the same updateMaximizedFrameWithSettings
+    // path the maximize button uses), with no staged window and no
+    // maximize transition to wait for. Scale starts at 1.0 via the
+    // B2-8 restore below (a stored explicit choice still wins,
+    // exactly as with the maximize button).
+    _isMaximized = [NSUserDefaults.lcUserDefaults boolForKey:@"LCLaunchMultitaskMaximized"] || launchFullscreen;
     _appSceneVC = [[AppSceneViewController alloc] initWithBundleId:bundleId dataUUID:dataUUID delegate:self];
+    // RafiSign batch 2 (B2-8): restore this app's explicit scale
+    // choice if the user stored one via the slider; otherwise the
+    // window starts at exactly 1.0.
+    CGFloat storedScale = 0;
+    if([self hasStoredScaleRatio:&storedScale] && storedScale > 0) {
+        _scaleRatio = storedScale;
+        _appSceneVC.scaleRatio = storedScale;
+    }
     self.title = windowName;
     [self setupDecoratedView];
     
@@ -178,6 +194,36 @@
 }
 
 
+// RafiSign batch 2 (B2-8): the scale slider's value is persisted
+// per app in the shared defaults, keyed by bundle id. That stored
+// value is the ONLY scale other than 1.0 that may ever be restored
+// for a window — nothing else in the window layer reads or writes
+// a scale, so a window can no longer come up silently enlarged by
+// a forgotten slider drag.
+- (NSString *)scaleDefaultsKey {
+    return [NSString stringWithFormat:@"LCMultitaskScale.%@", self.appSceneVC.bundleId];
+}
+
+- (BOOL)hasStoredScaleRatio:(CGFloat *)outValue {
+    NSUserDefaults *defaults = NSUserDefaults.lcSharedDefaults;
+    NSString *key = [self scaleDefaultsKey];
+    if([defaults objectForKey:key] == nil) {
+        return NO;
+    }
+    if(outValue) {
+        *outValue = [defaults floatForKey:key];
+    }
+    return YES;
+}
+
+- (void)applyScaleTransform {
+    if(self.appSceneVC.usesHostingControllerAPI) {
+        self.appSceneVC.contentView.transform = CGAffineTransformMakeScale(_scaleRatio, _scaleRatio);
+    } else {
+        self.appSceneVC.contentView.layer.sublayerTransform = CATransform3DMakeScale(_scaleRatio, _scaleRatio, 1.0);
+    }
+}
+
 // Stolen from UIKitester
 - (UIView *)scaleSliderViewWithTitle:(NSString *)title min:(CGFloat)minValue max:(CGFloat)maxValue value:(CGFloat)initialValue stepInterval:(CGFloat)step {
     UIView *containerView = [[UIView alloc] init];
@@ -222,11 +268,10 @@
 - (void)scaleSliderChanged:(_UIPrototypingMenuSlider *)slider {
     self.scaleRatio = slider.value;
     self.appSceneVC.scaleRatio = _scaleRatio;
-    if(self.appSceneVC.usesHostingControllerAPI) {
-        self.appSceneVC.contentView.transform = CGAffineTransformMakeScale(_scaleRatio, _scaleRatio);
-    } else {
-        self.appSceneVC.contentView.layer.sublayerTransform = CATransform3DMakeScale(_scaleRatio, _scaleRatio, 1.0);
-    }
+    // RafiSign batch 2 (B2-8): an explicit slider choice is the one
+    // scale that may be restored later — persist it per app.
+    [NSUserDefaults.lcSharedDefaults setFloat:slider.value forKey:[self scaleDefaultsKey]];
+    [self applyScaleTransform];
     __weak typeof(self) weakSelf = self;
     [self.appSceneVC updateFrameWithSettingsBlock:^(UIMutableApplicationSceneSettings *settings) {
         if(weakSelf.isMaximized) {
@@ -241,9 +286,13 @@
 
 - (void)closeWindow {
     _isAppTerminationRequested = true;
-    if([_appSceneVC isAppRunning]) {
-        [_appSceneVC terminate];
-    } else {
+    // RafiSign batch 2 (B2-10): terminate in every case — for a
+    // guest that is still launching it flags the pending start for
+    // cancellation, so the guest cannot come up invisibly after
+    // its window is gone. For a running guest the exit delegate
+    // below fires when the process actually dies.
+    [_appSceneVC terminate];
+    if(![_appSceneVC isAppRunning]) {
         [self appSceneVCAppDidExit:self.appSceneVC];
     }
 }
@@ -307,6 +356,16 @@
         [self updateOriginalFrame];
         [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
             self.isMaximized = YES;
+            // RafiSign batch 2 (B2-8): entering fullscreen
+            // normalizes the scale to exactly 1.0, unless the
+            // user explicitly chose a scale for this app (the
+            // stored slider value).
+            CGFloat storedScale = 0;
+            if(![self hasStoredScaleRatio:&storedScale] && self.scaleRatio != 1.0) {
+                self.scaleRatio = 1.0;
+                self.appSceneVC.scaleRatio = 1.0;
+                [self applyScaleTransform];
+            }
             [self updateVerticalConstraints];
             
             self.view.layer.borderWidth = 0;
@@ -324,6 +383,12 @@
 }
 
 - (void)appSceneVCAppDidExit:(AppSceneViewController*)vc {
+    // RafiSign batch 2 (B2-10): if this guest's scene is in PiP,
+    // stop PiP first — otherwise the frozen PiP window stays on
+    // screen after the guest and its window are gone.
+    if([PiPManager.shared isPiPWithVC:vc]) {
+        [PiPManager.shared stopPiP];
+    }
     BOOL skipTerminationScreen = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCSkipTerminatedScreen"];
     BOOL isManual = _isAppTerminationRequested;
     if(isManual || skipTerminationScreen) {
@@ -373,6 +438,17 @@
 }
 
 - (void)appSceneVCWillActivateScene:(AppSceneViewController *)vc {
+    // RafiSign batch 2 (B2-8): at activation, honour a scale above
+    // 1.0 only when it is this app's stored explicit choice; clamp
+    // anything else back to exactly 1.0 and make the content view
+    // match before the first settings are sent.
+    CGFloat storedScale = 0;
+    CGFloat targetScale = [self hasStoredScaleRatio:&storedScale] ? storedScale : MIN(self.scaleRatio, 1.0);
+    if(targetScale > 0 && targetScale != self.scaleRatio) {
+        self.scaleRatio = targetScale;
+        self.appSceneVC.scaleRatio = targetScale;
+    }
+    [self applyScaleTransform];
     // Set up initial settings such as frame, safe area, etc
     [self appSceneVC:vc didUpdateFromSettings:vc.presenter.scene.settings.mutableCopy transitionContext:nil lifecycleActionType:0];
 }

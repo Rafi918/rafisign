@@ -32,6 +32,9 @@ enum RafiSignDiagnostic {
             lines.append("readiness: \(stamp)")
         }
         lines.append("handover: \(report.handoverState)")
+        // B2-1: the guest-signing record's state — date + issue token
+        // only, never certificate contents.
+        lines.append("guest-cert: updated=\(report.guestCertUpdatedAt?.ISO8601Format() ?? "none") issue=\(RafiSignGuestCert.status().diagnosticToken)")
         if let expiry = report.expiry {
             lines.append("cert-expiry: \(expiry.ISO8601Format()) days=\(String(format: "%.2f", report.daysRemaining ?? -1)) tier=\(report.tier.rawValue)")
         } else {

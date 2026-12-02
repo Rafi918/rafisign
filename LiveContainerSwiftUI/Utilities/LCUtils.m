@@ -66,7 +66,12 @@
     NSUserDefaults *lcUserDefaults = NSUserDefaults.standardUserDefaults;
     NSString* bundleId = [lcUserDefaults stringForKey:@"selected"];
     NSString* dataUUID = [lcUserDefaults stringForKey:@"selectedContainer"];
-    
+    // RafiSign batch 2 (B2-12): one-shot fullscreen request from a
+    // shortcut launch; consumed here so it can never leak into a
+    // later launch.
+    BOOL launchFullscreen = [lcUserDefaults boolForKey:@"LCLaunchFullscreenOnce"];
+    [lcUserDefaults removeObjectForKey:@"LCLaunchFullscreenOnce"];
+
     [lcUserDefaults removeObjectForKey:@"selected"];
     [lcUserDefaults removeObjectForKey:@"selectedContainer"];
     
@@ -81,7 +86,7 @@
         }
         
         UIViewController *rootVC = ((UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject).keyWindow.rootViewController;
-        DecoratedAppSceneViewController *launcherView = [[DecoratedAppSceneViewController alloc] initWindowName:displayName bundleId:bundleId dataUUID:dataUUID rootVC:rootVC];
+        DecoratedAppSceneViewController *launcherView = [[DecoratedAppSceneViewController alloc] initWindowName:displayName bundleId:bundleId dataUUID:dataUUID rootVC:rootVC launchFullscreen:launchFullscreen];
         // Wire PID callback
         launcherView.pidAvailableHandler = completionHandler;
         launcherView.view.autoresizingMask = UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;

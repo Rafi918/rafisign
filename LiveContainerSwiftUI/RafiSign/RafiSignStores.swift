@@ -35,8 +35,9 @@ enum RafiSignStandalonePins {
         UserDefaults.standard.set(Array(current.prefix(3)), forKey: key)
     }
 
-    /// External slots in use (F0 rule 5): standalone-signed copies that
-    /// consume the account's 3 free slots alongside the host.
+    /// Routing pins whose app is present as a guest (historical name
+    /// kept). M2: this is NOT account slot usage — standalone installs
+    /// live outside the container and are not enumerable from inside.
     static func externalSlotsUsed(installedBundleIDs: Set<String>) -> Int {
         pins().filter { !$0.isEmpty && installedBundleIDs.contains($0) }.count
     }
@@ -174,10 +175,7 @@ enum RafiSignMode {
         LCUtils.appGroupUserDefault.set(relativeBundlePath, forKey: safeLaunchKey)
     }
 
-    static func disarmSafeLaunch() {
-        UserDefaults.standard.removeObject(forKey: safeLaunchKey)
-        LCUtils.appGroupUserDefault.removeObject(forKey: safeLaunchKey)
-    }
+    // X3: disarmSafeLaunch() was removed — dead code with no callers.
 }
 
 // MARK: - Pending install context (F3/F2 seam)

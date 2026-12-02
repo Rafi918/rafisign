@@ -125,6 +125,11 @@ final class RafiSignInstallConfirmer: ObservableObject {
 
     func confirm(_ report: RafiSignPreInstallReport) async -> Bool {
         await withCheckedContinuation { continuation in
+            // C2: never overwrite an unresolved continuation — a card
+            // dismissed without resolve (or a second confirm route)
+            // would leak it and hang that install forever. The stale
+            // card's answer is a refusal.
+            self.continuation?.resume(returning: false)
             self.continuation = continuation
             DispatchQueue.main.async { self.current = report }
         }

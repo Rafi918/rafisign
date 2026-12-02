@@ -93,7 +93,10 @@ enum RafiSignSnapshots {
             return nil
         }
         let stamp = DateFormatter()
-        stamp.dateFormat = "yyyyMMdd-HHmm"
+        // W8: second resolution — minute-resolution names collided
+        // for two snapshots inside one minute and the second copy
+        // failed into the existing directory.
+        stamp.dateFormat = "yyyyMMdd-HHmmss"
         let dir = RafiSignPaths.snapshotsDir
             .appendingPathComponent(bundleID, isDirectory: true)
             .appendingPathComponent(stamp.string(from: Date()), isDirectory: true)
@@ -148,19 +151,35 @@ enum RafiSignSnapshots {
 
     /// Restore: snapshot the CURRENT state first (so the restore is
     /// reversible), then put the snapshot's containers back.
+    /// W8: the safety snapshot is a hard precondition — if it fails,
+    /// the restore does NOT run (batch 1 deleted the live container
+    /// anyway). Each container is staged beside its live folder and
+    /// swapped in only once the copy is complete, so a failed copy
+    /// leaves the live data untouched.
     @discardableResult
     static func restore(_ snapshot: RafiSignSnapshot, into app: LCAppModel) -> Bool {
         guard app.appInfo.bundleIdentifier() == snapshot.bundleID else { return false }
-        createSnapshot(of: app)
+        guard createSnapshot(of: app) != nil else {
+            RafiSignHistory.record(kind: "snapshot", outcome: "refused",
+                                   detail: "restore \(snapshot.bundleID): safety snapshot failed, restore aborted")
+            return false
+        }
         let fm = FileManager.default
         do {
             for container in app.appInfo.containers where snapshot.containerFolders.contains(container.folderName) {
                 let source = snapshot.directory.appendingPathComponent(container.folderName, isDirectory: true)
                 guard fm.fileExists(atPath: source.path) else { continue }
-                if fm.fileExists(atPath: container.containerURL.path) {
-                    try fm.removeItem(at: container.containerURL)
+                let live = container.containerURL
+                let staging = live.deletingLastPathComponent()
+                    .appendingPathComponent(live.lastPathComponent + ".rafisign-staging", isDirectory: true)
+                if fm.fileExists(atPath: staging.path) {
+                    try fm.removeItem(at: staging)
                 }
-                try fm.copyItem(at: source, to: container.containerURL)
+                try fm.copyItem(at: source, to: staging)
+                if fm.fileExists(atPath: live.path) {
+                    try fm.removeItem(at: live)
+                }
+                try fm.moveItem(at: staging, to: live)
             }
         } catch {
             RafiSignHistory.record(kind: "snapshot", outcome: "failed", detail: "restore \(snapshot.bundleID): \(error.localizedDescription)")

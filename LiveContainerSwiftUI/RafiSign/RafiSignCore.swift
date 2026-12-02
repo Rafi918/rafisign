@@ -162,6 +162,10 @@ struct RafiSignHistoryEntry {
 enum RafiSignHistory {
     static let key = "RafiSignRepairHistory"
     private static let maxEntries = 400
+    /// X4: record() is a read-modify-write over shared defaults;
+    /// interleaved writers (watchdog, UI, background) could drop each
+    /// other's entries. Serialise it.
+    private static let recordLock = NSLock()
 
     static func all() -> [RafiSignHistoryEntry] {
         let raw = UserDefaults.standard.array(forKey: key) as? [[String: Any]] ?? []
@@ -169,6 +173,8 @@ enum RafiSignHistory {
     }
 
     static func record(kind: String, outcome: String, errorClass: RafiSignErrorClass? = nil, detail: String) {
+        recordLock.lock()
+        defer { recordLock.unlock() }
         var entries = UserDefaults.standard.array(forKey: key) as? [[String: Any]] ?? []
         let entry = RafiSignHistoryEntry(kind: kind, outcome: outcome, errorClass: errorClass?.rawValue, detail: detail)
         entries.append(entry.dict)
@@ -211,8 +217,12 @@ enum RafiSignHistory {
     }
 
     static func budgetDecision() -> BudgetDecision {
-        if all().contains(where: { $0.errorClass == RafiSignErrorClass.accountLocked.rawValue }) &&
-            (lastAutomatedAttempt()?.errorClass == RafiSignErrorClass.accountLocked.rawValue) {
+        // W7: a −20209 account lock is TERMINAL (H2) wherever it was
+        // recorded — any kind, not only as the most recent refresh
+        // attempt — and it holds until a VERIFIED success postdates
+        // it. Checked first, ahead of the daily cap.
+        if let lock = all().last(where: { $0.errorClass == RafiSignErrorClass.accountLocked.rawValue }),
+           (lastVerifiedRefresh ?? .distantPast) <= lock.ts {
             return .accountLockedStop
         }
         if automatedAttemptsToday().count >= budgetDailyCap {
@@ -223,19 +233,30 @@ enum RafiSignHistory {
             if since < budgetMinSpacing {
                 return .tooSoon(sinceLast: since)
             }
-            if let raw = last.errorClass, let cls = RafiSignErrorClass(rawValue: raw), classIsStopped(cls) {
-                return .classStopped(cls)
-            }
+        }
+        // W7: the same-class stop is evaluated for the class of the
+        // last FAILED attempt — an intervening attempt of another
+        // class must not lift a stop that is still in force — and a
+        // later verified success clears it.
+        if let lastFail = all().last(where: { $0.kind == "refresh-attempt" && $0.outcome == "failed" }),
+           let raw = lastFail.errorClass, let cls = RafiSignErrorClass(rawValue: raw),
+           classIsStopped(cls),
+           (lastVerifiedRefresh ?? .distantPast) <= lastFail.ts {
+            return .classStopped(cls)
         }
         return .allowed
     }
 
     static func recordRefreshAttempt(outcome: String, errorClass: RafiSignErrorClass? = nil, detail: String) {
         record(kind: "refresh-attempt", outcome: outcome, errorClass: errorClass, detail: detail)
+        // W3: only a VERIFIED success ("ok" — the expiry provably
+        // moved) earns the success counter and the verified stamp.
+        // "unverified" attempts are recorded for the budget's sake but
+        // move neither counter and never calm the ladder.
         if outcome == "ok" {
             RafiSignStats.bump("refreshSuccess")
             UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "RafiSignLastVerifiedRefresh")
-        } else {
+        } else if outcome == "failed" {
             RafiSignStats.bump("refreshFail")
         }
     }

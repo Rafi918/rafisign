@@ -22,7 +22,12 @@ enum RafiSignQuickActions {
         var components = URLComponents()
         components.scheme = "livecontainer"
         components.host = "livecontainer-launch"
-        components.queryItems = [URLQueryItem(name: "bundle-name", value: relative)]
+        // RafiSign batch 2 (B2-12): quick actions are shortcuts —
+        // the guest opens already fullscreen, no window stage.
+        components.queryItems = [
+            URLQueryItem(name: "bundle-name", value: relative),
+            URLQueryItem(name: "rafisign-fullscreen", value: "1"),
+        ]
         return components.url
     }
 

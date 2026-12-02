@@ -17,12 +17,17 @@ struct RafiSignRepairView: View {
     @State private var diagnosticText: String = ""
     @State private var refreshing = false
     @State private var sharingDiagnostic = false
+    @State private var guestCertStatus: RafiSignGuestCert.Status?
+    @State private var guestCertMessage: String?
+    @State private var guestCertBusy = false
+    @State private var guidanceNeeded = false
 
     private var apps: [LCAppModel] { sharedModel.apps + sharedModel.hiddenApps }
 
     var body: some View {
         List {
             statusSection
+            guestCertSection
             handoverSection
             guardSection
             failureSection
@@ -30,12 +35,18 @@ struct RafiSignRepairView: View {
             compatSuggestionSection
             multitaskSection
             updatesSection
+            tourSection
             exportSection
         }
         .navigationTitle("إصلاح")
         .onAppear {
             report = RafiSignHealth.evaluate(apps: apps)
             diagnosticText = RafiSignDiagnostic.buildText(apps: apps)
+            guestCertStatus = RafiSignGuestCert.status()
+            guidanceNeeded = RafiSignGuestCert.guidanceNeeded
+            RafiSignGuestCert.refreshValidation {
+                guestCertStatus = RafiSignGuestCert.status()
+            }
         }
     }
 
@@ -73,6 +84,66 @@ struct RafiSignRepairView: View {
         }
     }
 
+    // MARK: Guest-signing certificate record (B2-1)
+
+    /// The record heals itself at every launch (RafiSignGuestCert);
+    /// this section is the manual override + the before/after proof,
+    /// and the one place the sign-in-once guidance appears when the
+    /// keychain holds no certificate to import.
+    private var guestCertSection: some View {
+        Section(header: Text("شهادة توقيع الضيوف")) {
+            if let status = guestCertStatus {
+                if let updatedAt = status.updatedAt {
+                    Text("آخر تحديث لسجل الشهادة: \(updatedAt.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                } else {
+                    Text("سجل الشهادة ما بيه تاريخ تحديث")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                if let issue = status.issue {
+                    Label(issue, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                } else {
+                    Label("سجل الشهادة حديث ومواكب توقيع التطبيق", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                }
+            }
+            if guidanceNeeded {
+                Text("SideStore المدمج بعد ما عنده شهادة محفوظة — افتحه وسجّل دخولك مرة وحدة، وبعدها التطبيق يحدّث سجل الشهادة وحدُه بكل تشغيل")
+                    .font(.footnote)
+                Button("فهمت") {
+                    RafiSignGuestCert.clearGuidance()
+                    guidanceNeeded = false
+                }
+                .font(.footnote)
+            }
+            Button {
+                guestCertBusy = true
+                RafiSignGuestCert.reimportFromSideStore { outcome in
+                    guestCertStatus = outcome.after
+                    guidanceNeeded = RafiSignGuestCert.guidanceNeeded
+                    diagnosticText = RafiSignDiagnostic.buildText(apps: apps)
+                    if outcome.succeeded {
+                        guestCertMessage = "\(outcome.message) (قبل: \(guestCertDateText(outcome.before.updatedAt)) — بعد: \(guestCertDateText(outcome.after.updatedAt)))"
+                    } else {
+                        guestCertMessage = outcome.message
+                    }
+                    guestCertBusy = false
+                }
+            } label: {
+                Label("حدّث شهادة توقيع الضيوف", systemImage: "key")
+            }
+            .disabled(guestCertBusy)
+            if let guestCertMessage {
+                Text(guestCertMessage).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func guestCertDateText(_ date: Date?) -> String {
+        date?.formatted(date: .abbreviated, time: .shortened) ?? "بدون تاريخ"
+    }
+
     // MARK: Handover state
 
     private var handoverSection: some View {
@@ -80,6 +151,11 @@ struct RafiSignRepairView: View {
             switch report?.handoverState ?? "none" {
             case "imported":
                 Label("انزرع دخولك من التثبيت — ما تحتاج تسجّل مرة ثانية", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+            case "session-live":
+                // M1: a tombstone from an old import attempt must not
+                // cry wolf over a session that is alive and working.
+                Label("دخولك شغّال — ما تحتاج تسجّل مرة ثانية", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green)
             case let state where state.hasPrefix("failed:"):
                 Label("زرع الدخول ما اكتمل (\(state.dropFirst("failed:".count))) — افتح SideStore وسجّل دخولك مرة وحدة من هناك", systemImage: "exclamationmark.triangle")
@@ -236,6 +312,23 @@ struct RafiSignRepairView: View {
             }
             Button("دوّر تحديثات") {
                 Task { _ = await RafiSignUpdates.checkForOffers(apps: apps) }
+            }
+        }
+    }
+
+    // MARK: Apps tour replay (pass 2c)
+
+    /// The tour shows itself once, on the first entry to the apps
+    /// tab. This row is the support path for a student who skipped
+    /// it or never saw it: clear the one-time flag, replay it, and
+    /// take him straight to the apps tab where it plays.
+    private var tourSection: some View {
+        Section(header: Text("شرح التطبيقات")) {
+            Text("الشرح يطلع وحده أول مرة تدخل لصفحة التطبيقات — من هنا تكدر تعيده إلك أو توريه لطالب")
+                .font(.footnote).foregroundStyle(.secondary)
+            Button("إعادة شرح التطبيقات") {
+                RafiSignAppsTour.requestReplay()
+                sharedModel.selectedTab = .apps
             }
         }
     }

@@ -18,11 +18,16 @@ struct RafiSignStatusHeader: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // F0 slot indicator (rule 5): the account's 3 standalone
-            // slots, counted only from what is actually installed.
+            // M2: this counts routing pins whose app is present as a
+            // guest — it is NOT the account's standalone slot usage.
+            // Standalone installs live outside the container and
+            // cannot be enumerated from inside it (the host itself
+            // never appears in the guest list), so the batch-1
+            // "external slots n/3" label claimed a measurement this
+            // code cannot make.
             let installed = Set(apps.compactMap { $0.appInfo.bundleIdentifier() })
             let used = RafiSignStandalonePins.externalSlotsUsed(installedBundleIDs: installed)
-            Text("الخانات الخارجية: \(used)/٣")
+            Text("تطبيقات مربوطة بخانات التوجيه: \(used)")
                 .font(.caption).foregroundStyle(.secondary)
 
             if let report, let days = report.daysRemaining {

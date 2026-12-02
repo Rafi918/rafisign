@@ -27,6 +27,7 @@
 @property(nonatomic) NSString *sceneID;
 @property(nonatomic) NSExtension* extension;
 @property(nonatomic) bool isAppTerminationCleanUpCalled;
+@property(nonatomic) bool isLaunchCancelled;
 @end
 
 @implementation AppSceneViewController
@@ -105,11 +106,28 @@
             [MultitaskManager registerMultitaskContainerWithContainer:self.dataUUID];
             self.identifier = identifier;
             self.pid = [self.extension pidForRequestIdentifier:self.identifier];
+            if(self.isLaunchCancelled) {
+                // RafiSign batch 2 (B2-10): the window was closed
+                // while the extension was still starting. Kill the
+                // guest now that it exists and run the normal exit
+                // cleanup (which also unregisters the container
+                // above) instead of presenting a scene whose window
+                // is already gone.
+                [self terminate];
+                [self appTerminationCleanUp];
+                return;
+            }
             [delegate appSceneVC:self didInitializeWithError:nil];
             dispatch_async(dispatch_get_main_queue(), ^{
                 [self setUpAppPresenter];
             });
         } else {
+            if(self.isLaunchCancelled) {
+                // RafiSign batch 2 (B2-10): closed while starting
+                // and the start failed too — the window is already
+                // gone, so don't surface an error alert from it.
+                return;
+            }
             NSError* error = [NSError errorWithDomain:@"LiveProcess" code:2 userInfo:@{NSLocalizedDescriptionKey: @"Failed to start app. Child process has unexpectedly crashed"}];
             [delegate appSceneVC:self didInitializeWithError:error];
         }
@@ -244,6 +262,15 @@
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             [self.extension _kill:SIGKILL];
         });
+    } else if(!self.identifier) {
+        // RafiSign batch 2 (B2-10): no process exists yet — the
+        // extension request is still in flight. Flag it so the
+        // completion handler kills the guest the moment it starts
+        // instead of letting it run invisibly behind a closed
+        // window. (Once an identifier exists the guest either is
+        // running, handled above, or already exited, where there
+        // is nothing to cancel.)
+        self.isLaunchCancelled = YES;
     }
 }
 

@@ -222,7 +222,17 @@ class LCAppModel: ObservableObject, Hashable {
     }
     
     // You should let LCAppModel.runApp to decide whether to run in multitask mode, but you may override the multitask parameter if necessary
-    func runApp(multitask: Bool? = nil, containerFolderName : String? = nil, bundleIdOverride : String? = nil, urlStr : String? = nil, forceJIT: Bool? = nil) async throws{
+    func runApp(multitask: Bool? = nil, containerFolderName : String? = nil, bundleIdOverride : String? = nil, urlStr : String? = nil, forceJIT: Bool? = nil, fullscreen: Bool? = nil, isAutoRelaunch: Bool = false) async throws{
+        // RafiSign batch 2 (pass 2b): a launch the user asked for
+        // clears this app's auto-relaunch ledger — the bound in
+        // MultitaskRelaunchManager limits AUTOMATIC relaunches
+        // only. The manager's own relaunch passes isAutoRelaunch
+        // so it does not erase the stamp it just claimed. The
+        // ledger key is the relative bundle path, the same string
+        // the manager is called with.
+        if !isAutoRelaunch, let relaunchLedgerID = appInfo.relativeBundlePath {
+            MultitaskRelaunchManager.noteManualLaunch(bundleId: relaunchLedgerID)
+        }
         if isAppRunning {
             return
         }
@@ -253,11 +263,11 @@ class LCAppModel: ObservableObject, Hashable {
         if multitask, let capsBundleID = appInfo.bundleIdentifier() {
             switch RafiSignMultitaskCaps.checkLaunch(bundleID: capsBundleID) {
             case .allow:
-                if let currentDataFolder {
-                    RafiSignMultitaskCaps.noteLaunched(bundleID: capsBundleID,
-                                                        relativePath: appInfo.relativeBundlePath ?? "",
-                                                        dataUUID: currentDataFolder)
-                }
+                // W4: the ledger entry is written at the launch
+                // SUCCESS point below, not here — a launch that then
+                // fails (e.g. JIT-less signing) must not consume a
+                // slot or count as a stage death.
+                break
             case .multitaskOffByDefault:
                 RafiSignCapGate.shared.notice = "تعدد المهام مطفي على جهازك افتراضياً (ذاكرته محدودة) — تكدر تشغّله من شاشة الإصلاح إذا تريد"
                 return
@@ -269,7 +279,7 @@ class LCAppModel: ObservableObject, Hashable {
                     oldest: oldest,
                     cap: RafiSignMultitaskCaps.effectiveCap,
                     relaunch: {
-                        Task { try? await model.runApp(multitask: true, containerFolderName: containerFolderName, bundleIdOverride: bundleIdOverride, urlStr: urlStr, forceJIT: forceJIT) }
+                        Task { try? await model.runApp(multitask: true, containerFolderName: containerFolderName, bundleIdOverride: bundleIdOverride, urlStr: urlStr, forceJIT: forceJIT, fullscreen: fullscreen) }
                     })
                 return
             }
@@ -370,6 +380,20 @@ class LCAppModel: ObservableObject, Hashable {
         if let urlStr {
             UserDefaults.standard.setValue(urlStr, forKey: "launchAppUrlScheme")
         }
+        // RafiSign batch 2 (B2-12): one-shot fullscreen request for
+        // shortcut launches, transported like "selected" above and
+        // consumed (read + removed) by LCUtils.launchMultitaskGuestApp.
+        // Written on every launch — set only when this launch really
+        // goes multitask (a classic launch never reaches the consumer
+        // and must not leave it behind for the next windowed launch),
+        // cleared otherwise — so an in-app tap can never inherit it.
+        // Under the native-window mode (B2-13) the consumer simply
+        // drops it: a native scene is full-screen from creation.
+        if fullscreen == true && multitask {
+            UserDefaults.standard.set(true, forKey: "LCLaunchFullscreenOnce")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "LCLaunchFullscreenOnce")
+        }
         UserDefaults.standard.set(uiSelectedContainer?.folderName, forKey: "selectedContainer")
         
         var jitNeeded = appInfo.isJITNeeded || appInfo.is32bit
@@ -420,6 +444,15 @@ class LCAppModel: ObservableObject, Hashable {
             LCSharedUtils.launchToGuestApp(withClassicMode: classicMode)
         }
         
+        // RafiSign batch 2 (W4): the launch succeeded — every throw
+        // above skips this point. Only now does the guest take its
+        // multitask ledger slot.
+        if multitask, let currentDataFolder, let capsBundleID = appInfo.bundleIdentifier() {
+            RafiSignMultitaskCaps.noteLaunched(bundleID: capsBundleID,
+                                               relativePath: appInfo.relativeBundlePath ?? "",
+                                               dataUUID: currentDataFolder)
+        }
+
         // Record the launch time
         appInfo.lastLaunched = Date()
 

@@ -45,6 +45,11 @@ struct MultitaskAppInfo {
 @available(iOS 16.1, *)
 struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
     @Binding var show: Bool
+    // RafiSign batch 2 (pass 2b): set ONLY by the coordinator's exit
+    // callback, so the parent view can tell a genuine guest
+    // self-exit apart from the other paths that clear show (scene
+    // disconnect, caps eviction).
+    @Binding var guestExited: Bool
     let bundleId: String
     let dataUUID: String
     let initSize: CGSize
@@ -101,6 +106,13 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
     
     func makeCoordinator() -> Coordinator {
         Coordinator(onAppInitialize: onAppInitialize, onExit: {
+            // RafiSign batch 2 (W4): a clean exit frees the guest's
+            // multitask ledger slot — without this the ledger only
+            // ever grew, and every leftover was later presumed jetsam.
+            RafiSignMultitaskCaps.noteExited(dataUUID: dataUUID)
+            // Pass 2b: mark WHY show is clearing — this callback is
+            // the one path that means the guest ended itself.
+            guestExited = true
             show = false
         })
     }
@@ -116,6 +128,18 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
             }
         }
     }
+
+    static func dismantleUIViewController(_ uiViewController: UIViewController, coordinator: Coordinator) {
+        // RafiSign batch 2 (B2-10): updateUIViewController is not
+        // guaranteed to run before the representable leaves the
+        // hierarchy, so a guest whose window was removed by a
+        // re-render (close, cap eviction) could keep running with
+        // no window. Terminate here, where removal is certain —
+        // and thanks to the launch-cancellation flag this also
+        // cancels a start that is still in flight. For an
+        // already-dead guest terminate() is a no-op.
+        (uiViewController as? AppSceneViewController)?.terminate()
+    }
 }
 
 @available(iOS 16.1, *)
@@ -126,6 +150,9 @@ struct MultitaskAppWindow: View {
     @State var errorMessage: String? = nil
     @State private var hasScheduledAutoClose = false
     @State private var didRequestManualClose = false
+    // RafiSign batch 2 (pass 2b): true only when the guest process
+    // itself exited (see AppSceneViewSwiftUI.guestExited).
+    @State private var guestDidExit = false
     @EnvironmentObject var sceneDelegate: SceneDelegate
     @Environment(\.openWindow) var openWindow
     @AppStorage("LCMultitaskMode", store: LCUtils.appGroupUserDefault) var multitaskMode: MultitaskMode = .virtualWindow
@@ -142,7 +169,7 @@ struct MultitaskAppWindow: View {
         let isVirtualWindowMode = multitaskMode == .virtualWindow
         if show, let appInfo {
             GeometryReader { geometry in
-                AppSceneViewSwiftUI(show: $show, bundleId: appInfo.bundleId, dataUUID: appInfo.dataUUID, initSize: geometry.size,
+                AppSceneViewSwiftUI(show: $show, guestExited: $guestDidExit, bundleId: appInfo.bundleId, dataUUID: appInfo.dataUUID, initSize: geometry.size,
                                     onAppInitialize: { pid, error in
                     DispatchQueue.main.async {
                         if error == nil {
@@ -161,6 +188,9 @@ struct MultitaskAppWindow: View {
             .navigationTitle(Text("\(appInfo.displayName) - \(String(pid))"))
             .onReceive(pub) { out in
                 if let scene1 = sceneDelegate.window?.windowScene, let scene2 = out.object as? UIWindowScene, scene1 == scene2 {
+                    // RafiSign batch 2 (W4): scene disconnect is also
+                    // a clean exit for the multitask ledger.
+                    RafiSignMultitaskCaps.noteExited(dataUUID: appInfo.dataUUID)
                     show = false
                 }
             }
@@ -173,12 +203,30 @@ struct MultitaskAppWindow: View {
                 }
             }
             
-        } else if skipTerminatedScreen && isVirtualWindowMode, appInfo != nil {
+        } else if skipTerminatedScreen, appInfo != nil {
+            // RafiSign batch 2 (pass 2b): this branch used to require
+            // virtual-window mode, so under the native-window default
+            // (B2-13) a self-exiting guest fell through to the
+            // terminated label with no auto-relaunch — the B2-9 cure
+            // never reached native mode. Native scenes now take the
+            // branch too: the scene destroys itself and the manager
+            // relaunches, exactly as in virtual mode. The body below
+            // is the pre-pass one untouched except for the relaunch
+            // condition; only the relaunch is gated per mode. In
+            // native mode a relaunch requires guestDidExit, because
+            // show also clears on a scene disconnect (the user
+            // swiped the card away — a manual close) and on a caps
+            // eviction, and neither is the guest asking to return.
             Color.clear
                 .ignoresSafeArea(.all, edges: .all)
                 .onAppear {
                     guard !didRequestManualClose else { return }
-                    if let appInfo {
+                    // Pass 2b: virtual mode relaunches on any
+                    // show=false, as before. Native mode relaunches
+                    // only on a genuine guest self-exit (guestDidExit)
+                    // — a scene disconnect or caps eviction also
+                    // clears show but is not the guest returning.
+                    if isVirtualWindowMode || guestDidExit, let appInfo {
                         MultitaskRelaunchManager.scheduleRelaunchIfNeeded(bundleId: appInfo.bundleId, dataUUID: appInfo.dataUUID, isManualTermination: false)
                     }
                     if !hasScheduledAutoClose {
@@ -245,20 +293,79 @@ class MultitaskRelaunchManager: NSObject {
     
     static func scheduleRelaunchIfNeeded(bundleId: String, dataUUID: String, isManualTermination: Bool) {
         let defaults = LCUtils.appGroupUserDefault
-        let multitaskMode = MultitaskMode(rawValue: defaults.integer(forKey: "LCMultitaskMode")) ?? .virtualWindow
+        // RafiSign batch 2 (pass 2b): the virtualWindow-only mode
+        // guard is gone — native scenes relaunch through this same
+        // manager, and relaunchApp's runApp routes by whatever mode
+        // is current when the relaunch fires.
         guard defaults.bool(forKey: "LCSkipTerminatedScreen"),
               defaults.bool(forKey: "LCRestartTerminatedApp"),
-              multitaskMode == .virtualWindow,
               !isManualTermination else { return }
-        
+
         let key = "\(bundleId)#\(dataUUID)"
         guard markPendingIfNeeded(key: key) else { return }
-        
+
+        // Pass 2b: the shared bound. One stamp per committed
+        // automatic relaunch, whichever mode asked for it.
+        guard claimRelaunchSlot(bundleId: bundleId) else {
+            clearPending(key: key)
+            RafiSignHistory.record(kind: "auto-relaunch", outcome: "refused",
+                                   detail: "bound reached for \(bundleId): \(relaunchMaxPerWindow) auto-relaunches within \(Int(relaunchWindow / 60)) min; guest left closed")
+            return
+        }
+
         Task {
             defer { clearPending(key: key) }
             try? await Task.sleep(nanoseconds: 500_000_000)
             await relaunchApp(bundleId: bundleId, dataUUID: dataUUID)
         }
+    }
+
+    // MARK: - RafiSign batch 2 (pass 2b): shared auto-relaunch bound
+
+    /// One ledger for BOTH window modes, keyed by the bundle id this
+    /// manager is called with (the guest's relative bundle path —
+    /// the same string lookupAppModel matches on). At most
+    /// `relaunchMaxPerWindow` automatic relaunches inside any
+    /// `relaunchWindow` seconds; beyond that the guest stays closed
+    /// and the refusal is recorded in the repair history. A guest
+    /// that restarts itself once (YTLite's first-run self-restart)
+    /// is unaffected; a crash loop is not resurrected forever —
+    /// previously there was no attempt counter at all. Manual
+    /// launches clear the ledger via noteManualLaunch, called from
+    /// LCAppModel.runApp for every launch that is not this
+    /// manager's own.
+    private static let relaunchLedgerKeyPrefix = "RafiSignAutoRelaunchLedger."
+    private static let relaunchWindow: TimeInterval = 600
+    private static let relaunchMaxPerWindow = 2
+    private static let ledgerLock = NSLock()
+
+    private static func ledgerKey(bundleId: String) -> String {
+        relaunchLedgerKeyPrefix + bundleId
+    }
+
+    /// Stamps one automatic relaunch for the app and returns true,
+    /// or returns false (stamping nothing) when the bound is hit.
+    /// Stamps older than the window are pruned on every call.
+    private static func claimRelaunchSlot(bundleId: String) -> Bool {
+        ledgerLock.lock()
+        defer { ledgerLock.unlock() }
+        let defaults = LCUtils.appGroupUserDefault
+        let key = ledgerKey(bundleId: bundleId)
+        let cutoff = Date().timeIntervalSince1970 - relaunchWindow
+        var stamps = (defaults.array(forKey: key) ?? []).compactMap { ($0 as? NSNumber)?.doubleValue }.filter { $0 > cutoff }
+        guard stamps.count < relaunchMaxPerWindow else { return false }
+        stamps.append(Date().timeIntervalSince1970)
+        defaults.set(stamps, forKey: key)
+        return true
+    }
+
+    /// A manual launch resets the app's bound: a launch the user
+    /// asked for is always allowed, and earlier automatic relaunches
+    /// stop counting against the app.
+    static func noteManualLaunch(bundleId: String) {
+        ledgerLock.lock()
+        defer { ledgerLock.unlock() }
+        LCUtils.appGroupUserDefault.removeObject(forKey: ledgerKey(bundleId: bundleId))
     }
     
     private static func markPendingIfNeeded(key: String) -> Bool {
@@ -285,7 +392,7 @@ class MultitaskRelaunchManager: NSObject {
         }
         
         do {
-            try await appModel.runApp(multitask: true, containerFolderName: dataUUID)
+            try await appModel.runApp(multitask: true, containerFolderName: dataUUID, isAutoRelaunch: true)
         } catch {
             print("Failed to restart \(bundleId): \(error)")
         }

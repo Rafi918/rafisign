@@ -77,6 +77,11 @@ static NSString *SeedPath(void) {
 
 #pragma mark - Keychain (KeychainAccess-compatible writes)
 
+/// W2: update-first, add only when missing — NEVER delete-then-add.
+/// The items written here may be the user's currently working session;
+/// a delete followed by a failed add (e.g. errSecInteractionNotAllowed
+/// on a locked background wake) would sign the user OUT. An update is
+/// atomic: the old value survives any failure.
 static OSStatus KeychainSetItem(NSString *key, NSData *value) {
     NSDictionary *query = @{
         (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
@@ -84,15 +89,22 @@ static OSStatus KeychainSetItem(NSString *key, NSData *value) {
         (__bridge id)kSecAttrAccount: key,
         (__bridge id)kSecAttrSynchronizable: (__bridge id)kSecAttrSynchronizableAny,
     };
-    SecItemDelete((__bridge CFDictionaryRef)query);
-    NSMutableDictionary *attrs = [query mutableCopy];
-    attrs[(__bridge id)kSecValueData] = value;
-    attrs[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlock;
-    attrs[(__bridge id)kSecAttrSynchronizable] = @YES;
-    return SecItemAdd((__bridge CFDictionaryRef)attrs, NULL);
+    NSDictionary *changes = @{
+        (__bridge id)kSecValueData: value,
+        (__bridge id)kSecAttrAccessible: (__bridge id)kSecAttrAccessibleAfterFirstUnlock,
+    };
+    OSStatus status = SecItemUpdate((__bridge CFDictionaryRef)query, (__bridge CFDictionaryRef)changes);
+    if (status == errSecItemNotFound) {
+        NSMutableDictionary *attrs = [query mutableCopy];
+        attrs[(__bridge id)kSecValueData] = value;
+        attrs[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlock;
+        attrs[(__bridge id)kSecAttrSynchronizable] = @YES;
+        status = SecItemAdd((__bridge CFDictionaryRef)attrs, NULL);
+    }
+    return status;
 }
 
-static NSString *KeychainGetString(NSString *key) {
+static NSData *KeychainGetData(NSString *key, OSStatus *outStatus) {
     NSDictionary *query = @{
         (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
         (__bridge id)kSecAttrService: kKeychainService,
@@ -103,11 +115,18 @@ static NSString *KeychainGetString(NSString *key) {
     };
     CFTypeRef result = NULL;
     OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
+    if (outStatus) {
+        *outStatus = status;
+    }
     if (status != errSecSuccess || !result) {
         return nil;
     }
-    NSData *data = (__bridge_transfer NSData *)result;
-    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    return (__bridge_transfer NSData *)result;
+}
+
+static NSString *KeychainGetString(NSString *key) {
+    NSData *data = KeychainGetData(key, NULL);
+    return data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
 }
 
 #pragma mark - CoreData team/account write
@@ -143,13 +162,39 @@ static NSManagedObjectModel *AltStoreModel(void) {
     return nil;
 }
 
-/// Writes the active Team + Account rows. Returns nil on success, or a
-/// short failure code (never seed content) for the tombstone.
-static NSString *WriteTeamAndAccount(NSDictionary *seed) {
+/// Seed fields are writer-produced, but a hand-planted or corrupted
+/// seed must fail safe, not raise: subscripting or messaging a
+/// non-string value throws (W10).
+static NSString *SeedString(NSDictionary *dict, NSString *key) {
+    id value = [dict isKindOfClass:NSDictionary.class] ? dict[key] : nil;
+    return [value isKindOfClass:NSString.class] ? value : nil;
+}
+
+/// Credential-free one-line rendering of an NSError: domain + code,
+/// plus the CoreData validation key when present (an attribute NAME —
+/// never a value, never seed content). W1: the real save error must
+/// reach the tombstone, or a device failure is undiagnosable forever.
+static NSString *ErrorDetail(NSError *error) {
+    if (!error) {
+        return @"";
+    }
+    NSString *detail = [NSString stringWithFormat:@"%@:%ld", error.domain, (long)error.code];
+    id validationKey = error.userInfo[NSValidationErrorKey];
+    if ([validationKey isKindOfClass:NSString.class]) {
+        detail = [detail stringByAppendingFormat:@" key=%@", validationKey];
+    }
+    return detail;
+}
+
+/// Opens the app's own store in a dedicated container (the guest's own
+/// stack may not be up yet at +load). Returns nil with a failure code
+/// (and the real error's detail) in the out parameters.
+static NSPersistentContainer *OpenStoreContainer(NSString **outFailure, NSString **outDetail) {
     NSURL *storeURL = DatabaseStoreURL();
     NSManagedObjectModel *model = AltStoreModel();
     if (!storeURL || !model) {
-        return @"store-unresolved";
+        if (outFailure) { *outFailure = @"store-unresolved"; }
+        return nil;
     }
     [NSFileManager.defaultManager createDirectoryAtURL:storeURL.URLByDeletingLastPathComponent
                            withIntermediateDirectories:YES attributes:nil error:nil];
@@ -166,75 +211,182 @@ static NSString *WriteTeamAndAccount(NSDictionary *seed) {
         loadError = error;
     }];
     if (loadError) {
-        return @"store-load-failed";
+        if (outFailure) { *outFailure = @"store-load-failed"; }
+        if (outDetail) { *outDetail = ErrorDetail(loadError); }
+        return nil;
+    }
+    return container;
+}
+
+/// Writes the active Team + Account rows. Returns nil on success, or a
+/// short failure code (never seed content) for the tombstone; the real
+/// error's detail (domain/code) rides in outDetail.
+static NSString *WriteTeamAndAccount(NSDictionary *seed, NSString **outDetail) {
+    NSString *openFailure = nil;
+    NSPersistentContainer *container = OpenStoreContainer(&openFailure, outDetail);
+    if (!container) {
+        return openFailure;
     }
 
-    NSDictionary *team = seed[@"team"];
-    NSString *teamID = team[@"identifier"];
-    NSString *email = seed[@"email"];
+    NSDictionary *team = [seed[@"team"] isKindOfClass:NSDictionary.class] ? seed[@"team"] : nil;
+    NSString *teamID = SeedString(team, @"identifier");
+    NSString *email = SeedString(seed, @"email");
     if (!teamID.length || !email.length) {
         return @"seed-incomplete";
     }
-    NSString *accountID = [seed[@"adsid"] length] ? seed[@"adsid"] : teamID;
-    int16_t teamType = [team[@"type"] isEqualToString:@"free"] ? 1 : ([team[@"type"] isEqualToString:@"paid"] ? 2 : 0);
+    NSString *adsid = SeedString(seed, @"adsid");
+    NSString *accountID = adsid.length ? adsid : teamID;
+    NSString *teamTypeString = SeedString(team, @"type");
+    int16_t teamType = [teamTypeString isEqualToString:@"free"] ? 1 : ([teamTypeString isEqualToString:@"paid"] ? 2 : 0);
 
     NSManagedObjectContext *ctx = container.newBackgroundContext;
     ctx.mergePolicy = NSMergeByPropertyObjectTrumpMergePolicy;
     __block NSString *failure = nil;
     [ctx performBlockAndWait:^{
+        // Fetch-or-insert the account. W1: a failed fetch must NOT be
+        // silently converted into an insert — with identifier-only
+        // uniqueness the phantom insert then fails the whole save.
+        NSError *fetchError = nil;
         NSManagedObject *account = nil;
         NSFetchRequest *accountFetch = [NSFetchRequest fetchRequestWithEntityName:@"Account"];
         accountFetch.predicate = [NSPredicate predicateWithFormat:@"identifier == %@", accountID];
-        account = [ctx executeFetchRequest:accountFetch error:nil].firstObject;
+        account = [ctx executeFetchRequest:accountFetch error:&fetchError].firstObject;
+        if (fetchError) {
+            failure = @"store-fetch-failed";
+            if (outDetail) { *outDetail = ErrorDetail(fetchError); }
+            return;
+        }
+        if (!account) {
+            // Fallback key (W1): the row the real sign-in wrote may
+            // carry its identifier in a different form than the seed's
+            // adsid; the account's own appleID is the stable join key.
+            // The adopted row's identifier is NOT rewritten.
+            NSFetchRequest *byEmail = [NSFetchRequest fetchRequestWithEntityName:@"Account"];
+            byEmail.predicate = [NSPredicate predicateWithFormat:@"appleID == %@", email];
+            account = [ctx executeFetchRequest:byEmail error:&fetchError].firstObject;
+            if (fetchError) {
+                failure = @"store-fetch-failed";
+                if (outDetail) { *outDetail = ErrorDetail(fetchError); }
+                return;
+            }
+        }
+        BOOL freshAccount = NO;
         if (!account) {
             account = [NSEntityDescription insertNewObjectForEntityForName:@"Account" inManagedObjectContext:ctx];
             [account setValue:accountID forKey:@"identifier"];
+            freshAccount = YES;
         }
         [account setValue:email forKey:@"appleID"];
         [account setValue:@YES forKey:@"isActiveAccount"];
-
-        NSFetchRequest *allAccounts = [NSFetchRequest fetchRequestWithEntityName:@"Account"];
-        allAccounts.predicate = [NSPredicate predicateWithFormat:@"identifier != %@", accountID];
-        for (NSManagedObject *other in [ctx executeFetchRequest:allAccounts error:nil]) {
-            [other setValue:@NO forKey:@"isActiveAccount"];
+        if (freshAccount) {
+            // W1: the real operation populates the name fields; a
+            // fresh insert leaving a non-optional field unset can
+            // never save. The seed carries no person name — empty
+            // strings, and only for attributes the model has.
+            NSDictionary *attributes = account.entity.attributesByName;
+            if (attributes[@"firstName"]) { [account setValue:@"" forKey:@"firstName"]; }
+            if (attributes[@"lastName"]) { [account setValue:@"" forKey:@"lastName"]; }
         }
 
         NSManagedObject *teamObject = nil;
         NSFetchRequest *teamFetch = [NSFetchRequest fetchRequestWithEntityName:@"Team"];
         teamFetch.predicate = [NSPredicate predicateWithFormat:@"identifier == %@", teamID];
-        teamObject = [ctx executeFetchRequest:teamFetch error:nil].firstObject;
+        teamObject = [ctx executeFetchRequest:teamFetch error:&fetchError].firstObject;
+        if (fetchError) {
+            failure = @"store-fetch-failed";
+            if (outDetail) { *outDetail = ErrorDetail(fetchError); }
+            return;
+        }
         if (!teamObject) {
             teamObject = [NSEntityDescription insertNewObjectForEntityForName:@"Team" inManagedObjectContext:ctx];
             [teamObject setValue:teamID forKey:@"identifier"];
         }
-        [teamObject setValue:(team[@"name"] ?: @"") forKey:@"name"];
+        [teamObject setValue:(SeedString(team, @"name") ?: @"") forKey:@"name"];
         [teamObject setValue:@(teamType) forKey:@"type"];
         [teamObject setValue:@YES forKey:@"isActiveTeam"];
         [teamObject setValue:account forKey:@"account"];
 
-        NSFetchRequest *allTeams = [NSFetchRequest fetchRequestWithEntityName:@"Team"];
-        allTeams.predicate = [NSPredicate predicateWithFormat:@"identifier != %@", teamID];
-        for (NSManagedObject *other in [ctx executeFetchRequest:allTeams error:nil]) {
-            [other setValue:@NO forKey:@"isActiveTeam"];
-        }
-
+        // Save OUR rows only. W1: deactivating every other row inside
+        // this same save makes the save validate legacy rows it never
+        // meant to write (a store inherited from a previous install
+        // can hold rows that are invalid under the current model) —
+        // the deactivate pass gets its own save below, and its failure
+        // cannot fail the import.
         NSError *saveError = nil;
         if (![ctx save:&saveError]) {
             failure = @"store-save-failed";
+            if (outDetail) { *outDetail = ErrorDetail(saveError); }
+            return;
+        }
+
+        // Deactivate-others, separately and non-fatally. Rows are
+        // excluded by object identity, not by identifier: an account
+        // adopted via the appleID fallback keeps its own identifier
+        // and must never deactivate itself.
+        NSError *otherError = nil;
+        NSArray *allAccounts = [ctx executeFetchRequest:[NSFetchRequest fetchRequestWithEntityName:@"Account"] error:&otherError];
+        if (!otherError) {
+            for (NSManagedObject *other in allAccounts) {
+                if (other != account) { [other setValue:@NO forKey:@"isActiveAccount"]; }
+            }
+        }
+        NSArray *allTeams = [ctx executeFetchRequest:[NSFetchRequest fetchRequestWithEntityName:@"Team"] error:&otherError];
+        if (!otherError) {
+            for (NSManagedObject *other in allTeams) {
+                if (other != teamObject) { [other setValue:@NO forKey:@"isActiveTeam"]; }
+            }
+        }
+        if (ctx.hasChanges) {
+            NSError *deactivateError = nil;
+            if (![ctx save:&deactivateError]) {
+                HandoverLog([NSString stringWithFormat:@"deactivate-others save failed (%@); import unaffected", ErrorDetail(deactivateError)]);
+                [ctx rollback];
+            }
         }
     }];
     return failure;
 }
 
+/// M3: reads back what WriteTeamAndAccount wrote, in a FRESH context
+/// over the committed store, so a half-written import cannot earn a
+/// receipt on the strength of its own in-memory objects.
+static BOOL VerifyTeamAndAccount(NSString *teamID, NSString *email) {
+    NSString *openFailure = nil;
+    NSString *openDetail = nil;
+    NSPersistentContainer *container = OpenStoreContainer(&openFailure, &openDetail);
+    if (!container) {
+        return NO;
+    }
+    NSManagedObjectContext *ctx = container.newBackgroundContext;
+    __block BOOL ok = NO;
+    [ctx performBlockAndWait:^{
+        NSFetchRequest *accountFetch = [NSFetchRequest fetchRequestWithEntityName:@"Account"];
+        accountFetch.predicate = [NSPredicate predicateWithFormat:@"appleID == %@ AND isActiveAccount == %@", email, @YES];
+        NSManagedObject *account = [ctx executeFetchRequest:accountFetch error:nil].firstObject;
+        NSFetchRequest *teamFetch = [NSFetchRequest fetchRequestWithEntityName:@"Team"];
+        teamFetch.predicate = [NSPredicate predicateWithFormat:@"identifier == %@ AND isActiveTeam == %@", teamID, @YES];
+        NSManagedObject *teamObject = [ctx executeFetchRequest:teamFetch error:nil].firstObject;
+        ok = account != nil && teamObject != nil && [teamObject valueForKey:@"account"] == account;
+    }];
+    return ok;
+}
+
 #pragma mark - Import
 
-static void Tombstone(NSString *runId, NSString *reason) {
+static void TombstoneDetailed(NSString *runId, NSString *reason, NSString *detail) {
+    NSMutableDictionary *entry = [@{@"runId": runId ?: @"", @"reason": reason ?: @"unknown",
+                                    @"at": @([[NSDate date] timeIntervalSince1970])} mutableCopy];
+    if (detail.length) {
+        entry[@"detail"] = detail;
+    }
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    [defaults setObject:@{@"runId": runId ?: @"", @"reason": reason ?: @"unknown",
-                          @"at": @([[NSDate date] timeIntervalSince1970])}
-                 forKey:kTombstoneKey];
+    [defaults setObject:entry forKey:kTombstoneKey];
     [defaults synchronize];
     HandoverLog([NSString stringWithFormat:@"import failed (%@); guided sign-in fallback applies", reason]);
+}
+
+static void Tombstone(NSString *runId, NSString *reason) {
+    TombstoneDetailed(runId, reason, nil);
 }
 
 void RafiBootHandoverImportIfNeeded(void) {
@@ -244,13 +396,18 @@ void RafiBootHandoverImportIfNeeded(void) {
         if (!data) {
             return; // No seed: the overwhelmingly common path.
         }
-        NSDictionary *seed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-        if (![seed isKindOfClass:NSDictionary.class] || ![seed[@"version"] isEqual:@"1"]) {
-            Tombstone(seed[@"runId"], @"bad-seed");
+        id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        // W10: extract the runId ONLY from a dictionary, and only when
+        // it is a string. Subscripting a non-dictionary here used to
+        // raise into the outer @catch — which only logs — leaving the
+        // seed in place to re-raise on every guest launch forever.
+        NSString *runId = SeedString([parsed isKindOfClass:NSDictionary.class] ? parsed : nil, @"runId") ?: @"";
+        if (![parsed isKindOfClass:NSDictionary.class] || ![[parsed objectForKey:@"version"] isEqual:@"1"]) {
+            Tombstone(runId, @"bad-seed");
             [NSFileManager.defaultManager removeItemAtPath:path error:nil];
             return;
         }
-        NSString *runId = seed[@"runId"] ?: @"";
+        NSDictionary *seed = parsed;
 
         NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
         NSDictionary *receipt = [defaults dictionaryForKey:kReceiptKey];
@@ -264,14 +421,17 @@ void RafiBootHandoverImportIfNeeded(void) {
             return;
         }
 
+        // W10: the time checks are NOT opt-in. A seed missing either
+        // field is malformed — treat it as expired, never as eternal.
+        NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
         NSTimeInterval createdAt = [seed[@"createdAt"] doubleValue];
-        if (createdAt > 0 && [[NSDate date] timeIntervalSince1970] - createdAt > kSeedTTL) {
+        if (createdAt <= 0 || now - createdAt > kSeedTTL) {
             Tombstone(runId, @"expired");
             [NSFileManager.defaultManager removeItemAtPath:path error:nil];
             return;
         }
         NSTimeInterval tokenExpires = [seed[@"tokenExpires"] doubleValue];
-        if (tokenExpires > 0 && tokenExpires < [[NSDate date] timeIntervalSince1970]) {
+        if (tokenExpires <= 0 || tokenExpires < now) {
             Tombstone(runId, @"token-expired");
             [NSFileManager.defaultManager removeItemAtPath:path error:nil];
             return;
@@ -279,8 +439,22 @@ void RafiBootHandoverImportIfNeeded(void) {
 
         // Account-mismatch refusal (SS3.2 step 2): never overwrite a
         // different account's session that is already on this device.
-        NSString *seedEmail = [seed[@"email"] lowercaseString];
-        NSString *existingEmail = [KeychainGetString(@"appleIDEmailAddress") lowercaseString];
+        // W2: the read is status-aware — on a locked background wake
+        // (errSecInteractionNotAllowed) the check cannot run at all,
+        // so bail out untouched: no tombstone, seed kept, retried on
+        // a later unlocked launch. Proceeding blind could overwrite a
+        // different account's live session.
+        NSString *seedEmail = [SeedString(seed, @"email") lowercaseString];
+        OSStatus existingStatus = errSecSuccess;
+        NSString *existingEmail = nil;
+        NSData *existingData = KeychainGetData(@"appleIDEmailAddress", &existingStatus);
+        if (existingData) {
+            existingEmail = [[[NSString alloc] initWithData:existingData encoding:NSUTF8StringEncoding] lowercaseString];
+        }
+        if (existingStatus == errSecInteractionNotAllowed) {
+            HandoverLog(@"keychain locked at +load; import deferred to a later launch");
+            return;
+        }
         if (existingEmail.length && seedEmail.length && ![existingEmail isEqualToString:seedEmail]) {
             Tombstone(runId, @"account-mismatch");
             [NSFileManager.defaultManager removeItemAtPath:path error:nil];
@@ -288,14 +462,22 @@ void RafiBootHandoverImportIfNeeded(void) {
         }
 
         // 1. Session into the keychain (no password — by design).
-        if (!seedEmail.length || ![seed[@"adsid"] length] || ![seed[@"xcodeToken"] length]) {
+        NSString *adsid = SeedString(seed, @"adsid");
+        NSString *xcodeToken = SeedString(seed, @"xcodeToken");
+        if (!seedEmail.length || !adsid.length || !xcodeToken.length) {
             Tombstone(runId, @"seed-incomplete");
             [NSFileManager.defaultManager removeItemAtPath:path error:nil];
             return;
         }
         OSStatus s1 = KeychainSetItem(@"appleIDEmailAddress", [seedEmail dataUsingEncoding:NSUTF8StringEncoding]);
-        OSStatus s2 = KeychainSetItem(@"appleIDAdsid", [seed[@"adsid"] dataUsingEncoding:NSUTF8StringEncoding]);
-        OSStatus s3 = KeychainSetItem(@"appleIDXcodeToken", [seed[@"xcodeToken"] dataUsingEncoding:NSUTF8StringEncoding]);
+        OSStatus s2 = KeychainSetItem(@"appleIDAdsid", [adsid dataUsingEncoding:NSUTF8StringEncoding]);
+        OSStatus s3 = KeychainSetItem(@"appleIDXcodeToken", [xcodeToken dataUsingEncoding:NSUTF8StringEncoding]);
+        if (s1 == errSecInteractionNotAllowed || s2 == errSecInteractionNotAllowed || s3 == errSecInteractionNotAllowed) {
+            // Locked mid-sequence: the update-first writes are atomic,
+            // so nothing was destroyed — defer, do not tombstone.
+            HandoverLog(@"keychain locked mid-import; deferred to a later launch");
+            return;
+        }
         if (s1 != errSecSuccess || s2 != errSecSuccess || s3 != errSecSuccess) {
             Tombstone(runId, @"keychain-write-failed");
             [NSFileManager.defaultManager removeItemAtPath:path error:nil];
@@ -303,9 +485,9 @@ void RafiBootHandoverImportIfNeeded(void) {
         }
 
         // 2. Certificate into the keychain.
-        NSDictionary *cert = seed[@"certificate"];
-        NSData *p12 = [[NSData alloc] initWithBase64EncodedString:cert[@"p12Base64"] ?: @"" options:0];
-        NSString *p12Password = cert[@"p12Password"] ?: @"";
+        NSDictionary *cert = [seed[@"certificate"] isKindOfClass:NSDictionary.class] ? seed[@"certificate"] : nil;
+        NSData *p12 = [[NSData alloc] initWithBase64EncodedString:SeedString(cert, @"p12Base64") ?: @"" options:0];
+        NSString *p12Password = SeedString(cert, @"p12Password") ?: @"";
         if (!p12.length) {
             Tombstone(runId, @"bad-certificate");
             [NSFileManager.defaultManager removeItemAtPath:path error:nil];
@@ -313,6 +495,10 @@ void RafiBootHandoverImportIfNeeded(void) {
         }
         OSStatus s4 = KeychainSetItem(@"signingCertificate", p12);
         OSStatus s5 = KeychainSetItem(@"signingCertificatePassword", [p12Password dataUsingEncoding:NSUTF8StringEncoding]);
+        if (s4 == errSecInteractionNotAllowed || s5 == errSecInteractionNotAllowed) {
+            HandoverLog(@"keychain locked mid-import; deferred to a later launch");
+            return;
+        }
         if (s4 != errSecSuccess || s5 != errSecSuccess) {
             Tombstone(runId, @"keychain-write-failed");
             [NSFileManager.defaultManager removeItemAtPath:path error:nil];
@@ -320,24 +506,31 @@ void RafiBootHandoverImportIfNeeded(void) {
         }
 
         // 3. Team + Account rows.
-        NSString *dbFailure = WriteTeamAndAccount(seed);
+        NSString *dbDetail = nil;
+        NSString *dbFailure = WriteTeamAndAccount(seed, &dbDetail);
         if (dbFailure) {
-            Tombstone(runId, dbFailure);
+            TombstoneDetailed(runId, dbFailure, dbDetail);
             [NSFileManager.defaultManager removeItemAtPath:path error:nil];
             return;
         }
 
         // 4. Anisette server assertion (guest defaults = this domain).
-        if ([seed[@"anisetteServer"] length]) {
-            [defaults setObject:seed[@"anisetteServer"] forKey:@"menuAnisetteURL"];
+        NSString *anisetteServer = SeedString(seed, @"anisetteServer");
+        if (anisetteServer.length) {
+            [defaults setObject:anisetteServer forKey:@"menuAnisetteURL"];
         }
 
         // 5. Verify against the stores just written (SS3.2 step 5):
-        // the session must read back as authenticated-shaped, and the
-        // keychain certificate must be present.
+        // M3 — check EVERYTHING the receipt claims: the session reads
+        // back, the keychain certificate is present, and the Team +
+        // Account rows read back committed in a fresh context.
+        NSDictionary *teamDict = [seed[@"team"] isKindOfClass:NSDictionary.class] ? seed[@"team"] : nil;
+        NSString *teamID = SeedString(teamDict, @"identifier") ?: @"";
         BOOL sessionOK = [KeychainGetString(@"appleIDEmailAddress") isEqualToString:seedEmail]
             && KeychainGetString(@"appleIDXcodeToken").length > 0;
-        if (!sessionOK) {
+        BOOL certOK = KeychainGetData(@"signingCertificate", NULL).length > 0;
+        BOOL rowsOK = VerifyTeamAndAccount(teamID, seedEmail);
+        if (!sessionOK || !certOK || !rowsOK) {
             Tombstone(runId, @"verify-failed");
             [NSFileManager.defaultManager removeItemAtPath:path error:nil];
             return;
@@ -347,7 +540,7 @@ void RafiBootHandoverImportIfNeeded(void) {
         // guest defaults: {runId, importedAt, team}.
         [defaults setObject:@{@"runId": runId,
                               @"importedAt": @([[NSDate date] timeIntervalSince1970]),
-                              @"team": seed[@"team"][@"identifier"] ?: @""}
+                              @"team": teamID}
                       forKey:kReceiptKey];
         [defaults synchronize];
         [NSFileManager.defaultManager removeItemAtPath:path error:nil];

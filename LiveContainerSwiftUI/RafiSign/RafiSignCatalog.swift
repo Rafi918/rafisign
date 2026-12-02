@@ -155,7 +155,18 @@ enum RafiSignCatalog {
         }
     }
 
+    /// X2: appearance-driven refetch throttle — the catalog view
+    /// calls this on every appearance, and batch 1 refetched all
+    /// three files every time. One fetch round per hour; the stamp is
+    /// written BEFORE fetching on purpose (unlike the self-update
+    /// check): the throttle's job here is to stop hammering, and the
+    /// cache stands whenever a fetch fails.
+    private static let remoteFetchKey = "RafiSignCatalogLastRemoteFetch"
+
     static func refreshFromRemote() async {
+        let now = Date().timeIntervalSince1970
+        if now - UserDefaults.standard.double(forKey: remoteFetchKey) < 3600 { return }
+        UserDefaults.standard.set(now, forKey: remoteFetchKey)
         await fetchSibling("catalog.json", cacheName: "catalog-cache.json", stampKey: stampKey)
         await fetchSibling("hub.json", cacheName: "hub-cache.json", stampKey: hubStampKey)
         await fetchSibling("caps.json", cacheName: "caps-cache.json", stampKey: capsStampKey)

@@ -319,25 +319,20 @@ struct LCSettingsView: View {
                     }
                 }
                 
+                // RafiSign batch 2 (pass 2d): the About section carries
+                // RAFI's credit only — the upstream author links
+                // (LiveContainer GitHub, khanhduytran0, Huge_Black) are
+                // removed from the user experience per the owner's
+                // order; upstream attribution remains in LICENSE.
                 Section {
                     HStack {
-                        Image("GitHub")
-                        Button("LiveContainer/LiveContainer") {
-                            openGitHub()
+                        Image(systemName: "globe")
+                        Button("dev-rafi.me") {
+                            openDevRafi()
                         }
                     }
-                    HStack {
-                        Image("Twitter")
-                        Button("khanhduytran0") {
-                            openTwitter()
-                        }
-                    }
-                    HStack {
-                        Image("GitHub")
-                        Button("Huge_Black") {
-                            openGitHub2()
-                        }
-                    }
+                    Text("© RAFI · dev-rafi.me")
+                        .foregroundStyle(.secondary)
                 } header: {
                     Text("lc.settings.about".loc)
                 } footer: {
@@ -500,16 +495,11 @@ struct LCSettingsView: View {
         }
     }
     
-    func openGitHub() {
-        UIApplication.shared.open(URL(string: "https://github.com/LiveContainer/LiveContainer")!)
-    }
-    
-    func openGitHub2() {
-        UIApplication.shared.open(URL(string: "https://github.com/hugeBlack")!)
-    }
-    
-    func openTwitter() {
-        UIApplication.shared.open(URL(string: "https://twitter.com/khanhduytran0")!)
+    // RafiSign batch 2 (pass 2d): the only outbound link in Settings
+    // is the owner's own site; the upstream openGitHub/openGitHub2/
+    // openTwitter helpers were removed with their About rows.
+    func openDevRafi() {
+        UIApplication.shared.open(URL(string: "https://dev-rafi.me")!)
     }
 
     func clearNotifications() {
