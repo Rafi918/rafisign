@@ -3,7 +3,9 @@ workflows:
     name: RafiSign Build
     instance_type: mac_mini_m2
     environment:
-      xcode: latest
+      # RafiSign batch 1 (spec-audit leftover): pin the Xcode version so a
+      # Codemagic image roll cannot silently change the build toolchain.
+      xcode: 27.2
       vars:
         scheme: LiveContainer
         archive_path: archive
@@ -35,7 +37,7 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
-      xcode: latest
+      xcode: 27.2
     scripts:
       - name: Install Rust + wasip1 target
         script: |

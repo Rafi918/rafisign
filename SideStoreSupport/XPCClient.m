@@ -19,6 +19,7 @@
 
 static LiveProcessSideStoreHandler* handler = nil;
 void installSideStoreHooks(void);
+void RafiBootHandoverImportIfNeeded(void);
 
 @implementation SideStoreClient
 
@@ -36,7 +37,12 @@ void installSideStoreHooks(void);
     if(!NSUserDefaults.isSideStore) return;
     
     installSideStoreHooks();
-    
+
+    // RafiSign batch 1: consume the RafiBoot single-sign-in seed, if one
+    // was planted at install time. Runs in the guest process (this +load
+    // is already gated on isSideStore above); a no-op without a seed.
+    RafiBootHandoverImportIfNeeded();
+
     if(!NSUserDefaults.isLiveProcess) return;
     
     handler = [PrivClass(LiveProcessSideStoreHandler) shared];

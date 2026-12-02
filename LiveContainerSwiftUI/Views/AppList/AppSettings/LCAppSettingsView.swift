@@ -47,6 +47,9 @@ struct LCAppSettingsView: View {
     
     var body: some View {
         Form {
+            // RafiSign batch 1: the guest panel (safe launch, visual
+            // hide, clones, snapshots, compat, Erosion card).
+            RafiSignGuestPanel(model: model)
             Section {
                 HStack {
                     Text("lc.appSettings.bundleId".loc)

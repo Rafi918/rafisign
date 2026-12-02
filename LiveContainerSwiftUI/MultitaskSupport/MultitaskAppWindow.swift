@@ -164,6 +164,14 @@ struct MultitaskAppWindow: View {
                     show = false
                 }
             }
+            // RafiSign batch 1 (SS2.8.8): cap eviction - the caps
+            // engine posts this with the dataUUID to close; show=false
+            // terminates the scene through the existing path above.
+            .onReceive(NotificationCenter.default.publisher(for: Notification.Name("RafiSignEvictMultitaskGuest"))) { note in
+                if (note.userInfo?["dataUUID"] as? String) == appInfo.dataUUID {
+                    show = false
+                }
+            }
             
         } else if skipTerminatedScreen && isVirtualWindowMode, appInfo != nil {
             Color.clear

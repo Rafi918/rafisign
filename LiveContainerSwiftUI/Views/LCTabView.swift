@@ -35,7 +35,15 @@ struct LCTabView: View {
                     Label("lc.tabView.apps".loc, systemImage: "square.stack.3d.up.fill")
                 }
                 .tag(LCTabIdentifier.apps)
-            if DataManager.shared.model.multiLCStatus != 2 {
+            // RafiSign batch 1 (F9): the curated catalog tab.
+            RafiSignCatalogView()
+                .tabItem {
+                    Label("الكتالوج", systemImage: "bag.fill")
+                }
+                .tag(LCTabIdentifier.catalog)
+            // RafiSign batch 1 (F6): the tweaks surface is a developer
+            // surface — hidden entirely in Friends Mode.
+            if DataManager.shared.model.multiLCStatus != 2 && !RafiSignMode.friendsModeEnabled {
                 LCTweaksView()
                     .tabItem{
                         Label("lc.tabView.tweaks".loc, systemImage: "wrench.and.screwdriver")
@@ -120,7 +128,7 @@ struct LCTabView: View {
                 sharedModel.selectedTab = .apps
                 break
             }
-            if url.scheme?.lowercased() == "sidestore" {
+            if url.scheme?.lowercased() == "sidestore" || url.scheme?.lowercased() == "rafisign" {
                 sharedModel.selectedTab = .apps
                 break
             }

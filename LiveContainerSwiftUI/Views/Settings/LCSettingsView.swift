@@ -83,7 +83,7 @@ struct LCSettingsView: View {
         NavigationView {
             Form {
                 Section {
-                    Text("RafiSign — رافي رعد (DEV RAFI) · dev-rafi.me")
+                    Text("RafiSign — RAFI · dev-rafi.me")
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                 }
@@ -92,6 +92,30 @@ struct LCSettingsView: View {
                         RafiSignGuideView()
                     } label: {
                         Text("دليل البداية والإصلاح")
+                    }
+                    // RafiSign batch 1: repair screen (M6), onboarding
+                    // (H6) and - Developer Mode only - profiles (F4).
+                    NavigationLink {
+                        RafiSignRepairView()
+                    } label: {
+                        Text("إصلاح")
+                    }
+                    NavigationLink {
+                        RafiSignOnboardingView()
+                    } label: {
+                        Text("البداية والإعداد")
+                    }
+                    if !RafiSignMode.friendsModeEnabled {
+                        NavigationLink {
+                            RafiSignProfilesView()
+                        } label: {
+                            Text("الحسابات")
+                        }
+                        NavigationLink {
+                            RafiSignPinsView()
+                        } label: {
+                            Text("الخانات الخارجية")
+                        }
                     }
                 }
                 if sharedModel.multiLCStatus != 2 {
@@ -324,7 +348,12 @@ struct LCSettingsView: View {
                     Text(LCUtils.getVersionInfo())
                         .foregroundStyle(.gray)
                         .onTapGesture(count: 5) {
-                            sharedModel.developerMode = true
+                            // RafiSign batch 1 (F6): the developer
+                            // gesture only exists on installs carrying
+                            // the project's developer marker.
+                            if RafiSignMode.hasDeveloperMarker {
+                                sharedModel.developerMode = true
+                            }
                         }
                 }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)

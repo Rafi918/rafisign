@@ -1,0 +1,342 @@
+//
+//  RafiSignCore.swift
+//  RafiSign batch 1 — shared foundations for the repair rope (M2/M3),
+//  the refresh budget (refresh-hardening H2), the stats footer (H7)
+//  and error classification (H3).
+//
+//  Everything here is deliberately boring: plain UserDefaults stores in
+//  the host's standard defaults, JSON files under Documents/RafiSign.
+//  No store in this file ever holds a credential, a token, or guest data
+//  (repair-rope §6.3 allowlist discipline applies to what we record).
+//
+
+import Foundation
+
+enum RafiSignPaths {
+    /// Documents/RafiSign — the one directory every RafiSign store lives in.
+    static var root: URL {
+        LCPath.docPath.appendingPathComponent("RafiSign", isDirectory: true)
+    }
+    static var snapshotsDir: URL { root.appendingPathComponent("Snapshots", isDirectory: true) }
+    static var profilesDir: URL { root.appendingPathComponent("Profiles", isDirectory: true) }
+    static var catalogDir: URL { root.appendingPathComponent("Catalog", isDirectory: true) }
+
+    static func ensureDirs() {
+        let fm = FileManager.default
+        for dir in [root, snapshotsDir, profilesDir, catalogDir] {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+    }
+
+    /// The guest SideStore preferences plist — the same file the phase-8
+    /// seed writes (RafiSignFirstRun). Host-side reads/writes only.
+    static var guestPreferencesURL: URL {
+        LCPath.docPath
+            .appendingPathComponent("SideStore/Library/Preferences", isDirectory: true)
+            .appendingPathComponent("com.SideStore.SideStore.plist")
+    }
+
+    static func readGuestPreferences() -> [String: Any] {
+        guard let data = try? Data(contentsOf: guestPreferencesURL),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        else { return [:] }
+        return plist
+    }
+
+    /// Atomic read-modify-write of the guest preferences plist, mirroring
+    /// the phase-8 seed's write path exactly.
+    static func mutateGuestPreferences(_ mutate: (inout [String: Any]) -> Void) {
+        var prefs = readGuestPreferences()
+        mutate(&prefs)
+        guard let data = try? PropertyListSerialization.data(fromPropertyList: prefs, format: .xml, options: 0) else { return }
+        try? FileManager.default.createDirectory(at: guestPreferencesURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: guestPreferencesURL, options: .atomic)
+    }
+}
+
+// MARK: - Error classification (refresh-hardening §2.3, repair-rope H3)
+
+enum RafiSignErrorClass: String {
+    case accountLocked = "account-locked"       // -20209 — terminal for automation
+    case rateLimited = "rate-limited"           // 429 / 503 / Apple throttling
+    case identityMismatch = "identity-mismatch" // -80045/-80046, GSA 401
+    case serverDown = "server-down"             // anisette server unreachable / 500
+    case pairing = "pairing"                    // pairing record missing/stale
+    case certificateState = "certificate-state" // 7460, expired/revoked cert
+    case network = "network"                    // generic connectivity
+    case unknown = "unknown"
+
+    /// The repair-rope §2 failure class this maps to, for the repair screen.
+    var ropeClass: String {
+        switch self {
+        case .identityMismatch: return "F1"
+        case .serverDown: return "F2"
+        case .pairing: return "F3"
+        case .certificateState: return "F8"
+        case .network: return "F9"
+        case .accountLocked, .rateLimited: return "F14"
+        case .unknown: return "F17"
+        }
+    }
+
+    /// Whether automation may retry after this class (refresh-hardening
+    /// §2.2/§2.3: two same-class failures stop automation for 6 hours;
+    /// an account lock stops it outright).
+    var automationMayRetry: Bool {
+        switch self {
+        case .accountLocked: return false
+        default: return true
+        }
+    }
+}
+
+enum RafiSignErrorClassifier {
+    static func classify(code: Int?, message: String) -> RafiSignErrorClass {
+        let text = message.lowercased()
+        if code == -20209 || text.contains("20209") || text.contains("account is locked") || text.contains("account locked") {
+            return .accountLocked
+        }
+        if code == -80045 || code == -80046 || text.contains("80045") || text.contains("80046") {
+            return .identityMismatch
+        }
+        if code == 7460 || text.contains("7460") {
+            return .certificateState
+        }
+        if text.contains("pairing") {
+            return .pairing
+        }
+        if code == 429 || code == 503 || text.contains("too many") || text.contains("rate limit") || text.contains("temporarily unavailable") {
+            return .rateLimited
+        }
+        if code == 401 || text.contains("unauthorized") {
+            return .identityMismatch
+        }
+        if code == 500 || text.contains("anisette") && (text.contains("fail") || text.contains("unreachable") || text.contains("could not")) {
+            return .serverDown
+        }
+        if text.contains("certificate") && (text.contains("expir") || text.contains("revok")) {
+            return .certificateState
+        }
+        if text.contains("internet") || text.contains("network") || text.contains("timed out") || text.contains("offline") {
+            return .network
+        }
+        return .unknown
+    }
+
+    static func classify(error: Error) -> RafiSignErrorClass {
+        let ns = error as NSError
+        return classify(code: ns.code, message: error.localizedDescription)
+    }
+}
+
+// MARK: - History store + refresh budget (repair-rope M3, hardening H2)
+
+/// One append-only record of something the repair system did or saw.
+/// Codable-by-dictionary so the store survives any single bad entry.
+struct RafiSignHistoryEntry {
+    var ts: Date
+    var kind: String          // refresh-attempt, refresh-success, guard-repair, signin, update, snapshot, clone, profile, handover
+    var outcome: String       // ok, failed, refused, info
+    var errorClass: String?   // RafiSignErrorClass raw value when outcome == failed
+    var detail: String        // short, credential-free
+
+    var dict: [String: Any] {
+        var d: [String: Any] = ["ts": ts.timeIntervalSince1970, "kind": kind, "outcome": outcome, "detail": detail]
+        if let errorClass { d["errorClass"] = errorClass }
+        return d
+    }
+
+    init(ts: Date = Date(), kind: String, outcome: String, errorClass: String? = nil, detail: String) {
+        self.ts = ts; self.kind = kind; self.outcome = outcome; self.errorClass = errorClass; self.detail = detail
+    }
+
+    init?(dict: [String: Any]) {
+        guard let ts = dict["ts"] as? Double, let kind = dict["kind"] as? String,
+              let outcome = dict["outcome"] as? String, let detail = dict["detail"] as? String else { return nil }
+        self.ts = Date(timeIntervalSince1970: ts)
+        self.kind = kind; self.outcome = outcome; self.detail = detail
+        self.errorClass = dict["errorClass"] as? String
+    }
+}
+
+enum RafiSignHistory {
+    static let key = "RafiSignRepairHistory"
+    private static let maxEntries = 400
+
+    static func all() -> [RafiSignHistoryEntry] {
+        let raw = UserDefaults.standard.array(forKey: key) as? [[String: Any]] ?? []
+        return raw.compactMap(RafiSignHistoryEntry.init(dict:))
+    }
+
+    static func record(kind: String, outcome: String, errorClass: RafiSignErrorClass? = nil, detail: String) {
+        var entries = UserDefaults.standard.array(forKey: key) as? [[String: Any]] ?? []
+        let entry = RafiSignHistoryEntry(kind: kind, outcome: outcome, errorClass: errorClass?.rawValue, detail: detail)
+        entries.append(entry.dict)
+        if entries.count > maxEntries { entries.removeFirst(entries.count - maxEntries) }
+        UserDefaults.standard.set(entries, forKey: key)
+    }
+
+    // MARK: Refresh budget (refresh-hardening §2.1: ONE counter for every
+    // automated attempt — watchdog, background and update windows alike.
+    // ≤3 automated attempts/day, ≥6h spacing, 1 per run; manual refreshes
+    // from inside SideStore never touch this counter.)
+
+    static let budgetDailyCap = 3
+    static let budgetMinSpacing: TimeInterval = 6 * 3600
+    static let sameClassStopWindow: TimeInterval = 6 * 3600
+
+    static func automatedAttemptsToday() -> [RafiSignHistoryEntry] {
+        let cal = Calendar.current
+        return all().filter { $0.kind == "refresh-attempt" && cal.isDateInToday($0.ts) }
+    }
+
+    static func lastAutomatedAttempt() -> RafiSignHistoryEntry? {
+        all().last { $0.kind == "refresh-attempt" }
+    }
+
+    /// Two failures of the same class inside the stop window halt
+    /// automation for that class until the window passes (§2.3).
+    static func classIsStopped(_ cls: RafiSignErrorClass) -> Bool {
+        let cutoff = Date().addingTimeInterval(-sameClassStopWindow)
+        let fails = all().filter { $0.kind == "refresh-attempt" && $0.outcome == "failed" && $0.errorClass == cls.rawValue && $0.ts > cutoff }
+        return fails.count >= 2
+    }
+
+    enum BudgetDecision {
+        case allowed
+        case dailyCapReached
+        case tooSoon(sinceLast: TimeInterval)
+        case classStopped(RafiSignErrorClass)
+        case accountLockedStop
+    }
+
+    static func budgetDecision() -> BudgetDecision {
+        if all().contains(where: { $0.errorClass == RafiSignErrorClass.accountLocked.rawValue }) &&
+            (lastAutomatedAttempt()?.errorClass == RafiSignErrorClass.accountLocked.rawValue) {
+            return .accountLockedStop
+        }
+        if automatedAttemptsToday().count >= budgetDailyCap {
+            return .dailyCapReached
+        }
+        if let last = lastAutomatedAttempt() {
+            let since = Date().timeIntervalSince(last.ts)
+            if since < budgetMinSpacing {
+                return .tooSoon(sinceLast: since)
+            }
+            if let raw = last.errorClass, let cls = RafiSignErrorClass(rawValue: raw), classIsStopped(cls) {
+                return .classStopped(cls)
+            }
+        }
+        return .allowed
+    }
+
+    static func recordRefreshAttempt(outcome: String, errorClass: RafiSignErrorClass? = nil, detail: String) {
+        record(kind: "refresh-attempt", outcome: outcome, errorClass: errorClass, detail: detail)
+        if outcome == "ok" {
+            RafiSignStats.bump("refreshSuccess")
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "RafiSignLastVerifiedRefresh")
+        } else {
+            RafiSignStats.bump("refreshFail")
+        }
+    }
+
+    static var lastVerifiedRefresh: Date? {
+        let t = UserDefaults.standard.double(forKey: "RafiSignLastVerifiedRefresh")
+        return t > 0 ? Date(timeIntervalSince1970: t) : nil
+    }
+}
+
+// MARK: - Stats counters (refresh-hardening §5.2 / H7 footer)
+
+enum RafiSignStats {
+    private static let key = "RafiSignStatsCounters"
+
+    static func bump(_ name: String) {
+        var counters = UserDefaults.standard.dictionary(forKey: key) as? [String: Int] ?? [:]
+        counters[name, default: 0] += 1
+        UserDefaults.standard.set(counters, forKey: key)
+    }
+
+    static func value(_ name: String) -> Int {
+        (UserDefaults.standard.dictionary(forKey: key) as? [String: Int])?[name] ?? 0
+    }
+
+    /// The exact footer format from refresh-hardening §5.2 — appended to
+    /// every diagnostic export (H7). Aggregate counts only, never content.
+    static func footer() -> String {
+        let refreshOK = value("refreshSuccess")
+        let refreshFail = value("refreshFail")
+        let installs = value("installs")
+        let snapshots = value("snapshots")
+        let clones = value("clones")
+        let days: Int = {
+            guard let first = RafiSignHistory.all().first else { return 0 }
+            return max(0, Calendar.current.dateComponents([.day], from: first.ts, to: Date()).day ?? 0)
+        }()
+        return "RAFISIGN-STATS v1 refresh-ok=\(refreshOK) refresh-fail=\(refreshFail) installs=\(installs) snapshots=\(snapshots) clones=\(clones) days=\(days)"
+    }
+}
+
+// MARK: - User overrides (repair-rope M2)
+
+/// A deliberate user deviation from a guarded value. Overrides are
+/// honoured by the guard, surfaced on the repair screen, and expire by
+/// the two-consecutive-launches rule (§4.2): an override whose value no
+/// longer matches reality on two launches in a row is dropped and the
+/// guarded value is restored.
+enum RafiSignOverrides {
+    static let key = "RafiSignUserOverrides"
+
+    struct Override {
+        var value: String
+        var setAt: Date
+        var mismatchedLaunches: Int
+    }
+
+    static func all() -> [String: Override] {
+        guard let raw = UserDefaults.standard.dictionary(forKey: key) as? [String: [String: Any]] else { return [:] }
+        var out: [String: Override] = [:]
+        for (k, v) in raw {
+            out[k] = Override(value: v["value"] as? String ?? "",
+                              setAt: Date(timeIntervalSince1970: v["setAt"] as? Double ?? 0),
+                              mismatchedLaunches: v["mismatchedLaunches"] as? Int ?? 0)
+        }
+        return out
+    }
+
+    static func set(_ settingKey: String, value: String) {
+        var raw = UserDefaults.standard.dictionary(forKey: key) as? [String: [String: Any]] ?? [:]
+        raw[settingKey] = ["value": value, "setAt": Date().timeIntervalSince1970, "mismatchedLaunches": 0]
+        UserDefaults.standard.set(raw, forKey: key)
+    }
+
+    static func clear(_ settingKey: String) {
+        var raw = UserDefaults.standard.dictionary(forKey: key) as? [String: [String: Any]] ?? [:]
+        raw.removeValue(forKey: settingKey)
+        UserDefaults.standard.set(raw, forKey: key)
+    }
+
+    /// Records one launch's comparison for an override. Returns true when
+    /// the override has now stood down (two consecutive mismatches).
+    @discardableResult
+    static func noteLaunchComparison(settingKey: String, currentValueMatchesOverride: Bool) -> Bool {
+        var raw = UserDefaults.standard.dictionary(forKey: key) as? [String: [String: Any]] ?? [:]
+        guard var entry = raw[settingKey] else { return false }
+        if currentValueMatchesOverride {
+            entry["mismatchedLaunches"] = 0
+            raw[settingKey] = entry
+            UserDefaults.standard.set(raw, forKey: key)
+            return false
+        }
+        let count = (entry["mismatchedLaunches"] as? Int ?? 0) + 1
+        if count >= 2 {
+            raw.removeValue(forKey: settingKey)
+            UserDefaults.standard.set(raw, forKey: key)
+            return true
+        }
+        entry["mismatchedLaunches"] = count
+        raw[settingKey] = entry
+        UserDefaults.standard.set(raw, forKey: key)
+        return false
+    }
+}

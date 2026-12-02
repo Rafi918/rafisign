@@ -20,6 +20,16 @@ func performIntentRefresh(identifier: String, mangledTypeName: String, intentPro
     }
 }
 
+/// RafiSign batch 1 (repair-rope M5): the public entry the host-side
+/// watchdog uses to trigger a refresh-all through the exact same path
+/// as the RefreshAllAppsIntent above. Added as a thin wrapper only —
+/// the upstream intent machinery below is untouched.
+@available(iOS 17.0, *)
+public func RafiSignRefreshAllApps() async throws {
+    let progress = Progress(totalUnitCount: 100)
+    try await performIntentRefresh(identifier: "RefreshAllAppsIntent", mangledTypeName: "9SideStore20RefreshAllAppsIntentV", intentProgress: progress)
+}
+
 @available(iOS 17.0, *)
 public struct RefreshAllAppsWidgetIntent: AppIntent, ProgressReportingIntent
 {

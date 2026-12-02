@@ -259,6 +259,21 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
     guestAppInfo = request[@"guestAppInfo"];
     guestContainerInfo = request[@"guestContainerInfo"];
 
+    // RafiSign (F6b Safe Launch): same one-shot override as the classic
+    // path in invokeAppMain, for guests running in LiveProcess. The
+    // host plants the flag in the app-group defaults for this path.
+    if (!isSideStore && guestAppInfo) {
+        NSString *safeLaunchApp = [lcSharedDefaults stringForKey:@"RafiSignSafeLaunch"];
+        NSString *guestFolder = [request[@"bundlePath"] lastPathComponent];
+        if (safeLaunchApp && guestFolder && [safeLaunchApp isEqualToString:guestFolder]) {
+            NSMutableDictionary *overridden = [guestAppInfo mutableCopy];
+            overridden[@"dontLoadTweakLoader"] = @YES;
+            overridden[@"dontInjectTweakLoader"] = @YES;
+            guestAppInfo = overridden;
+            [lcSharedDefaults removeObjectForKey:@"RafiSignSafeLaunch"];
+        }
+    }
+
     static NSMutableArray<NSURL *> *accessedURLs;
     accessedURLs = [NSMutableArray array];
     for (NSData *bookmark in request[@"bookmarks"]) {
@@ -378,6 +393,24 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     
     if(!guestAppInfo) {
         return @"App bundle not found! Unable to read LCAppInfo.plist.";
+    }
+
+    // RafiSign (F6b Safe Launch): a one-shot flag planted by the host
+    // names this guest's folder; for THIS launch only, behave as if
+    // both tweak-loader toggles were on. The persisted LCAppInfo.plist
+    // is never mutated - the override lives in this in-memory copy -
+    // and the flag is consumed here so it cannot leak into later
+    // launches. (Setting dontInjectTweakLoader through LCAppInfo's
+    // setter would reset LCPatchRevision; this copy does not.)
+    if (!isSideStore) {
+        NSString *safeLaunchApp = [lcUserDefaults stringForKey:@"RafiSignSafeLaunch"];
+        if (safeLaunchApp && [safeLaunchApp isEqualToString:selectedApp]) {
+            NSMutableDictionary *overridden = [guestAppInfo mutableCopy];
+            overridden[@"dontLoadTweakLoader"] = @YES;
+            overridden[@"dontInjectTweakLoader"] = @YES;
+            guestAppInfo = overridden;
+            [lcUserDefaults removeObjectForKey:@"RafiSignSafeLaunch"];
+        }
     }
     
     if([guestAppInfo[@"doUseLCBundleId"] boolValue] ) {

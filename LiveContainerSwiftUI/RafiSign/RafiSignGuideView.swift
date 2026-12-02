@@ -7,6 +7,19 @@ struct RafiSignGuideView: View {
                 Text("دليل RafiSign — البداية والإصلاح")
             }
 
+            Section {
+                NavigationLink {
+                    RafiSignRepairView()
+                } label: {
+                    Text("شاشة الإصلاح — حالة الشهادة والإعدادات والتقرير")
+                }
+                NavigationLink {
+                    RafiSignOnboardingView()
+                } label: {
+                    Text("إعداد البداية خطوة بخطوة")
+                }
+            }
+
             Section(header: Text("قبل تسجيل الدخول")) {
                 Label("ملف الإقران جاهز من خطوة الإقران الذاتي بوضع المطوّر", systemImage: "checkmark.circle")
                 Label("تطبيق LocalDevVPN مثبّت ومتصل", systemImage: "checkmark.circle")

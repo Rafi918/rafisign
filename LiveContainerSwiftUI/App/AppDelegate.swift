@@ -54,6 +54,15 @@ class SceneDelegate: NSObject, UIWindowSceneDelegate, ObservableObject { // Make
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         self.window = (scene as? UIWindowScene)?.keyWindow
+        // RafiSign batch 1 (V2-7): cold start from a guest quick action.
+        if let shortcutItem = connectionOptions.shortcutItem {
+            RafiSignQuickActions.handle(shortcutItem)
+        }
+    }
+
+    // RafiSign batch 1 (V2-7): warm quick-action taps.
+    func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem, completionHandler: @escaping (Bool) -> Void) {
+        completionHandler(RafiSignQuickActions.handle(shortcutItem))
     }
     
 }

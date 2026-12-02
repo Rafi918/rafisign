@@ -246,6 +246,34 @@ class LCAppModel: ObservableObject, Hashable {
         
         let classicMode = appInfo.defaultClassicMode
         let multitask = classicMode == 0 ? (multitask ?? shouldLaunchInMultitaskMode) : false
+
+        // RafiSign batch 1 (SS2.8.8): the multitask caps gate. When the
+        // device budget is spent, the launch waits for the enforcement
+        // card instead of opening a window jetsam will kill mid-work.
+        if multitask, let capsBundleID = appInfo.bundleIdentifier() {
+            switch RafiSignMultitaskCaps.checkLaunch(bundleID: capsBundleID) {
+            case .allow:
+                if let currentDataFolder {
+                    RafiSignMultitaskCaps.noteLaunched(bundleID: capsBundleID,
+                                                        relativePath: appInfo.relativeBundlePath ?? "",
+                                                        dataUUID: currentDataFolder)
+                }
+            case .multitaskOffByDefault:
+                RafiSignCapGate.shared.notice = "تعدد المهام مطفي على جهازك افتراضياً (ذاكرته محدودة) — تكدر تشغّله من شاشة الإصلاح إذا تريد"
+                return
+            case .overCap(let oldest):
+                let model = self
+                RafiSignCapGate.shared.pending = RafiSignCapGate.Pending(
+                    newGuestName: appInfo.displayName() ?? capsBundleID,
+                    newGuestBundleID: capsBundleID,
+                    oldest: oldest,
+                    cap: RafiSignMultitaskCaps.effectiveCap,
+                    relaunch: {
+                        Task { try? await model.runApp(multitask: true, containerFolderName: containerFolderName, bundleIdOverride: bundleIdOverride, urlStr: urlStr, forceJIT: forceJIT) }
+                    })
+                return
+            }
+        }
         
         if MultitaskManager.isMultitasking() || multitask,
            let currentDataFolder {

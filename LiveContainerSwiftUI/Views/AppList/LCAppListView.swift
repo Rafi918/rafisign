@@ -50,6 +50,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     
     @State var installOptions: [AppReplaceOption]
     @StateObject var installReplaceAlert = AlertHelper<AppReplaceOption>()
+
+    // RafiSign batch 1: F3 install confirmer + F7 overflow sheet state.
+    @StateObject private var installConfirmer = RafiSignInstallConfirmer()
+    @State private var showHiddenApps = false
     
     @State var webViewOpened = false
     @State var webViewURL : URL = URL(string: "about:blank")!
@@ -93,7 +97,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
     
     var filteredApps: [LCAppModel] {
-        let apps = sortedApps
+        // RafiSign batch 1 (F7): visual hiding filters the rendering
+        // only - the models stay in sharedModel.apps untouched.
+        let apps = sortedApps.filter { !RafiSignVisualHiding.isHidden(relativeBundlePath: $0.appInfo.relativeBundlePath ?? "") }
         if searchContext.debouncedQuery.isEmpty {
             return apps
         } else {
@@ -132,6 +138,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 .hidden()
                 
                 LazyVStack {
+                    // RafiSign batch 1: status header (F0 slots, ladder,
+                    // announcements, cap-gate card).
+                    RafiSignStatusHeader()
                     ForEach(filteredApps, id: \.self) { app in
                         LCAppBanner(appModel: app, delegate: self)
                     }
@@ -279,6 +288,13 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                 Label("lc.appList.sort.customManage".loc, systemImage: "slider.horizontal.3")
                             }
                         }
+                        // RafiSign batch 1 (F7): the visual-hide overflow.
+                        Divider()
+                        Button {
+                            showHiddenApps = true
+                        } label: {
+                            Label("التطبيقات المخفية", systemImage: "eye.slash")
+                        }
                     } label: {
                         Label("Sort by", systemImage: "line.3.horizontal.decrease.circle")
                     }
@@ -394,6 +410,16 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
         .sheet(isPresented: $customSortViewPresent) {
             LCCustomSortView()
+        }
+        // RafiSign batch 1 (F3): the pre-install report card.
+        .sheet(item: $installConfirmer.current) { report in
+            RafiSignInstallCardView(report: report, confirmer: installConfirmer)
+        }
+        // RafiSign batch 1 (F7): visually hidden guests.
+        .sheet(isPresented: $showHiddenApps) {
+            NavigationView {
+                RafiSignHiddenAppsView()
+            }
         }
         .onAppear() {
             if !isViewAppeared {
@@ -693,6 +719,40 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             errorShow = true
             return
         }
+
+        // RafiSign batch 1 (F3 + V2-9): the pre-install report card.
+        // The bundle is staged and read, but NOT signed yet - the user
+        // decides here. Cancelling removes the staged bundle entirely.
+        // account-ban entries confirm twice (F9's extra-confirm rule).
+        let pendingContext = RafiSignPendingInstall.consume()
+        let installReport = RafiSignInstallReport.build(appInfo: finalNewApp, context: pendingContext)
+        var installConfirmed = await installConfirmer.confirm(installReport)
+        if installConfirmed && installReport.accountBan {
+            installConfirmed = await installConfirmer.confirm(installReport)
+        }
+        guard installConfirmed else {
+            try? fm.removeItem(at: outputFolder)
+            self.installprogressVisible = false
+            return
+        }
+        if appToReplace == nil {
+            // S1.4 guest template (fresh installs only; the replace
+            // path below keeps LCAppModel.copy semantics).
+            RafiSignInstallReport.applyFreshInstallTemplate(to: finalNewApp)
+        }
+        // F2 source record. Written at confirm time: the app registers
+        // below regardless of signing outcome, mirroring upstream.
+        if let bundleID = finalNewApp.bundleIdentifier() {
+            RafiSignGuestSources.setRecord(
+                RafiSignGuestSourceRecord(
+                    kind: pendingContext?.kind ?? .manualFile,
+                    sourceURL: pendingContext?.sourceURL,
+                    catalogEntryID: pendingContext?.catalogEntryID,
+                    installedVersion: finalNewApp.version() ?? "",
+                    signedByProfile: RafiSignProfiles.activeID.flatMap { RafiSignProfile.read(id: $0)?.name }),
+                for: bundleID)
+            RafiSignStats.bump("installs")
+        }
         
         // patch and sign it
         var signError : String? = nil
@@ -946,6 +1006,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
     
     func removeApp(app: LCAppModel) {
+        // RafiSign batch 1 (F5): snapshot before uninstall, always.
+        RafiSignSnapshots.createSnapshot(of: app)
+        if let bundleID = app.appInfo.bundleIdentifier() {
+            RafiSignGuestSources.removeRecord(for: bundleID)
+        }
         DispatchQueue.main.async {
             sharedModel.apps.removeAll { now in
                 return app == now
@@ -1167,7 +1232,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             return
         }
         
-        if url.scheme == "sidestore" && UserDefaults.sideStoreExist() {
+        if (url.scheme == "sidestore" || url.scheme == "rafisign") && UserDefaults.sideStoreExist() {
             UserDefaults.standard.setValue(url.absoluteString, forKey: "launchAppUrlScheme")
             LCUtils.openSideStore(delegate: self)
             return

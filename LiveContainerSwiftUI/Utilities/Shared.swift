@@ -309,6 +309,7 @@ public enum LCTabIdentifier: Hashable {
     case apps
     case tweaks
     case settings
+    case catalog // RafiSign batch 1 (F9)
 }
 
 

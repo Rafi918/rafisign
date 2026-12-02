@@ -70,6 +70,21 @@ struct LiveContainerSwiftUIApp : SwiftUI.App {
         DataManager.shared.model.apps = tempApps
         DataManager.shared.model.arm32EmuApps = tempArm32EmuApps
         DataManager.shared.model.hiddenApps = tempHiddenApps
+
+        // RafiSign batch 1 launch pass: LC-defaults seed (spec-audit
+        // O-1 step 2), the settings guard (repair-rope M1), the
+        // multitask caps generation roll (SS2.8.8), then the watchdog
+        // (M3/M4/M5) on a background task so launch never blocks on it.
+        RafiSignFirstRun.seedLCDefaultsIfNeeded()
+        RafiSignSettingsGuard.verifyAndRepair()
+        RafiSignMultitaskCaps.beginGeneration()
+        RafiSignCatalog.applyCapsTable()
+        Task {
+            await RafiSignHealth.launchRefreshPass(apps: tempApps + tempHiddenApps)
+            await RafiSignUpdates.runAutoUpdates(apps: tempApps + tempHiddenApps)
+            // V2-7: rebuild host quick actions from last-used guests.
+            RafiSignQuickActions.refresh(apps: tempApps + tempHiddenApps)
+        }
         if let tempURLSchemes {
             UserDefaults.lcShared().set(Array(tempURLSchemes), forKey: "LCGuestURLSchemes")
         }
