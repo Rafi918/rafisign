@@ -16,6 +16,7 @@ struct RafiSignRepairView: View {
     @State private var report: RafiSignHealthReport?
     @State private var diagnosticText: String = ""
     @State private var refreshing = false
+    @State private var sharingDiagnostic = false
 
     private var apps: [LCAppModel] { sharedModel.apps + sharedModel.hiddenApps }
 
@@ -29,7 +30,6 @@ struct RafiSignRepairView: View {
             compatSuggestionSection
             multitaskSection
             updatesSection
-            capsSection
             exportSection
         }
         .navigationTitle("إصلاح")
@@ -246,8 +246,13 @@ struct RafiSignRepairView: View {
         Section(header: Text("تقرير التشخيص")) {
             Text("التقرير بيه حالة الجهاز والإعدادات بس — ما بيه حسابك ولا كلمات السر ولا أي بيانات من تطبيقاتك")
                 .font(.footnote).foregroundStyle(.secondary)
-            ShareLink(item: diagnosticText) {
+            Button {
+                sharingDiagnostic = true
+            } label: {
                 Label("إرسال تقرير لرافي", systemImage: "paperplane")
+            }
+            .sheet(isPresented: $sharingDiagnostic) {
+                ActivityViewController(activityItems: [diagnosticText])
             }
         }
     }
