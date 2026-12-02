@@ -186,7 +186,7 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
                 target = device.isLandscape ? .landscape : .portrait
             }
             if windowScene.interfaceOrientation.isLandscape != (target == .landscape) {
-                windowScene.requestGeometryUpdate(UIWindowSceneGeometryPreferences.iOS(interfaceOrientations: target)) { error in
+                windowScene.requestGeometryUpdate(UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: target)) { error in
                     print("[RafiSign] geometry update failed: \(error)")
                 }
             }
@@ -283,13 +283,22 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
 extension AppSceneViewSwiftUI.Coordinator: LCPiPWindowControlling {
     func minimizeWindowPiP() {
         appSceneVC?.updateSettings { settings in
-            settings?.isForeground = false
+            // The scene-settings `foreground` property is NOT
+            // visible to Swift as a property (see fixwave-build15-fix.md):
+            // its getter collides with the superclass category's
+            // isForeground method, so the property is dropped from
+            // the Swift surface. setForeground: is declared as a
+            // plain method on this exact class (UIKitPrivate+
+            // MultitaskSupport.h:177) and imports as a method —
+            // the same message the ObjC writes send
+            // (AppSceneViewController.m:125/146/278).
+            settings?.setForeground(false)
         }
     }
 
     func unminimizeWindowPiP() {
         appSceneVC?.updateSettings { settings in
-            settings?.isForeground = true
+            settings?.setForeground(true)
             settings?.deactivationReasons = 0
         }
     }
