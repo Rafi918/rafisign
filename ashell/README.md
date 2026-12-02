@@ -11,7 +11,7 @@ bump it is re-vendored whole and the `cryptography` 3.4.8 API audit
 re-run (a-Shell ships `cryptography` 3.4.8, built without Rust — only
 what that version has may be used).
 
-رافي رعد — DEV RAFI · dev-rafi.me
+RAFI · dev-rafi.me
 
 ## Install (students)
 
@@ -24,6 +24,20 @@ curl -fsSL https://raw.githubusercontent.com/Rafi918/rafisign/main/ashell/instal
 Then `rafiboot` opens it again. Prerequisites: iOS 27+, Wi-Fi,
 a-Shell (full) + LocalDevVPN from the App Store, Developer Mode on,
 LocalDevVPN connected, Local Network allowed for a-Shell.
+
+## Pairing: one the iPhone already made
+
+iOS keeps the host identity it paired with and never offers a fresh
+pairing for the same name. So if this iPhone already paired with
+upstream `siboot` (its record sits in `~/Documents/.siboot`, the
+engine's own default home), the first `rafiboot` start copies that
+record — the file only, byte for byte — into `.rafiboot`, after
+checking the engine's own record parser accepts it. The phone already
+trusts those keys (the upstream run proved them), the tunnel step
+still validates the record before anything relies on it, and a record
+the phone refuses is forgotten and paired fresh, as before. A pairing
+RafiBoot made itself is never overwritten, and a failed import is
+logged and pairing simply goes on fresh.
 
 ## Layout
 

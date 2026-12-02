@@ -78,7 +78,7 @@
 <header>
   <div class="logo">R</div>
   <h1>RafiSign</h1>
-  <div class="by">رافي رعد — DEV RAFI · dev-rafi.me</div>
+  <div class="by">RAFI · dev-rafi.me</div>
   <div class="sub" id="tunnel">الاتصال<span class="dot" id="tunneldot"></span></div>
   <div class="sub" id="device"></div>
 </header>
@@ -312,7 +312,7 @@ function pipDraw() {
   else { c.font = "600 40px -apple-system, sans-serif";
          c.fillText(run && run.status ? run.status : "…", 320, 210); }
   c.font = "500 30px -apple-system, sans-serif";
-  c.fillText("رافي رعد — DEV RAFI", 320, 308);
+  c.fillText("RAFI", 320, 308);
 }
 setInterval(() => { if (pipWanted || ++pipTick % 4 === 0) pipDraw(); }, 250);
 setInterval(() => { if (pipWanted && pipVid.paused && !pipShown()) { const p = pipVid.play(); if (p && p.catch) p.catch(() => {}); } }, 1000);

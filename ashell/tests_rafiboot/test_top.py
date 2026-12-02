@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import helpers  # noqa: E402
 from helpers import scratch  # noqa: E402
 
-from rafiboot import flow, handover, payload, state, update  # noqa: E402
+from rafiboot import VERSION, flow, handover, payload, state, update  # noqa: E402
 
 
 class Payload(unittest.TestCase):
@@ -175,10 +175,10 @@ class Update(unittest.TestCase):
         zip_path = os.path.join(helpers.ROOT, "bin", "rafiboot.zip")
         if not os.path.isfile(zip_path):
             self.skipTest("bin/rafiboot.zip not built yet")
-        self.assertEqual(update.version_in(zip_path), "1.0.0")
+        self.assertEqual(update.version_in(zip_path), VERSION)
         sha = update.sha256_of(zip_path)
         version = update.place(zip_path, sha)
-        self.assertEqual(version, "1.0.0")
+        self.assertEqual(version, VERSION)
         current = update.current()
         self.assertIsNotNone(current)
         self.assertTrue(os.path.isfile(current))
@@ -204,6 +204,31 @@ class Zip(unittest.TestCase):
         with open(os.path.join(helpers.ROOT, "install.sh"), encoding="utf-8") as f:
             script = f.read()
         self.assertEqual(update.published_sha256(script), update.sha256_of(zip_path))
+
+
+class Branding(unittest.TestCase):
+    def test_no_full_name_in_our_files(self):
+        # Rafi's order (1.0.1): his full name is out of the top half,
+        # and the English byline is RAFI alone. The needles are built
+        # in parts so this file doesn't carry them whole either. The
+        # vendored engine (siboot/) is upstream's and not scanned.
+        needles = ["رافي" + " رعد", "DEV " + "RAFI"]
+        paths = [os.path.join(helpers.ROOT, "README.md"),
+                 os.path.join(helpers.ROOT, "install.sh")]
+        pkg = os.path.join(helpers.ROOT, "rafiboot")
+        for dirpath, dirs, names in os.walk(pkg):
+            dirs[:] = [d for d in dirs if d != "__pycache__"]
+            for name in names:
+                paths.append(os.path.join(dirpath, name))
+        self.assertTrue(any(p.endswith("web.html") for p in paths))
+        for path in paths:
+            try:
+                with open(path, encoding="utf-8") as f:
+                    text = f.read()
+            except (OSError, UnicodeDecodeError):
+                continue
+            for needle in needles:
+                self.assertNotIn(needle, text, path)
 
 
 class AppFace(unittest.TestCase):

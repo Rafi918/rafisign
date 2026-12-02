@@ -296,7 +296,7 @@ def serve(saved, restarted, kept):
     from .app import RafiApp
     if not restarted:
         say(style(BOLD, "rafiboot %s" % VERSION))
-        say(style(DIM, "رافي رعد — DEV RAFI"))
+        say(style(DIM, "RAFI"))
         say()
         first_start()
         local_network_first()

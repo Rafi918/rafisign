@@ -30,6 +30,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import helpers  # noqa: E402
 
+from rafiboot import VERSION as BUILD_VERSION  # noqa: E402
+
 ASHELL = helpers.ROOT
 
 
@@ -135,7 +137,7 @@ class InstallLine(unittest.TestCase):
         out = r.stdout.decode()
         self.assertEqual(r.returncode, 0, r.stderr.decode())
         self.assertIn("is not the build this install line carries.", out)
-        self.assertIn("rafiboot 1.0.0 is installed.", out)
+        self.assertIn("rafiboot %s is installed." % BUILD_VERSION, out)
         self.assertIn("Next time, just type rafiboot.", out)
         docs = os.path.join(home, "Documents")
         self.assertFalse(os.path.exists(os.path.join(docs, ".rafiboot", "install")))
@@ -146,7 +148,7 @@ class InstallLine(unittest.TestCase):
         self.assertTrue(os.access(command, os.X_OK))
         r = subprocess.run([sys.executable, command, "--version"], capture_output=True,
                            text=True, env=self.env(home, self.site.url))
-        self.assertEqual(r.stdout.strip(), "rafiboot 1.0.0")
+        self.assertEqual(r.stdout.strip(), "rafiboot %s" % BUILD_VERSION)
 
         # Nothing that matches: nothing installed, and said so.
         empty = self.home()
@@ -175,6 +177,33 @@ class InstallLine(unittest.TestCase):
         r = subprocess.run([sys.executable, command, "--version"], capture_output=True,
                            text=True, env=self.env(home, self.site.url))
         self.assertEqual(r.stdout.strip(), "rafiboot 9.9.9")
+
+    def test_update_from_the_previous_release(self):
+        # A fake 1.0.0 install (the built zip saying 1.0.0), then
+        # `rafiboot update` onto the real build: 1.0.0 → this one.
+        old_data, old_sha = newer_zip("1.0.0")
+        old_site = Site()
+        home = self.home()
+        try:
+            old_site.publish("", old_data, old_sha)
+            env = dict(self.env(home, old_site.url))
+            env["RAFIBOOT_NO_START"] = "1"
+            r = subprocess.run(["/bin/dash"], input=stamped_install_sh(old_sha),
+                               capture_output=True, env=env, timeout=120)
+            self.assertEqual(r.returncode, 0, r.stderr.decode())
+            self.assertIn("rafiboot 1.0.0 is installed.", r.stdout.decode())
+        finally:
+            old_site.close()
+        command = os.path.join(home, "Documents", "bin", "rafiboot")
+        r = subprocess.run([sys.executable, command, "--version"], capture_output=True,
+                           text=True, env=self.env(home, self.site.url))
+        self.assertEqual(r.stdout.strip(), "rafiboot 1.0.0")
+        r = subprocess.run([sys.executable, command, "update"], capture_output=True,
+                           text=True, env=self.env(home, self.site.url))
+        self.assertIn("تم التحديث إلى %s" % BUILD_VERSION, r.stdout, r.stderr)
+        r = subprocess.run([sys.executable, command, "--version"], capture_output=True,
+                           text=True, env=self.env(home, self.site.url))
+        self.assertEqual(r.stdout.strip(), "rafiboot %s" % BUILD_VERSION)
 
     def test_the_command_starts_rafiboot(self):
         home = self.home()
@@ -213,7 +242,7 @@ class InstallLine(unittest.TestCase):
             page = urllib.request.urlopen(url, timeout=10).read().decode("utf-8")
             self.assertIn("<title>RafiSign — RafiBoot</title>", page)
             state = json.loads(urllib.request.urlopen(url + "api/state", timeout=10).read())
-            self.assertEqual(state["version"], "1.0.0")
+            self.assertEqual(state["version"], BUILD_VERSION)
             self.assertEqual(state["payload"]["name"], "RafiSign")
             port = url.split(":")[2].split("/")[0]
             req = urllib.request.Request(url + "api/action", data=b'{"action":"quit"}',
@@ -225,6 +254,112 @@ class InstallLine(unittest.TestCase):
         finally:
             if p.poll() is None:
                 p.kill()
+
+
+@unittest.skipUnless(os.path.isfile(os.path.join(ASHELL, "bin", "rafiboot.zip")),
+                     "bin/rafiboot.zip not built yet")
+@unittest.skipUnless(shutil.which("dash"), "dash not available")
+class PairingImport(unittest.TestCase):
+    """The 1.0.1 pairing import, through the installed command: a
+    record upstream siboot left in ~/Documents/.siboot is copied into
+    .rafiboot at the command's start (the iPhone already trusts those
+    keys, and iOS never offers a fresh pairing for the same name) —
+    never over a pairing of rafiboot's own, never when there is none,
+    and a copy that doesn't parse is dropped and logged, the command
+    none the worse."""
+
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(ASHELL, "bin", "rafiboot.zip"), "rb") as f:
+            cls.zip = f.read()
+        cls.sha = hashlib.sha256(cls.zip).hexdigest()
+        cls.site = Site()
+        cls.site.publish("", cls.zip, cls.sha)
+        cls.bin = tempfile.mkdtemp(prefix="rafiboot-bin-")
+        shim = os.path.join(cls.bin, "python3")
+        with open(shim, "w") as f:
+            f.write('#!/bin/sh\nexec "%s" "$@"\n' % sys.executable)
+        os.chmod(shim, 0o755)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.site.close()
+
+    def env(self, home):
+        e = {k: v for k, v in os.environ.items()
+             if not k.startswith(("SIBOOT_", "RAFIBOOT_"))}
+        e.update(HOME=home, RAFIBOOT_BASE=self.site.url,
+                 PATH=self.bin + os.pathsep + os.environ["PATH"])
+        return e
+
+    def installed_home(self):
+        home = tempfile.mkdtemp(prefix="rafiboot-home-")
+        docs = os.path.join(home, "Documents")
+        os.makedirs(docs)
+        env = dict(self.env(home))
+        env["RAFIBOOT_NO_START"] = "1"
+        r = subprocess.run(["/bin/dash"], input=stamped_install_sh(self.sha),
+                           capture_output=True, env=env, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        return home, docs
+
+    def version(self, home):
+        command = os.path.join(home, "Documents", "bin", "rafiboot")
+        r = subprocess.run([sys.executable, command, "--version"], capture_output=True,
+                           text=True, env=self.env(home))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    @staticmethod
+    def record(udid):
+        from siboot.pairing import identity
+        host = identity.HostIdentity.generate()
+        peer = identity.Peer(udid=udid, identifier="peer-id", name="iPhone",
+                             model="iPhone13,4", alt_irk=os.urandom(16),
+                             public_key=os.urandom(32))
+        return identity.PairingRecord(host, peer).to_xml()
+
+    @staticmethod
+    def plant(docs, folder, data):
+        d = os.path.join(docs, folder)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "pairing.plist"), "wb") as f:
+            f.write(data)
+
+    @staticmethod
+    def log_text(docs):
+        with open(os.path.join(docs, ".rafiboot", "siboot.log"), encoding="utf-8") as f:
+            return f.read()
+
+    def test_imported_when_upstream_left_one(self):
+        home, docs = self.installed_home()
+        data = self.record("UDID-FROM-SIBOOT")
+        self.plant(docs, ".siboot", data)
+        self.assertEqual(self.version(home), "rafiboot %s" % BUILD_VERSION)
+        with open(os.path.join(docs, ".rafiboot", "pairing.plist"), "rb") as f:
+            self.assertEqual(f.read(), data)
+        self.assertIn("imported", self.log_text(docs))
+
+    def test_ours_is_never_overwritten(self):
+        home, docs = self.installed_home()
+        ours, theirs = self.record("UDID-OURS"), self.record("UDID-THEIRS")
+        self.plant(docs, ".rafiboot", ours)
+        self.plant(docs, ".siboot", theirs)
+        self.version(home)
+        with open(os.path.join(docs, ".rafiboot", "pairing.plist"), "rb") as f:
+            self.assertEqual(f.read(), ours)
+
+    def test_nothing_to_import(self):
+        home, docs = self.installed_home()
+        self.assertEqual(self.version(home), "rafiboot %s" % BUILD_VERSION)
+        self.assertFalse(os.path.exists(os.path.join(docs, ".rafiboot", "pairing.plist")))
+
+    def test_a_copy_that_does_not_parse_is_dropped(self):
+        home, docs = self.installed_home()
+        self.plant(docs, ".siboot", b"this is not a pairing record")
+        self.assertEqual(self.version(home), "rafiboot %s" % BUILD_VERSION)
+        self.assertFalse(os.path.exists(os.path.join(docs, ".rafiboot", "pairing.plist")))
+        self.assertIn("doesn't parse", self.log_text(docs))
 
 
 if __name__ == "__main__":
