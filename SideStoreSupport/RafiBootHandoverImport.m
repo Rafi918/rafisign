@@ -179,7 +179,7 @@ static NSString *ErrorDetail(NSError *error) {
         return @"";
     }
     NSString *detail = [NSString stringWithFormat:@"%@:%ld", error.domain, (long)error.code];
-    id validationKey = error.userInfo[NSValidationErrorKey];
+    id validationKey = error.userInfo[NSValidationKeyErrorKey];
     if ([validationKey isKindOfClass:NSString.class]) {
         detail = [detail stringByAppendingFormat:@" key=%@", validationKey];
     }
