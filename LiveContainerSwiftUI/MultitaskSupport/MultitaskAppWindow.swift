@@ -185,7 +185,7 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
                 guard device.isLandscape || device.isPortrait else { return }
                 target = device.isLandscape ? .landscape : .portrait
             }
-            if UIInterfaceOrientationIsLandscape(windowScene.interfaceOrientation) != (target == .landscape) {
+            if windowScene.interfaceOrientation.isLandscape != (target == .landscape) {
                 windowScene.requestGeometryUpdate(UIWindowSceneGeometryPreferencesIOS(interfaceOrientations: target)) { error in
                     print("[RafiSign] geometry update failed: \(error)")
                 }
