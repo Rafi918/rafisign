@@ -11,34 +11,16 @@ struct ShareExtensionRootView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    let suggested = viewModel.suggestedApps()
-                    suggestedSection(apps: suggested, showsInstallAction: viewModel.shouldShowInstallAction())
-
-                    let regular = viewModel.regularApps()
-                    let hiddenApps = viewModel.hiddenRegularApps()
-                    let showHiddenUnlockButton = viewModel.shouldShowHiddenUnlockButton()
-
-                    if regular.isEmpty && !showHiddenUnlockButton && !(viewModel.hiddenUnlocked && !hiddenApps.isEmpty) {
-                        VStack(spacing: 8) {
-                            Image(systemName: "app")
-                                .font(.system(size: 28))
-                            Text("lc.appList.manageInPrimaryTip".loc)
-                        }
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 32)
-                    } else {
-                        appGridSection(title: "lc.tabView.apps".loc, apps: regular, includesHiddenUnlockButton: showHiddenUnlockButton)
-                    }
-
-                    if viewModel.hiddenUnlocked && !hiddenApps.isEmpty {
-                        appGridSection(title: "lc.appList.hiddenApps".loc, apps: hiddenApps)
-                    }
+            Group {
+                // Wave C: an IPA file share gets the one-button
+                // trampoline — no picker, no in-extension install
+                // tile. The button hands off into RafiSign, where
+                // the canonical sheet owns the install.
+                if viewModel.shouldShowInstallAction() {
+                    trampolineView
+                } else {
+                    pickerView
                 }
-                .padding(.horizontal, 18)
-                .padding(.vertical, 14)
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -55,20 +37,81 @@ struct ShareExtensionRootView: View {
             } message: {
                 Text(viewModel.errorMessage ?? "")
             }
-            .navigationTitle(Text("LiveContainer"))
+            .navigationTitle(Text("رافي ساين"))
             .navigationBarTitleDisplayMode(.inline)
         }
     }
 
-    private func suggestedSection(apps: [ShareApp], showsInstallAction: Bool) -> some View {
+    /// The trampoline (design §3.3): generic icon + the file's name
+    /// (the extension cannot read inside a 169 MB IPA — identity is
+    /// the sheet's stage 1, in the host) + the one button.
+    private var trampolineView: some View {
+        VStack(spacing: 16) {
+            Spacer()
+            Image(systemName: "app.badge")
+                .font(.system(size: 52))
+                .foregroundStyle(.secondary)
+            if let fileURL = viewModel.payload.sharedFileURL {
+                Text(fileURL.lastPathComponent)
+                    .font(.headline)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+            }
+            Button {
+                Task { await viewModel.installSharedFileInLiveContainer(context: extensionContext) }
+            } label: {
+                Text("ثبّت هذا التطبيق في رافي ساين")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            Button("إلغاء") {
+                viewModel.cancelRequest()
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 24)
+    }
+
+    private var pickerView: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                let suggested = viewModel.suggestedApps()
+                suggestedSection(apps: suggested)
+
+                let regular = viewModel.regularApps()
+                let hiddenApps = viewModel.hiddenRegularApps()
+                let showHiddenUnlockButton = viewModel.shouldShowHiddenUnlockButton()
+
+                if regular.isEmpty && !showHiddenUnlockButton && !(viewModel.hiddenUnlocked && !hiddenApps.isEmpty) {
+                    VStack(spacing: 8) {
+                        Image(systemName: "app")
+                            .font(.system(size: 28))
+                        Text("lc.appList.manageInPrimaryTip".loc)
+                    }
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 32)
+                } else {
+                    appGridSection(title: "lc.tabView.apps".loc, apps: regular, includesHiddenUnlockButton: showHiddenUnlockButton)
+                }
+
+                if viewModel.hiddenUnlocked && !hiddenApps.isEmpty {
+                    appGridSection(title: "lc.appList.hiddenApps".loc, apps: hiddenApps)
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 14)
+        }
+    }
+
+    private func suggestedSection(apps: [ShareApp]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("lc.common.suggested".loc)
                 .font(.headline)
             LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
-                if showsInstallAction {
-                    ShareInstallGridEntry(viewModel: viewModel, extensionContext: extensionContext)
-                }
-                if apps.isEmpty && !showsInstallAction {
+                if apps.isEmpty {
                     ShareSuggestedPlaceholderLabel()
                 } else {
                     ForEach(apps) { app in
@@ -100,16 +143,13 @@ struct ShareExtensionRootView: View {
     }
 
     private func appGridSection(title: String, apps: [ShareApp], includesHiddenUnlockButton: Bool = false) -> some View {
-        let regularApps = apps.filter { !$0.isBuiltInSideStore }
-        let sideStoreApps = apps.filter { $0.isBuiltInSideStore }
-        return VStack(alignment: .leading, spacing: 10) {
+        // Wave C: the view model no longer surfaces the built-in
+        // SideStore at all — no launchable tile renders here.
+        VStack(alignment: .leading, spacing: 10) {
             Text(title)
                 .font(.headline)
             LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
-                ForEach(regularApps) { app in
-                    ShareAppGridEntry(app: app, viewModel: viewModel, extensionContext: extensionContext)
-                }
-                ForEach(sideStoreApps) { app in
+                ForEach(apps) { app in
                     ShareAppGridEntry(app: app, viewModel: viewModel, extensionContext: extensionContext)
                 }
                 if includesHiddenUnlockButton {
@@ -204,34 +244,6 @@ private struct ShareAppGridLabel: View {
                 .frame(width: 64, height: 32, alignment: .top)
         }
         .frame(width: 64)
-    }
-}
-
-private struct ShareInstallGridEntry: View {
-    @ObservedObject var viewModel: ShareExtensionViewModel
-    let extensionContext: NSExtensionContext?
-
-    var body: some View {
-        Button {
-            Task { await viewModel.installSharedFileInLiveContainer(context: extensionContext) }
-        } label: {
-            VStack(spacing: 7) {
-                Image(systemName: "square.and.arrow.down")
-                    .font(.system(size: 25, weight: .semibold))
-                    .frame(width: 52, height: 52)
-                    .foregroundStyle(.primary)
-                    .background(Color(.secondarySystemBackground))
-                    .clipShape(RoundedRectangle(cornerRadius: 52 * 0.2667, style: .continuous))
-                Text("lc.common.install".loc)
-                    .font(.caption)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .foregroundStyle(.primary)
-                    .frame(width: 64, height: 32, alignment: .top)
-            }
-            .frame(width: 64)
-        }
-        .buttonStyle(.plain)
     }
 }
 

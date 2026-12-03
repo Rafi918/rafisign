@@ -111,21 +111,19 @@ final class ShareExtensionViewModel: ObservableObject {
     }
 
     func suggestedApps() -> [ShareApp] {
-        var apps = recommendedApps()
-        if shouldShowInstallAction(),
-           let sideStoreApp = visibleApps.first(where: { $0.isBuiltInSideStore }),
-           !apps.contains(where: { $0.id == sideStoreApp.id }) {
-            apps.append(sideStoreApp)
-        }
-        return apps
+        // Wave C retirement: the built-in SideStore is never a
+        // launchable tile in this picker (Rafi's order-1 — nothing
+        // surfaces the embedded installer's UI). The old code
+        // appended it here whenever the install action showed.
+        recommendedApps()
     }
 
     func regularApps() -> [ShareApp] {
-        visibleApps
+        visibleApps.filter { !$0.isBuiltInSideStore }
     }
 
     func hiddenRegularApps() -> [ShareApp] {
-        hiddenApps
+        hiddenApps.filter { !$0.isBuiltInSideStore }
     }
 
     func shouldShowHiddenUnlockButton() -> Bool {

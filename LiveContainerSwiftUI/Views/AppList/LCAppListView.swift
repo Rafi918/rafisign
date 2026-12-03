@@ -30,12 +30,6 @@ class SearchContext: ObservableObject {
     }
 }
 
-struct AppReplaceOption : Hashable {
-    var isReplace: Bool
-    var nameOfFolderToInstall: String
-    var appToReplace: LCAppModel?
-}
-
 struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State var didAppear = false
     // ipa choosing stuff
@@ -48,11 +42,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State var installProgressPercentage : Float = 0.0
     @State var installObserver : NSKeyValueObservation?
     
-    @State var installOptions: [AppReplaceOption]
-    @StateObject var installReplaceAlert = AlertHelper<AppReplaceOption>()
-
-    // RafiSign batch 1: F3 install confirmer + F7 overflow sheet state.
-    @StateObject private var installConfirmer = RafiSignInstallConfirmer()
+    // RafiSign 2.5.0 (Wave C): the canonical install sheet owns all
+    // installs now — the folder-name replace alert and the F3 card
+    // are retired (absorbed into the sheet's stages 1 and 4).
+    @StateObject private var installPresenter = RafiSignInstallPresenter()
     @State private var showHiddenApps = false
     // RafiSign batch 2 (pass 2c): the first-entry apps tour card.
     @State private var showAppsTour = false
@@ -122,10 +115,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 app.appInfo.bundleIdentifier()!.localizedCaseInsensitiveContains(searchContext.debouncedQuery)
             }
         }
-    }
-    
-    init() {
-        _installOptions = State(initialValue: [])
     }
     
     var body: some View {
@@ -318,23 +307,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }, onDismiss: {
             choosingIPA = false
         })
-        .alert("lc.appList.installation".loc, isPresented: $installReplaceAlert.show) {
-            ForEach(installOptions, id: \.self) { installOption in
-                Button(role: installOption.isReplace ? .destructive : nil, action: {
-                    installReplaceAlert.close(result: installOption)
-                }, label: {
-                    Text(installOption.isReplace ? installOption.nameOfFolderToInstall : "lc.appList.installAsNew".loc)
-                })
-            
-            }
-            Button(role: .cancel, action: {
-                installReplaceAlert.close(result: nil)
-            }, label: {
-                Text("lc.appList.abortInstallation".loc)
-            })
-        } message: {
-            Text("lc.appList.installReplaceTip".loc)
-        }
         .alert("lc.webView.runApp".loc, isPresented: $runWhenMultitaskAlert.show) {
             Button(role: .destructive) {
                 runWhenMultitaskAlert.close(result: true)
@@ -413,13 +385,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .sheet(isPresented: $customSortViewPresent) {
             LCCustomSortView()
         }
-        // RafiSign batch 1 (F3): the pre-install report card.
-        // Batch 2 (C2): a swipe-dismiss bypasses the card's buttons, so
-        // onDismiss resolves the awaited confirm as a refusal — after
-        // a button tap the continuation is already gone and this is a
-        // no-op.
-        .sheet(item: $installConfirmer.current, onDismiss: { installConfirmer.resolve(false) }) { report in
-            RafiSignInstallCardView(report: report, confirmer: installConfirmer)
+        // RafiSign 2.5.0 (Wave C): THE canonical install sheet.
+        // Every install entry (share, catalog, picker, URL, update)
+        // builds one RafiSignInstallRequest and lands here.
+        .sheet(item: $installPresenter.session, onDismiss: { installPresenter.sheetDismissed() }) { session in
+            RafiSignInstallSheetView(session: session)
         }
         // RafiSign batch 1 (F7): visually hidden guests.
         .sheet(isPresented: $showHiddenApps) {
@@ -624,230 +594,33 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
 
     
+    // RafiSign 2.5.0 (Wave C): every install entry builds one
+    // RafiSignInstallRequest and presents the canonical sheet.
+    // The old installIpaFile seam (stage -> folder-name replace
+    // alert -> F3 card -> sign -> register, listed even when the
+    // signing failed) is retired; the sheet's session owns the
+    // whole flow now (RafiSignInstallSheet.swift).
+    func presentInstall(_ request: RafiSignInstallRequest) {
+        installPresenter.present(request, sharedModel: sharedModel, appDelegate: self,
+            onOpenApp: { relativePath in
+                Task { await self.launchAppWithBundleId(bundleId: relativePath, container: nil) }
+            },
+            onOpenRepair: {
+                self.openNavigationView(view: AnyView(RafiSignRepairView()))
+            })
+    }
+
     func startInstallApp(_ fileUrl:URL) async {
-        do {
-            self.installprogressVisible = true
-            try await installIpaFile(fileUrl)
-            try FileManager.default.removeItem(at: fileUrl)
-        } catch {
-            errorInfo = error.localizedDescription
-            errorShow = true
-            self.installprogressVisible = false
-        }
+        // The file picker's temp copy is deleted by the presenter
+        // once the sheet is done with it (cleanupURLs) — the same
+        // lifetime the old startInstallApp gave it.
+        presentInstall(RafiSignInstallRequest(
+            payload: .file(fileUrl),
+            context: .init(kind: .manualFile, sourceURL: nil, catalogEntryID: nil,
+                           accountBanFlag: false, origin: .manualFile),
+            cleanupURLs: [fileUrl]))
     }
-    
-    nonisolated func decompress(_ path: String, _ destination: String ,_ progress: Progress) async -> Int32 {
-        extract(path, destination, progress)
-    }
-    
-    func installIpaFile(_ url:URL) async throws {
-        let fm = FileManager()
-        
-        let installProgress = Progress.discreteProgress(totalUnitCount: 100)
-        self.installProgressPercentage = 0.0
-        self.installObserver = installProgress.observe(\.fractionCompleted) { p, v in
-            DispatchQueue.main.async {
-                self.installProgressPercentage = Float(p.fractionCompleted)
-            }
-        }
-        let decompressProgress = Progress.discreteProgress(totalUnitCount: 100)
-        installProgress.addChild(decompressProgress, withPendingUnitCount: 80)
-        let payloadPath = fm.temporaryDirectory.appendingPathComponent("Payload")
-        if fm.fileExists(atPath: payloadPath.path) {
-            try fm.removeItem(at: payloadPath)
-        }
-        
-        // decompress
-        guard await decompress(url.path, fm.temporaryDirectory.path, decompressProgress) == 0 else {
-            throw "lc.appList.urlFileIsNotIpaError".loc
-        }
 
-        let payloadContents = try fm.contentsOfDirectory(atPath: payloadPath.path)
-        var appBundleName : String? = nil
-        for fileName in payloadContents {
-            if fileName.hasSuffix(".app") {
-                appBundleName = fileName
-                break
-            }
-        }
-        guard let appBundleName = appBundleName else {
-            throw "lc.appList.bundleNotFondError".loc
-        }
-
-        let appFolderPath = payloadPath.appendingPathComponent(appBundleName)
-        
-        guard let newAppInfo = LCAppInfo(bundlePath: appFolderPath.path) else {
-            throw "lc.appList.infoPlistCannotReadError".loc
-        }
-
-        var appRelativePath = "\(newAppInfo.bundleIdentifier()!.sanitizeNonACSII()).app"
-        var outputFolder = LCPath.bundlePath.appendingPathComponent(appRelativePath)
-        var appToReplace : LCAppModel? = nil
-        // Folder exist! show alert for user to choose which bundle to replace
-        var sameBundleIdApp = sharedModel.apps.filter { app in
-            return app.appInfo.bundleIdentifier()! == newAppInfo.bundleIdentifier()
-        }
-        if sameBundleIdApp.count == 0 {
-            sameBundleIdApp = sharedModel.hiddenApps.filter { app in
-                return app.appInfo.bundleIdentifier()! == newAppInfo.bundleIdentifier()
-            }
-            
-            // we found a hidden app, we need to authenticate before proceeding
-            if sameBundleIdApp.count > 0 && !sharedModel.isHiddenAppUnlocked {
-                do {
-                    if !(try await LCUtils.authenticateUser()) {
-                        self.installprogressVisible = false
-                        return
-                    }
-                } catch {
-                    errorInfo = error.localizedDescription
-                    errorShow = true
-                    self.installprogressVisible = false
-                    return
-                }
-            }
-            
-        }
-        
-        if fm.fileExists(atPath: outputFolder.path) || sameBundleIdApp.count > 0 {
-            appRelativePath = "\(newAppInfo.bundleIdentifier()!)_\(Int(CFAbsoluteTimeGetCurrent())).app"
-            
-            self.installOptions = [AppReplaceOption(isReplace: false, nameOfFolderToInstall: appRelativePath)]
-            
-            for app in sameBundleIdApp {
-                self.installOptions.append(AppReplaceOption(isReplace: true, nameOfFolderToInstall: app.appInfo.relativeBundlePath, appToReplace: app))
-            }
-
-            guard let installOptionChosen = await installReplaceAlert.open() else {
-                // user cancelled
-                self.installprogressVisible = false
-                try fm.removeItem(at: payloadPath)
-                return
-            }
-            
-            if let appToReplace = installOptionChosen.appToReplace, appToReplace.uiIsShared {
-                outputFolder = LCPath.lcGroupBundlePath.appendingPathComponent(installOptionChosen.nameOfFolderToInstall)
-            } else {
-                outputFolder = LCPath.bundlePath.appendingPathComponent(installOptionChosen.nameOfFolderToInstall)
-            }
-            appRelativePath = installOptionChosen.nameOfFolderToInstall
-            appToReplace = installOptionChosen.appToReplace
-            if installOptionChosen.isReplace {
-                try fm.removeItem(at: outputFolder)
-            }
-        }
-        // Move it!
-        try fm.moveItem(at: appFolderPath, to: outputFolder)
-        let finalNewApp = LCAppInfo(bundlePath: outputFolder.path)
-        finalNewApp?.relativeBundlePath = appRelativePath
-        
-        guard let finalNewApp else {
-            errorInfo = "lc.appList.appInfoInitError".loc
-            errorShow = true
-            return
-        }
-
-        // RafiSign batch 1 (F3 + V2-9): the pre-install report card.
-        // The bundle is staged and read, but NOT signed yet - the user
-        // decides here. Cancelling removes the staged bundle entirely.
-        // account-ban entries confirm twice (F9's extra-confirm rule).
-        let pendingContext = RafiSignPendingInstall.consume()
-        let installReport = RafiSignInstallReport.build(appInfo: finalNewApp, context: pendingContext)
-        var installConfirmed = await installConfirmer.confirm(installReport)
-        if installConfirmed && installReport.accountBan {
-            installConfirmed = await installConfirmer.confirm(installReport)
-        }
-        guard installConfirmed else {
-            try? fm.removeItem(at: outputFolder)
-            self.installprogressVisible = false
-            return
-        }
-        if appToReplace == nil {
-            // S1.4 guest template (fresh installs only; the replace
-            // path below keeps LCAppModel.copy semantics).
-            RafiSignInstallReport.applyFreshInstallTemplate(to: finalNewApp)
-        }
-        // F2 source record. Written at confirm time: the app registers
-        // below regardless of signing outcome, mirroring upstream.
-        if let bundleID = finalNewApp.bundleIdentifier() {
-            RafiSignGuestSources.setRecord(
-                RafiSignGuestSourceRecord(
-                    kind: pendingContext?.kind ?? .manualFile,
-                    sourceURL: pendingContext?.sourceURL,
-                    catalogEntryID: pendingContext?.catalogEntryID,
-                    installedVersion: finalNewApp.version() ?? "",
-                    signedByProfile: RafiSignProfiles.activeID.flatMap { RafiSignProfile.read(id: $0)?.name }),
-                for: bundleID)
-        }
-        
-        // patch and sign it
-        var signError : String? = nil
-        var signSuccess = false
-        await withUnsafeContinuation({ c in
-            if appToReplace?.uiDontSign ?? false || LCUtils.appGroupUserDefault.bool(forKey: "LCDontSignApp") {
-                finalNewApp.dontSign = true
-            }
-            finalNewApp.patchExecAndSignIfNeed(completionHandler: { success, error in
-                signError = error
-                signSuccess = success
-                c.resume()
-            }, progressHandler: { signProgress in
-                installProgress.addChild(signProgress!, withPendingUnitCount: 20)
-            }, forceSign: false)
-        })
-
-        // RafiSign batch 2 (X6): the installs stat counts installs that
-        // actually signed — the app stays listed after a signing
-        // failure, but it was never installed in the stat's sense.
-        if signSuccess {
-            RafiSignStats.bump("installs")
-        }
-
-        // we leave it unsigned even if signing failed
-        if let signError {
-            if signSuccess {
-                errorInfo = "\("lc.appList.signSuccessWithError".loc)\n\n\(signError)"
-            } else {
-                errorInfo = signError.loc
-            }
-            errorShow = true
-        }
-        
-        if let appToReplace {
-            LCAppModel.copy(fromApp: appToReplace, toAppInfo: finalNewApp)
-        } else {
-            // enable SDK version spoof by defalut
-            finalNewApp.spoofSDKVersion = true
-        }
-        finalNewApp.installationDate = Date.now
-        
-        DispatchQueue.main.async {
-            if let appToReplace {
-                let newAppModel = LCAppModel(appInfo: finalNewApp, delegate: self)
-                
-                if appToReplace.uiIsHidden {
-                    sharedModel.hiddenApps.removeAll { $0 == appToReplace }
-                    sharedModel.hiddenApps.append(newAppModel)
-                } else {
-                    sharedModel.apps.removeAll { $0 == appToReplace }
-                    sharedModel.apps.append(newAppModel)
-                }
-
-            } else {
-                let newAppModel = LCAppModel(appInfo: finalNewApp, delegate: self)
-                sharedModel.apps.append(newAppModel)
-                
-                // add url schemes
-                if let urlSchemes = finalNewApp.urlSchemes(), urlSchemes.count > 0 {
-                    UserDefaults.lcShared().mutableArrayValue(forKey: "LCGuestURLSchemes")
-                        .addObjects(from: urlSchemes as! [Any])
-                }
-            }
-
-            self.installprogressVisible = false
-        }
-    }
-    
     func startInstallFromUrl() async {
         guard let installUrlStr = await installUrlInput.open(), installUrlStr.count > 0 else {
             return
@@ -856,11 +629,18 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             await installFromPlist(urlStr: installUrlStr)
             return
         }
+        // Wave C: a typed URL is a link the user entered — the
+        // context says so (kind manualSource keeps its source URL
+        // for update checks; the source line reads «رابط نزلته انت»).
+        RafiSignPendingInstall.set(.init(kind: .manualSource, sourceURL: installUrlStr,
+                                         catalogEntryID: nil, accountBanFlag: false,
+                                         origin: .sharedLink))
         await installFromUrl(urlStr: installUrlStr)
     }
-    
+
     func installFromPlist(urlStr: String) async {
-        if self.installprogressVisible {
+        // Wave C: one install at a time — the sheet is the install.
+        if installPresenter.session != nil {
             return
         }
         
@@ -925,119 +705,49 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
     
+    /// Wave C convergence point: every URL-shaped install entry
+    /// (deep link, share handoff, notification, plist resolution,
+    /// typed URL) lands here and becomes ONE RafiSignInstallRequest
+    /// for the canonical sheet. A pending context set by the entry
+    /// (catalog tap, update offer, typed URL) is consumed here —
+    /// the single consume point; without one, the origin is how the
+    /// link arrived (shared file / shared link).
     func installFromUrl(urlStr: String) async {
-        // ignore any install request if we are installing another app
-        if self.installprogressVisible {
+        // ignore any install request if the sheet is already up
+        if installPresenter.session != nil {
             return
         }
-        
+
         if sharedModel.multiLCStatus == 2 {
             errorInfo = "lc.appList.manageInPrimaryTip".loc
             errorShow = true
             return
         }
-        
-        guard var installUrl = URL(string: urlStr) else {
+
+        guard let installUrl = URL(string: urlStr) else {
             errorInfo = "lc.appList.urlInvalidError".loc
             errorShow = true
             return
         }
-        
-        self.installprogressVisible = true
-        defer {
-            self.installprogressVisible = false
-        }
-        
+
+        let pending = RafiSignPendingInstall.consume()
         if installUrl.isFileURL {
-            // install from local, we directly call local install method
             let fileExtension = installUrl.pathExtension.lowercased()
             if fileExtension != "ipa" && fileExtension != "tipa" {
                 errorInfo = "lc.appList.urlFileIsNotIpaError".loc
                 errorShow = true
                 return
             }
-            
-            let fm = FileManager.default
-            var didStartAccessing = false
-            if !fm.isReadableFile(atPath: installUrl.path),
-               let bookmarkData = LCUtils.appGroupUserDefault.data(forKey: "LCLaunchExtensionFileBookmark") {
-                do {
-                    var isStale = false
-                    let resolvedURL = try URL(
-                        resolvingBookmarkData: bookmarkData,
-                        options: URL.BookmarkResolutionOptions(rawValue: 1 << 10),
-                        relativeTo: nil,
-                        bookmarkDataIsStale: &isStale
-                    )
-                    installUrl = resolvedURL
-                    didStartAccessing = resolvedURL.startAccessingSecurityScopedResource()
-                } catch {
-                    errorInfo =  "Failed to resolve shared IPA bookmark: \(error.localizedDescription)"
-                    errorShow = true
-                    return
-                }
-            }
-
-            if !fm.isReadableFile(atPath: installUrl.path) && !didStartAccessing {
-                didStartAccessing = installUrl.startAccessingSecurityScopedResource()
-            }
-
-            if !fm.isReadableFile(atPath: installUrl.path) && !didStartAccessing {
-                errorInfo = "lc.appList.ipaAccessError".loc
-                errorShow = true
-                return
-            }
-            
-            defer {
-                if didStartAccessing {
-                    installUrl.stopAccessingSecurityScopedResource()
-                }
-            }
-            
-            do {
-                try await installIpaFile(installUrl)
-            } catch {
-                errorInfo = error.localizedDescription
-                errorShow = true
-            }
-            
-            do {
-                // delete ipa if it's in inbox
-                var shouldDelete = false
-                if let documentsDirectory = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
-                    let inboxURL = documentsDirectory.appendingPathComponent("Inbox")
-                    shouldDelete = installUrl.deletingLastPathComponent().standardizedFileURL == inboxURL.standardizedFileURL
-                }
-                if shouldDelete {
-                    try fm.removeItem(at: installUrl)
-                }
-            } catch {
-                errorInfo = error.localizedDescription
-                errorShow = true
-            }
-            return
+            var context = pending ?? RafiSignPendingInstall.Context(kind: .manualFile, sourceURL: nil, catalogEntryID: nil, accountBanFlag: false)
+            if pending == nil { context.origin = .sharedFile }
+            presentInstall(RafiSignInstallRequest(payload: .file(installUrl), context: context))
+        } else {
+            var context = pending ?? RafiSignPendingInstall.Context(kind: .manualFile, sourceURL: nil, catalogEntryID: nil, accountBanFlag: false)
+            if pending == nil { context.origin = .sharedLink }
+            presentInstall(RafiSignInstallRequest(payload: .remoteURL(installUrl), context: context))
         }
-        
-        do {
-            let fileManager = FileManager.default
-            let destinationURL = fileManager.temporaryDirectory.appendingPathComponent(installUrl.lastPathComponent)
-            if fileManager.fileExists(atPath: destinationURL.path) {
-                try fileManager.removeItem(at: destinationURL)
-            }
-            
-            try await downloadHelper.download(url: installUrl, to: destinationURL)
-            if downloadHelper.cancelled {
-                return
-            }
-            try await installIpaFile(destinationURL)
-            try fileManager.removeItem(at: destinationURL)
-        } catch {
-            errorInfo = error.localizedDescription
-            errorShow = true
-        }
-        
     }
-    
+
     func removeApp(app: LCAppModel) {
         // RafiSign batch 1 (F5): snapshot before uninstall, always.
         RafiSignSnapshots.createSnapshot(of: app)

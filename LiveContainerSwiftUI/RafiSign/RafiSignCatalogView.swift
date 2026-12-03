@@ -90,7 +90,8 @@ struct RafiSignCatalogView: View {
             Button("تثبيت") {
                 RafiSignPendingInstall.set(.init(kind: .catalog, sourceURL: entry.sourceURL,
                                                  catalogEntryID: entry.id,
-                                                 accountBanFlag: entry.riskFlag == "account-ban"))
+                                                 accountBanFlag: entry.riskFlag == "account-ban",
+                                                 origin: .catalog))
                 var components = URLComponents()
                 components.scheme = "livecontainer"
                 components.host = "install"

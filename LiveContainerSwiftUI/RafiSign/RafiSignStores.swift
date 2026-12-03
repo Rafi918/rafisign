@@ -61,18 +61,29 @@ struct RafiSignGuestSourceRecord {
     var catalogEntryID: String?   // F9 entry id when kind == .catalog
     var installedVersion: String
     var signedByProfile: String?  // F4: profile active at install/sign time
+    /// Wave C: which home the install went to ("guest" / "real"), so
+    /// the repair export can tell a container guest from a standalone
+    /// install apart. Nil on records written before Wave C (= guest).
+    var installType: String?
+    /// Wave C / B3-2: the pre-install scan verdict token
+    /// ("clean" / "additions" / "dangerous") stored per app for the
+    /// repair export. Nil when no scan ran (pre-Wave-C records).
+    var scanVerdict: String?
 
     var dict: [String: Any] {
         var d: [String: Any] = ["kind": kind.rawValue, "installedVersion": installedVersion]
         if let sourceURL { d["sourceURL"] = sourceURL }
         if let catalogEntryID { d["catalogEntryID"] = catalogEntryID }
         if let signedByProfile { d["signedByProfile"] = signedByProfile }
+        if let installType { d["installType"] = installType }
+        if let scanVerdict { d["scanVerdict"] = scanVerdict }
         return d
     }
 
-    init(kind: RafiSignGuestSourceKind, sourceURL: String? = nil, catalogEntryID: String? = nil, installedVersion: String, signedByProfile: String? = nil) {
+    init(kind: RafiSignGuestSourceKind, sourceURL: String? = nil, catalogEntryID: String? = nil, installedVersion: String, signedByProfile: String? = nil, installType: String? = nil, scanVerdict: String? = nil) {
         self.kind = kind; self.sourceURL = sourceURL; self.catalogEntryID = catalogEntryID
         self.installedVersion = installedVersion; self.signedByProfile = signedByProfile
+        self.installType = installType; self.scanVerdict = scanVerdict
     }
 
     init?(dict: [String: Any]) {
@@ -83,6 +94,8 @@ struct RafiSignGuestSourceRecord {
         self.catalogEntryID = dict["catalogEntryID"] as? String
         self.installedVersion = version
         self.signedByProfile = dict["signedByProfile"] as? String
+        self.installType = dict["installType"] as? String
+        self.scanVerdict = dict["scanVerdict"] as? String
     }
 }
 
@@ -180,6 +193,27 @@ enum RafiSignMode {
 
 // MARK: - Pending install context (F3/F2 seam)
 
+/// Wave C: where an install request actually came from. The F2
+/// `kind` says how the guest is *managed* afterwards (updates); the
+/// origin says how the file *arrived*, which is what Stage 1's
+/// source line reports. Pre-Wave-C call sites leave `.legacy` and
+/// the report falls back to the kind-based labels they shipped with.
+enum RafiSignInstallOrigin: String {
+    case legacy
+    case catalog
+    case manualSource
+    case manualFile
+    case sharedFile
+    case sharedLink
+    case update
+}
+
+/// Wave C: the hybrid install model's two homes for an app.
+enum RafiSignInstallType: String {
+    case guest
+    case real
+}
+
 /// Set by the catalog view and the `rafisign://install` handler right
 /// before an install is routed into upstream's install path, consumed
 /// once by the install seam in LCAppListView. Anything not set here is
@@ -190,6 +224,12 @@ enum RafiSignPendingInstall {
         var sourceURL: String?
         var catalogEntryID: String?
         var accountBanFlag: Bool
+        /// Wave C: arrival origin (Stage 1's source line) and the
+        /// type the user chose in the canonical sheet. The sheet
+        /// writes `installType` back before the F2 record is stored,
+        /// so the record can carry it.
+        var origin: RafiSignInstallOrigin = .legacy
+        var installType: RafiSignInstallType = .guest
     }
 
     private static var current: Context?

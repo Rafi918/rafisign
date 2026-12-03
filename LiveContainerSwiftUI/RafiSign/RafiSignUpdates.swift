@@ -138,7 +138,8 @@ enum RafiSignUpdates {
         RafiSignPendingInstall.set(.init(kind: offer.kind,
                                          sourceURL: nil,
                                          catalogEntryID: offer.kind == .catalog ? offer.catalogEntryID : nil,
-                                         accountBanFlag: false))
+                                         accountBanFlag: false,
+                                         origin: .update))
         var components = URLComponents()
         components.scheme = "livecontainer"
         components.host = "install"

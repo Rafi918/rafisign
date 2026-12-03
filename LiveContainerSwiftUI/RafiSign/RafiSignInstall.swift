@@ -4,14 +4,14 @@
 //  card) extended by features-v2 V2-9 (pre-install report), and the
 //  §1.4 fresh-install guest template application point.
 //
-//  The seam lives in LCAppListView.installIpaFile: every install route
-//  (file picker, URL, share extension, catalog, update) funnels through
-//  it, and the card is presented after the bundle is staged and read
-//  but BEFORE patchExecAndSignIfNeed — nothing is signed until the
-//  user taps «تثبيت». Cancelling removes the staged bundle.
-//
-//  The report is facts only (V2-9 wording discipline): «هذا التقرير
-//  يقرأ اللي مكتوب بالملف بس — مو حكم على التطبيق». No verdicts.
+//  Wave C (2.5.0): the standalone F3 card and its confirmer are
+//  RETIRED — absorbed into the canonical install sheet
+//  (RafiSignInstallSheet.swift), whose Stage 1 is this report and
+//  whose Stage 2 is the B3-2 scan verdict. What survives here is
+//  the report builder itself (the sheet's identity data) and the
+//  fresh-install template. The report stays facts only (V2-9
+//  wording discipline): «هذا التقرير يقرأ اللي مكتوب بالملف بس —
+//  مو حكم على التطبيق». The verdict lives in the scanner, not here.
 //
 
 import Foundation
@@ -90,11 +90,22 @@ enum RafiSignInstallReport {
             }
         }
 
+        // Wave C: the source line reports how the file ARRIVED
+        // (the context's origin) when a Wave-C entry set it; legacy
+        // contexts keep the shipped kind-based labels byte-identical.
         let sourceLabel: String
-        switch context?.kind {
+        switch context?.origin ?? .legacy {
+        case .sharedFile: sourceLabel = "ملف شاركته انت"
+        case .sharedLink: sourceLabel = "رابط نزلته انت"
         case .catalog: sourceLabel = "كتالوج RafiSign"
         case .manualSource: sourceLabel = "مصدر ضفته انت"
-        case .manualFile, nil: sourceLabel = "ملف من بره الكتالوج"
+        case .manualFile: sourceLabel = "ملف من بره الكتالوج"
+        case .update, .legacy:
+            switch context?.kind {
+            case .catalog: sourceLabel = "كتالوج RafiSign"
+            case .manualSource: sourceLabel = "مصدر ضفته انت"
+            case .manualFile, nil: sourceLabel = "ملف من بره الكتالوج"
+            }
         }
 
         return RafiSignPreInstallReport(
@@ -113,83 +124,5 @@ enum RafiSignInstallReport {
     static func applyFreshInstallTemplate(to appInfo: LCAppInfo) {
         appInfo.fixFilePickerNew = true
         appInfo.dontSign = false
-    }
-}
-
-/// Continuation-backed presenter for the F3 card, mirroring the
-/// codebase's AlertHelper pattern: installIpaFile awaits, the sheet
-/// resolves.
-final class RafiSignInstallConfirmer: ObservableObject {
-    @Published var current: RafiSignPreInstallReport?
-    private var continuation: CheckedContinuation<Bool, Never>?
-
-    func confirm(_ report: RafiSignPreInstallReport) async -> Bool {
-        await withCheckedContinuation { continuation in
-            // C2: never overwrite an unresolved continuation — a card
-            // dismissed without resolve (or a second confirm route)
-            // would leak it and hang that install forever. The stale
-            // card's answer is a refusal.
-            self.continuation?.resume(returning: false)
-            self.continuation = continuation
-            DispatchQueue.main.async { self.current = report }
-        }
-    }
-
-    func resolve(_ install: Bool) {
-        current = nil
-        continuation?.resume(returning: install)
-        continuation = nil
-    }
-}
-
-struct RafiSignInstallCardView: View {
-    let report: RafiSignPreInstallReport
-    let confirmer: RafiSignInstallConfirmer
-
-    var body: some View {
-        List {
-            Section {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(report.name).font(.headline)
-                    Text(report.bundleID).font(.caption).foregroundStyle(.secondary)
-                    Text("الإصدار \(report.version) · الحجم \(report.sizeText)")
-                        .font(.subheadline)
-                    Text("المصدر: \(report.sourceLabel)").font(.subheadline)
-                }
-            }
-            if let warning = report.impersonationWarning {
-                Section {
-                    Label(warning, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                }
-            }
-            if report.accountBan {
-                Section {
-                    Label("تحذير: هذا التطبيق ممكن يعرّض حسابك للحظر", systemImage: "exclamationmark.octagon.fill")
-                        .foregroundStyle(.red)
-                }
-            }
-            Section(header: Text("شنو يطلب التطبيق")) {
-                if report.capabilities.isEmpty {
-                    Text("ما معلن عن صلاحيات خاصة")
-                } else {
-                    ForEach(report.capabilities, id: \.self) { capability in
-                        Text(capability)
-                    }
-                }
-                if report.hasTweakDylibs {
-                    Label("بيه ملفات تعديل (dylib) داخل الحزمة", systemImage: "wrench.and.screwdriver")
-                }
-            }
-            Section {
-                Text("هذا التقرير يقرأ اللي مكتوب بالملف بس — مو حكم على التطبيق")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-            Section {
-                Button("تثبيت") { confirmer.resolve(true) }
-                    .font(.headline)
-                Button("إلغاء", role: .destructive) { confirmer.resolve(false) }
-            }
-        }
     }
 }

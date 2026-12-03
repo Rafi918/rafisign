@@ -4085,7 +4085,7 @@
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "أداره التطبيقات في LiveContainer حصراً"
+            "value" : "إدارة التطبيقات تصير من داخل رافي ساين بس"
           }
         },
         "de" : {
@@ -12850,6 +12850,12 @@
     "lc.common.suggested" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "المقترحة"
+          }
+        },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
