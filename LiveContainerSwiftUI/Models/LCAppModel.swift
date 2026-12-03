@@ -135,6 +135,18 @@ class LCAppModel: ObservableObject, Hashable {
             appInfo.multitaskSpecified = uiIsMultitaskModeSpecificed;
         }
     }
+
+    // RafiSign 2.5.0 (Wave B, round-5 §4.3 P-d): the per-app
+    // auto-PiP-on-exit opt-in finally gets its settings surface
+    // (LCAppSettingsView). The flag itself and its OFF default
+    // predate this wave (the C1 play-crash mitigation); only the
+    // switch was missing, so the SceneDelegate auto-PiP path was
+    // unreachable for every app.
+    @Published var uiAutoPiPOnExit : Bool {
+        didSet {
+            appInfo.autoPiPOnExit = uiAutoPiPOnExit
+        }
+    }
     
     public var bundleIdentifier: String {
         get {
@@ -190,6 +202,7 @@ class LCAppModel: ObservableObject, Hashable {
         self.uiDoSymlinkInbox = appInfo.doSymlinkInbox
         self.uiOrientationLock = appInfo.orientationLock
         self.uiIsMultitaskModeSpecificed = appInfo.multitaskSpecified
+        self.uiAutoPiPOnExit = appInfo.autoPiPOnExit
         self.uiUseLCBundleId = appInfo.doUseLCBundleId
         self.uiFixFilePickerNew = appInfo.fixFilePickerNew
         self.uiFixLocalNotification = appInfo.fixLocalNotification
@@ -644,6 +657,7 @@ class LCAppModel: ObservableObject, Hashable {
         toAppInfo.helperProcessesSupport = fromApp.appInfo.helperProcessesSupport
         
         toAppInfo.multitaskSpecified = fromApp.appInfo.multitaskSpecified
+        toAppInfo.autoPiPOnExit = fromApp.appInfo.autoPiPOnExit
         toAppInfo.classicMode = fromApp.appInfo.classicMode
         
         toAppInfo.lastLaunched = fromApp.appInfo.lastLaunched

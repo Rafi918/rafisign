@@ -142,6 +142,17 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
             // this native scene from now on.
             startObservingOrientationIfNeeded()
             forwardOrientation()
+            // RafiSign 2.5.0 (Wave B, round-5 §5.2 Option 1):
+            // foreground arbitration. This guest is taking the
+            // foreground, so every other live native guest yields
+            // it — through the F1.3-as-cured detach (bookkeeping +
+            // observer-removal shield), never a raw foreground=NO
+            // settings push: that push is what made guests
+            // suspendable with unmarked file locks (the DEAD10CC
+            // kills). Exactly one guest carries the foreground at
+            // a time; the yielded guests keep running behind their
+            // shields and reattach in place on return.
+            RafiSignGuestArbitration.detachOtherGuests(except: vc)
         }
 
         func appSceneVC(_ vc: AppSceneViewController!, didUpdateFrom settings: UIMutableApplicationSceneSettings!, transitionContext context: Any!, lifecycleActionType actionType: UInt32) {
@@ -354,6 +365,164 @@ extension AppSceneViewSwiftUI.Coordinator: LCPiPWindowControlling {
     }
 }
 
+// RafiSign 2.5.0 (Wave B, round-5 §5.2 Option 1): foreground
+// arbitration for native guests. Exactly one live native guest
+// holds the foreground at a time; the yield mechanism is the
+// F1.3-as-cured detach (bookkeeping + the observer-removal /
+// foreground-snap shield inside setBackgroundNotificationEnabled:),
+// never a raw foreground=NO settings push — that push is what
+// made guests suspendable with unmarked file locks (DEAD10CC).
+// Road-agnostic by construction: it drives AppSceneViewController
+// state only, so FBSceneManager (legacy, iOS 27+) and hosting
+// (18–26) scenes arbitrate identically. Virtual windows are out
+// of scope — their foreground is the dock's z-order, and several
+// virtual guests are legitimately visible at once.
+@available(iOS 16.1, *)
+enum RafiSignGuestArbitration {
+    /// Called when one native guest activates (setup, reattach,
+    /// PiP unminimize): every other live native guest detaches.
+    static func detachOtherGuests(except foregroundVC: AppSceneViewController) {
+        guard foregroundVC.isNativeWindow else { return }
+        for vc in AppSceneViewController.liveGuestViewControllers() {
+            guard vc !== foregroundVC, vc.isNativeWindow, vc.isAppRunning, !vc.isDetached else { continue }
+            vc.detachForBackground()
+        }
+    }
+
+    /// Scene-level twin, called by SceneDelegate when a scene
+    /// comes to the foreground: guests hosted in OTHER scenes
+    /// yield. This is the path that covers the host's own UI
+    /// scene, whose foregrounding activates no guest at all —
+    /// while the user is in the host UI, every guest sits
+    /// detached behind its shield, alive.
+    static func detachGuests(outside scene: UIWindowScene?) {
+        for vc in AppSceneViewController.liveGuestViewControllers() {
+            guard vc.isNativeWindow, vc.isAppRunning, !vc.isDetached else { continue }
+            if let scene, vc.view.window?.windowScene == scene { continue }
+            vc.detachForBackground()
+        }
+    }
+}
+
+// RafiSign 2.5.0 (Wave B, round-5 §5.2 Option 1): the in-host
+// guest switcher — the surface native mode never had (switching
+// was the system scene switcher only, and the dock is
+// virtual-only). One sheet, two doors: the button overlaid on a
+// running native guest's scene (MultitaskAppWindow) and the
+// apps-list header (RafiSignHomeViews). Rows come from the live
+// view-controller registry, never the caps ledger, so a row is
+// always a guest that provably exists right now. Switching goes
+// through the same bring-existing path LCAppModel uses (native
+// window first, dock second); the activation that follows runs
+// the arbitration above, so the guest being left yields through
+// detach instead of being killed or left claiming the foreground.
+@available(iOS 16.1, *)
+struct RafiSignGuestSwitcherView: View {
+    /// The guest this sheet is presented over (nil from the host
+    /// UI); its row is marked and not tappable.
+    let currentDataUUID: String?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var tick = 0
+
+    private struct Row: Identifiable {
+        var id: String { dataUUID }
+        let dataUUID: String
+        let name: String
+        let icon: UIImage?
+        let stateText: String
+        let isCurrent: Bool
+        let isNative: Bool
+    }
+
+    private var rows: [Row] {
+        _ = tick // re-read the live registry on every refresh tick
+        return AppSceneViewController.liveGuestViewControllers()
+            .filter { $0.isAppRunning }
+            .map { vc in
+                let model = MultitaskRelaunchManager.lookupAppModelOnMainThread(bundleId: vc.bundleId)
+                let state: String
+                if PiPManager.shared!.isPiP(withVC: vc) {
+                    state = "بنافذة عائمة"
+                } else if vc.isDetached {
+                    state = "بالخلفية — محفوظ"
+                } else {
+                    state = "بالواجهة"
+                }
+                return Row(dataUUID: vc.dataUUID,
+                           name: MultitaskWindowManager.appDict[vc.dataUUID]?.displayName
+                               ?? model?.appInfo.displayName() ?? vc.bundleId,
+                           icon: model?.appInfo.iconIsDarkIcon(colorScheme == .dark),
+                           stateText: state,
+                           isCurrent: vc.dataUUID == currentDataUUID,
+                           isNative: vc.isNativeWindow)
+            }
+            .sorted { $0.name < $1.name }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if rows.isEmpty {
+                    Text("ما كو ضيوف شغالين هسه")
+                        .foregroundStyle(.secondary)
+                } else {
+                    List(rows) { row in
+                        Button {
+                            switchTo(row)
+                        } label: {
+                            HStack(spacing: 12) {
+                                if let icon = row.icon {
+                                    IconImageView(icon: icon)
+                                        .frame(width: 38, height: 38)
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(row.name)
+                                        .foregroundStyle(.primary)
+                                    Text(row.isCurrent ? "هذا الضيف" : row.stateText)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if !row.isCurrent {
+                                    Image(systemName: "chevron.forward")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .disabled(row.isCurrent)
+                    }
+                }
+            }
+            .navigationTitle("بدّل بين الضيوف")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("إغلاق") { dismiss() }
+                }
+            }
+        }
+        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
+            tick += 1
+        }
+    }
+
+    private func switchTo(_ row: Row) {
+        // The bring-existing path from LCAppModel: native window
+        // first, dock second. If neither knows the guest the row
+        // stays — the registry said it was alive a moment ago, and
+        // a vanished window is a no-op, not an error.
+        if row.isNative {
+            if !MultitaskWindowManager.openExistingAppWindow(dataUUID: row.dataUUID) {
+                _ = MultitaskDockManager.shared.bringMultitaskViewToFront(uuid: row.dataUUID)
+            }
+        } else {
+            _ = MultitaskDockManager.shared.bringMultitaskViewToFront(uuid: row.dataUUID)
+        }
+        dismiss()
+    }
+}
+
 @available(iOS 16.1, *)
 struct MultitaskAppWindow: View {
     @State var show = true
@@ -362,6 +531,8 @@ struct MultitaskAppWindow: View {
     @State var errorMessage: String? = nil
     @State private var hasScheduledAutoClose = false
     @State private var didRequestManualClose = false
+    // RafiSign 2.5.0 (Wave B): guest-switcher sheet presentation.
+    @State private var showGuestSwitcher = false
     // RafiSign batch 2 (pass 2b): true only when the guest process
     // itself exited (see AppSceneViewSwiftUI.guestExited).
     @State private var guestDidExit = false
@@ -390,6 +561,11 @@ struct MultitaskAppWindow: View {
                     DispatchQueue.main.async {
                         if error == nil {
                             self.pid = Int(pid)
+                            // RafiSign 2.5.0 (Wave B): feed the
+                            // caps engine's pid registry — the
+                            // generation sweep's provable-liveness
+                            // probe for the next host generation.
+                            RafiSignMultitaskCaps.notePid(Int(pid), dataUUID: appInfo.dataUUID)
                         } else {
                             self.errorMessage = error?.localizedDescription
                         }
@@ -414,16 +590,34 @@ struct MultitaskAppWindow: View {
                 // registry keyed by dataUUID.
                 .overlay(alignment: .topTrailing) {
                     if !isVirtualWindowMode {
-                        Button {
-                            AppSceneViewSwiftUI.requestPiP(dataUUID: appInfo.dataUUID)
-                        } label: {
-                            Image(systemName: "pip.enter")
-                                .font(.system(size: 15, weight: .semibold))
-                                .padding(9)
-                                .background(.ultraThinMaterial, in: Circle())
+                        VStack(spacing: 10) {
+                            Button {
+                                AppSceneViewSwiftUI.requestPiP(dataUUID: appInfo.dataUUID)
+                            } label: {
+                                Image(systemName: "pip.enter")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .padding(9)
+                                    .background(.ultraThinMaterial, in: Circle())
+                            }
+                            // RafiSign 2.5.0 (Wave B): the in-guest
+                            // door to the guest switcher — the same
+                            // sheet the apps-list header presents.
+                            Button {
+                                showGuestSwitcher = true
+                            } label: {
+                                Image(systemName: "rectangle.stack")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .padding(9)
+                                    .background(.ultraThinMaterial, in: Circle())
+                            }
                         }
                         .padding(.top, 52)
                         .padding(.trailing, 12)
+                    }
+                }
+                .sheet(isPresented: $showGuestSwitcher) {
+                    if !isVirtualWindowMode {
+                        RafiSignGuestSwitcherView(currentDataUUID: appInfo.dataUUID)
                     }
                 }
             }

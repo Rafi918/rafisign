@@ -74,9 +74,110 @@ struct RafiSignStatusHeader: View {
                 .background(Color.orange.opacity(0.12))
                 .cornerRadius(8)
             }
+
+            // RafiSign 2.5.0 (Wave B): the host-restart
+            // restoration offer (P3) and the host-UI door to the
+            // guest switcher (§5.2 Option 1).
+            RafiSignRestorationCard()
+            if #available(iOS 16.1, *) {
+                RafiSignLiveGuestsHeaderRow()
+            }
         }
         .padding(.horizontal)
         .onAppear { report = RafiSignHealth.evaluate(apps: apps) }
+    }
+}
+
+// MARK: - Wave B (round-5 P3): host-restart restoration offer
+
+/// Shown in the apps-list header when the previous host
+/// generation ended with guests on stage whose processes are
+/// gone. Relaunching re-opens exactly those guests in their
+/// existing containers — the session shape is restored; the
+/// processes are new, which is all any app can do after a host
+/// death (round-5 §6.5).
+struct RafiSignRestorationCard: View {
+    @State private var entries: [RafiSignMultitaskCaps.StageEntry] = []
+
+    var body: some View {
+        Group {
+            if !entries.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("قبل ما ينسد التطبيق آخر مرة، هذني الضيوف كانوا مفتوحين:")
+                        .font(.subheadline)
+                    ForEach(entries, id: \.dataUUID) { entry in
+                        Text(displayName(for: entry))
+                            .font(.subheadline)
+                    }
+                    HStack {
+                        Button("افتحهم") { relaunch() }
+                        Button("تجاهل", role: .cancel) {
+                            RafiSignMultitaskCaps.clearRestorationList()
+                            entries = []
+                        }
+                    }
+                    .font(.subheadline)
+                }
+                .padding(8)
+                .background(Color.blue.opacity(0.10))
+                .cornerRadius(8)
+            }
+        }
+        .onAppear { entries = RafiSignMultitaskCaps.restorationList }
+    }
+
+    private func displayName(for entry: RafiSignMultitaskCaps.StageEntry) -> String {
+        MultitaskRelaunchManager.lookupAppModelOnMainThread(bundleId: entry.relativePath)?.appInfo.displayName() ?? entry.bundleID
+    }
+
+    private func relaunch() {
+        let toRelaunch = entries
+        RafiSignMultitaskCaps.clearRestorationList()
+        entries = []
+        for entry in toRelaunch {
+            guard let model = MultitaskRelaunchManager.lookupAppModelOnMainThread(bundleId: entry.relativePath) else { continue }
+            Task { try? await model.runApp(multitask: true, containerFolderName: entry.dataUUID) }
+        }
+    }
+}
+
+// MARK: - Wave B (round-5 §5.2): live-guests door to the switcher
+
+/// The host-UI door to RafiSignGuestSwitcherView: a header row
+/// that exists only while at least one guest is provably live,
+/// so the switcher is discoverable from the apps list as well as
+/// from inside a running guest.
+@available(iOS 16.1, *)
+struct RafiSignLiveGuestsHeaderRow: View {
+    @State private var showSwitcher = false
+    @State private var tick = 0
+
+    private var liveCount: Int {
+        _ = tick // re-read the live registry on every refresh tick
+        return AppSceneViewController.liveGuestViewControllers().filter { $0.isAppRunning }.count
+    }
+
+    var body: some View {
+        Group {
+            if liveCount > 0 {
+                Button {
+                    showSwitcher = true
+                } label: {
+                    HStack {
+                        Image(systemName: "rectangle.stack")
+                        Text("ضيوف شغالين هسه: \(liveCount) — بدّل بينهم")
+                            .font(.subheadline)
+                        Spacer()
+                    }
+                }
+                .sheet(isPresented: $showSwitcher) {
+                    RafiSignGuestSwitcherView(currentDataUUID: nil)
+                }
+            }
+        }
+        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
+            tick += 1
+        }
     }
 }
 

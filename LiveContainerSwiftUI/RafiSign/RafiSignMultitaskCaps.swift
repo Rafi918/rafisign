@@ -18,6 +18,14 @@
 //  force-quit lands in the same bucket; the spec's floor and the
 //  one-per-generation bound keep that imprecision harmless.
 //
+//  Wave B (round-5 P2): the presumption is now rebuttable. Before
+//  any death is recorded, each leftover guest is checked for
+//  provable liveness (isProvablyAlive); a guest that answers is
+//  reconciled as alive — kept on stage, no death, no step-down.
+//  The device-evidenced fabrication this ends: a busy testing
+//  session's host restarts ratcheted the adjustment to -24 without
+//  a single guest dying of jetsam.
+//
 
 import Foundation
 import SwiftUI
@@ -34,6 +42,8 @@ enum RafiSignMultitaskCaps {
     static let deathCountKey = "RafiSignMultitaskDeathCount"
     static let ledgerKey = "RafiSignMultitaskOnStage"
     static let generationKey = "RafiSignMultitaskGeneration"
+    static let guestPidsKey = "RafiSignMultitaskGuestPids"
+    static let restorationKey = "RafiSignRestorationList"
 
     enum Tier: String {
         case a, b, c, d
@@ -162,6 +172,53 @@ enum RafiSignMultitaskCaps {
 
     static func noteExited(dataUUID: String) {
         onStage = onStage.filter { $0.dataUUID != dataUUID }
+        var pids = guestPids
+        if pids.removeValue(forKey: dataUUID) != nil { guestPids = pids }
+    }
+
+    // MARK: Provable liveness (Wave B, round-5 P2)
+
+    /// The last known LiveProcess pid per guest container, learned
+    /// from MultitaskAppWindow's initialize callback (the same pid
+    /// the launch beacon stamps). Kept apart from the ledger: the
+    /// pid arrives after noteLaunched has already written the
+    /// entry, and the two must not race each other's writes.
+    static var guestPids: [String: Int] {
+        get { (UserDefaults.standard.dictionary(forKey: guestPidsKey) as? [String: Int]) ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: guestPidsKey) }
+    }
+
+    static func notePid(_ pid: Int, dataUUID: String) {
+        guard pid > 0 else { return }
+        var pids = guestPids
+        pids[dataUUID] = pid
+        guestPids = pids
+    }
+
+    /// The only liveness evidence the generation sweep may trust:
+    /// (1) a live view controller in THIS process whose guest
+    /// answers the getpgid probe (AppSceneViewController.isAppRunning
+    /// is exactly that check), or (2) the guest's recorded pid
+    /// still answering getpgid in the new generation — a
+    /// LiveProcess extension can outlive a host process that was
+    /// killed while the guest was on screen, and getpgid is the
+    /// tree's proven cross-process probe (the dead-pid guard in
+    /// AppSceneViewController.m). A recycled pid could in
+    /// principle answer for a dead guest; the consequence is
+    /// bounded (the entry stays on stage and is re-probed next
+    /// generation, and the switcher/arbitration never read the
+    /// ledger) — while the alternative, counting a running guest
+    /// as jetsam, is the fabrication this check exists to end.
+    static func isProvablyAlive(_ entry: StageEntry) -> Bool {
+        if #available(iOS 16.0, *) {
+            for vc in AppSceneViewController.liveGuestViewControllers() where vc.dataUUID == entry.dataUUID {
+                if vc.isAppRunning { return true }
+            }
+        }
+        if let pid = guestPids[entry.dataUUID], pid > 0 {
+            return getpgid(pid_t(pid)) > 0
+        }
+        return false
     }
 
     /// Runs once per host launch, before any new launch: closes the
@@ -175,6 +232,14 @@ enum RafiSignMultitaskCaps {
     /// twice — by the streak length and by the adjustment ceiling
     /// of 0 — so it can never exceed the seeded tier cap, and the
     /// step-down path below is untouched.
+    ///
+    /// Wave B (round-5 P2/P3): the leftover is reconciled BEFORE
+    /// any of that. Guests provably alive (isProvablyAlive) keep
+    /// their stage slots and count as a clean generation for the
+    /// streak; only the unproven remainder takes the death path.
+    /// The unproven remainder is also the new restoration list
+    /// (P3): the session shape the apps-list header offers to
+    /// relaunch after a host restart.
     static func beginGeneration() {
         let previous = UserDefaults.standard.integer(forKey: generationKey)
         UserDefaults.standard.set(previous + 1, forKey: generationKey)
@@ -183,7 +248,17 @@ enum RafiSignMultitaskCaps {
             onStage = []
             return
         }
-        guard !leftover.isEmpty else {
+        var alive: [StageEntry] = []
+        var dead: [StageEntry] = []
+        for entry in leftover {
+            if isProvablyAlive(entry) { alive.append(entry) } else { dead.append(entry) }
+        }
+        if !alive.isEmpty {
+            RafiSignHistory.record(kind: "multitask", outcome: "info",
+                                   detail: "generation start: \(alive.count) guest(s) provably alive; kept on stage, no death recorded")
+        }
+        restorationList = dead
+        guard !dead.isEmpty else {
             let streak = UserDefaults.standard.integer(forKey: cleanStreakKey) + 1
             if streak >= cleanStreakForStepUp && adjustment < 0 {
                 adjustment = adjustment + 1
@@ -193,15 +268,52 @@ enum RafiSignMultitaskCaps {
             } else {
                 UserDefaults.standard.set(streak, forKey: cleanStreakKey)
             }
-            onStage = []
+            onStage = alive
             return
         }
         UserDefaults.standard.set(UserDefaults.standard.integer(forKey: deathCountKey) + 1, forKey: deathCountKey)
         adjustment = adjustment - 1
         UserDefaults.standard.set(0, forKey: cleanStreakKey)
         RafiSignHistory.record(kind: "multitask", outcome: "info",
-                               detail: "presumed jetsam: \(leftover.count) guest(s) on stage at generation end; cap now \(effectiveCap)")
-        onStage = []
+                               detail: "presumed jetsam: \(dead.count) guest(s) on stage at generation end; cap now \(effectiveCap)")
+        onStage = alive
+    }
+
+    // MARK: Host-restart restoration list (Wave B, round-5 P3)
+
+    /// Guests that were on stage when the previous host generation
+    /// ended and were NOT provably alive at this generation's
+    /// start. Their processes are gone — nothing can resurrect a
+    /// process — but the session shape survives, so the apps-list
+    /// header can offer a one-tap relaunch of exactly those
+    /// guests, which is the reachable part of "like a normal app"
+    /// after a host death (round-5 §6.4 P3). Written only by
+    /// beginGeneration; consumed and cleared by the header card.
+    static var restorationList: [StageEntry] {
+        get {
+            let raw = UserDefaults.standard.array(forKey: restorationKey) as? [[String: Any]] ?? []
+            return raw.compactMap { d in
+                guard let b = d["bundleID"] as? String, let p = d["relativePath"] as? String,
+                      let u = d["dataUUID"] as? String, let t = d["launchedAt"] as? Double else { return nil }
+                return StageEntry(bundleID: b, relativePath: p, dataUUID: u, launchedAt: Date(timeIntervalSince1970: t))
+            }
+        }
+        set {
+            UserDefaults.standard.set(newValue.map {
+                ["bundleID": $0.bundleID, "relativePath": $0.relativePath, "dataUUID": $0.dataUUID,
+                 "launchedAt": $0.launchedAt.timeIntervalSince1970] as [String: Any]
+            }, forKey: restorationKey)
+        }
+    }
+
+    static func clearRestorationList() {
+        UserDefaults.standard.removeObject(forKey: restorationKey)
+    }
+
+    static func restorationSummary() -> String {
+        let list = restorationList
+        if list.isEmpty { return "none" }
+        return list.map { "\($0.bundleID)@\($0.dataUUID)" }.joined(separator: ",")
     }
 
     // MARK: Launch gate
@@ -218,15 +330,43 @@ enum RafiSignMultitaskCaps {
         if onStage.contains(where: { $0.bundleID == bundleID }) { return .allow }
         let needed = slotCost(bundleID: bundleID)
         if slotsInUse + needed <= cap { return .allow }
-        if let oldest = onStage.min(by: { $0.launchedAt < $1.launchedAt }) {
-            return .overCap(oldest: oldest)
+        if let candidate = evictionCandidate() {
+            return .overCap(oldest: candidate)
         }
         return .allow
     }
 
-    /// The enforcement card's one action: evict the oldest guest (its
-    /// window receives the eviction notification and terminates through
-    /// the existing show=false path), freeing its slots.
+    /// Wave B (round-5 P5): who pays when the cap is spent.
+    /// Protection ranks, highest first: the foreground guest (the
+    /// live scene that is not detached — rank 2), then a
+    /// detached-but-alive guest (rank 1: the user left it on
+    /// purpose and is coming back; round-5 §6 is built on it not
+    /// being the sacrifice), then any other on-stage guest
+    /// (rank 0). The candidate is the LEAST protected entry, ties
+    /// broken by age, oldest first. An entry with no live view
+    /// controller (a ledger-only guest, or pre-iOS 16) ranks 0 and
+    /// ties by age — exactly the pre-Wave-B oldest-first behaviour
+    /// for everything the live registry cannot see.
+    private static func evictionCandidate() -> StageEntry? {
+        guard !onStage.isEmpty else { return nil }
+        var rank: [String: Int] = [:]
+        if #available(iOS 16.0, *) {
+            for vc in AppSceneViewController.liveGuestViewControllers() where vc.isAppRunning {
+                rank[vc.dataUUID] = vc.isDetached ? 1 : 2
+            }
+        }
+        return onStage.min { a, b in
+            let ra = rank[a.dataUUID] ?? 0
+            let rb = rank[b.dataUUID] ?? 0
+            if ra != rb { return ra < rb }
+            return a.launchedAt < b.launchedAt
+        }
+    }
+
+    /// The enforcement card's one action: evict the chosen guest
+    /// (its window receives the eviction notification and
+    /// terminates through the existing show=false path), freeing
+    /// its slots.
     static func evict(_ entry: StageEntry) {
         NotificationCenter.default.post(name: Notification.Name("RafiSignEvictMultitaskGuest"),
                                         object: nil, userInfo: ["dataUUID": entry.dataUUID])

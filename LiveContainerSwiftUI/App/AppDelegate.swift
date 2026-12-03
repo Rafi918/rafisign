@@ -137,6 +137,19 @@ class SceneDelegate: NSObject, UIWindowSceneDelegate, ObservableObject { // Make
                 guard vc.view.window?.windowScene == windowScene else { continue }
                 vc.reattachForForeground()
             }
+            // RafiSign 2.5.0 (Wave B): foreground arbitration,
+            // scene-level twin of the Coordinator's activation
+            // hook. The guests this scene just reattached hold
+            // the foreground now; guests in OTHER scenes yield
+            // through the same cured detach. This also covers
+            // the host's own UI scene, whose foregrounding
+            // activates no guest: while the user is in the host
+            // UI every live guest sits detached behind its
+            // shield — alive, not suspended by us, not claiming
+            // the foreground.
+            if #available(iOS 16.1, *) {
+                RafiSignGuestArbitration.detachGuests(outside: windowScene)
+            }
         }
     }
 

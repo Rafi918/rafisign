@@ -8,6 +8,7 @@
 #include "AppSceneViewController.h"
 #include "DecoratedAppSceneViewController.h"
 #include "../../LiveContainer/utils.h"
+#import "LiveContainerSwiftUI-Swift.h"
 
 API_AVAILABLE(ios(16.0))
 @interface PiPManager()
@@ -78,6 +79,17 @@ static PiPManager* sharedInstance = nil;
 }
 
 - (void)startPiPWithVC:(AppSceneViewController*)vc {
+    // RafiSign 2.5.0 (Wave B, round-5 §4.3 P-b): the
+    // one-PiP-at-a-time policy is explicit and recorded.
+    // PiPManager is a singleton with a single displayingVC, so
+    // starting PiP for a second guest ends the first guest's PiP
+    // (it is un-minimized back into its scene below) — that used
+    // to happen silently; the repair history now names the
+    // displaced guest and the reason.
+    if(self.displayingVC && self.displayingVC != vc && self.pipController.isPictureInPictureActive) {
+        [RafiSignHistoryRecorder recordWithKind:@"pip" outcome:@"displaced"
+            detail:[NSString stringWithFormat:@"%@: PiP ended because %@ started PiP (one PiP at a time); the displaced guest was re-foregrounded in its scene", self.displayingVC.bundleId, vc.bundleId]];
+    }
     [self.pipController stopPictureInPicture];
     if(self.displayingVC) {
         [self.displayingWindowController unminimizeWindowPiP];
@@ -114,6 +126,12 @@ static PiPManager* sharedInstance = nil;
 
 // PIP delegate
 - (void)pictureInPictureControllerWillStartPictureInPicture:(AVPictureInPictureController *)pictureInPictureController {
+    // RafiSign 2.5.0 (Wave B, round-5 §4.3 P-a): PiP lifecycle
+    // events go to the repair history — before this wave the
+    // failure delegate was NSLog-only and none of this reached
+    // the repair rope.
+    [RafiSignHistoryRecorder recordWithKind:@"pip" outcome:@"started"
+        detail:[NSString stringWithFormat:@"%@: guest-window PiP started", self.displayingVC.bundleId]];
     [self.displayingWindowController minimizeWindowPiP];
     if(self.displayingVC.usesHostingControllerAPI) {
         self.pipVideoCallContentView.frame = CGRectMake(0, 0, self.displayingVC.view.bounds.size.width, self.displayingVC.view.bounds.size.height);
@@ -155,6 +173,10 @@ static PiPManager* sharedInstance = nil;
         [self.pipVideoCallViewController.view.layer removeObserver:self forKeyPath:@"bounds"];
         self.rsPiPLayerObserved = NO;
     }
+    // RafiSign 2.5.0 (Wave B, §4.3 P-a): the stop is recorded too,
+    // after the M1 KVO removal above has made the teardown safe.
+    [RafiSignHistoryRecorder recordWithKind:@"pip" outcome:@"stopped"
+        detail:[NSString stringWithFormat:@"%@: guest-window PiP stopped", self.displayingVC.bundleId]];
     [self.displayingVC.view insertSubview:self.displayingVC.contentView atIndex:0];
     [self.displayingVC setBackgroundNotificationEnabled:true];
     // resize if needed (eg orientation differs)
@@ -169,7 +191,12 @@ static PiPManager* sharedInstance = nil;
 }
 
 - (void)pictureInPictureController:(AVPictureInPictureController *)pictureInPictureController failedToStartPictureInPictureWithError:(NSError *)error {
-    NSLog(@"%@", error.description);
+    // RafiSign 2.5.0 (Wave B, round-5 §4.3 P-a): was NSLog-only —
+    // invisible in every diagnostic export. The failure now goes
+    // to the repair history in the same shape as the other
+    // guest-lifecycle failures.
+    [RafiSignHistoryRecorder recordWithKind:@"pip" outcome:@"failed"
+        detail:[NSString stringWithFormat:@"%@: PiP failed to start (%@ %ld: %@)", self.displayingVC.bundleId, error.domain, (long)error.code, error.localizedDescription]];
 }
 
 - (void)observeValueForKeyPath:(NSString*)keyPath ofObject:(NSObject*)object change:(NSDictionary<NSString *,id> *) change context:(void *) context {

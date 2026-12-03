@@ -32721,6 +32721,23 @@
         }
       }
     },
+    "rafisign.appSettings.autoPiPOnExit" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "نافذة عائمة تلقائياً عند الخروج"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auto PiP on Exit"
+          }
+        }
+      }
+    },
     "rafisign.multitaskAppWindow.stoppedBySystem" : {
       "extractionState" : "manual",
       "localizations" : {

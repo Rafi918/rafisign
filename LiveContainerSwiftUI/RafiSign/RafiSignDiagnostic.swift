@@ -55,6 +55,10 @@ enum RafiSignDiagnostic {
         lines.append("overrides: \(RafiSignOverrides.all().keys.sorted().joined(separator: ","))")
         lines.append("friends-mode: \(RafiSignMode.friendsModeEnabled) developer-marker: \(RafiSignMode.hasDeveloperMarker)")
         lines.append("multitask: \(RafiSignMultitaskCaps.summary())")
+        // RafiSign 2.5.0 (Wave B, round-5 P3): the host-restart
+        // restoration list — which guests the last generation
+        // ended with, unrestored (session shape only).
+        lines.append("restoration: \(RafiSignMultitaskCaps.restorationSummary())")
         // Playkill round-3 fix (item 1): the launch-stage beacon —
         // the last stage the most recent launch reached before it
         // either completed or the host died trying (see

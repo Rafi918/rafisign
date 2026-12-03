@@ -254,6 +254,14 @@ struct LCAppSettingsView: View {
                     } label: {
                         Text("lc.appBanner.multitask".loc)
                     }
+                    // RafiSign 2.5.0 (Wave B, round-5 §4.3 P-d):
+                    // the auto-PiP opt-in's settings switch — the
+                    // flag and its OFF default predate this wave;
+                    // without this row the SceneDelegate auto-PiP
+                    // path was unreachable for every app.
+                    Toggle(isOn: $model.uiAutoPiPOnExit) {
+                        Text("rafisign.appSettings.autoPiPOnExit".loc)
+                    }
                 }
             }
             
