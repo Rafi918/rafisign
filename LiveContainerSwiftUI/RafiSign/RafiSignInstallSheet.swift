@@ -43,8 +43,9 @@ struct RafiSignInstallRequest {
     var payload: Payload
     var context: RafiSignPendingInstall.Context
     /// Files the presenter deletes once the sheet is finished with
-    /// them (the file picker's temp copy). Never the user's own
-    /// files — share/deep-link payloads pass [].
+    /// them (the file picker's temp copy; the share inbox's staged
+    /// copy of a data share — giant audit F-2). Never the user's
+    /// own files.
     var cleanupURLs: [URL] = []
     /// Update offers pre-answer the duplicate block to «حدّث النسخة
     /// الموجودة» (design §5): an update is an install of a new file,

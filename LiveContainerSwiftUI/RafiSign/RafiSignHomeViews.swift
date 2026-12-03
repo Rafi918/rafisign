@@ -168,6 +168,7 @@ struct RafiSignStatusHeader: View {
             if #available(iOS 16.1, *) {
                 RafiSignLiveGuestsHeaderRow()
             }
+            RafiSignRealAppsSection()
         }
         .padding(.horizontal)
         .onAppear {
@@ -303,6 +304,61 @@ struct RafiSignRestorationCard: View {
             guard let model = MultitaskRelaunchManager.lookupAppModelOnMainThread(bundleId: entry.relativePath) else { continue }
             Task { try? await model.runApp(multitask: true, containerFolderName: entry.dataUUID) }
         }
+    }
+}
+
+// MARK: - Wave C ledger management (giant audit F-1)
+
+/// The standalone ledger's management surface — the section the
+/// ledger's own header comment always pointed at. Lists the real
+/// apps the install sheet sent to the home screen, straight from
+/// RafiSignStandaloneLedger.entries(), each with a remove action
+/// wired to the ledger's remove() (which also deletes the entry's
+/// stored icon, so no orphaned icon files). A real app deleted
+/// from the home screen — outside RafiSign — leaves its entry
+/// behind; this is where the user clears it, and because the
+/// sheet's quota counter reads the ledger live (no cached copy),
+/// the count is truthful again the moment an entry is removed.
+/// Shown only while entries exist.
+struct RafiSignRealAppsSection: View {
+    @State private var entries: [RafiSignStandaloneLedger.Entry] = []
+
+    var body: some View {
+        Group {
+            if !entries.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("التطبيقات الحقيقية")
+                        .font(.subheadline)
+                    ForEach(entries) { entry in
+                        HStack(spacing: 8) {
+                            if let icon = RafiSignStandaloneLedger.icon(for: entry.bundleID) {
+                                Image(uiImage: icon)
+                                    .resizable()
+                                    .frame(width: 28, height: 28)
+                                    .cornerRadius(6)
+                            } else {
+                                Image(systemName: "app")
+                                    .frame(width: 28, height: 28)
+                            }
+                            Text(entry.name)
+                                .font(.subheadline)
+                            Spacer()
+                            Button("شيل") {
+                                RafiSignStandaloneLedger.remove(bundleID: entry.bundleID)
+                                entries = RafiSignStandaloneLedger.entries()
+                            }
+                            .font(.subheadline)
+                        }
+                    }
+                    Text("إذا حذفت تطبيق من الشاشة الرئيسية، شيله من هنا حتى يبقى عدّاد التطبيقات الحقيقية صحيح")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(8)
+                .background(Color.secondary.opacity(0.08))
+                .cornerRadius(8)
+            }
+        }
+        .onAppear { entries = RafiSignStandaloneLedger.entries() }
     }
 }
 

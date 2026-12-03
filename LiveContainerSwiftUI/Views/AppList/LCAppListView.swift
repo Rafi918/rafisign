@@ -740,12 +740,31 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
             var context = pending ?? RafiSignPendingInstall.Context(kind: .manualFile, sourceURL: nil, catalogEntryID: nil, accountBanFlag: false)
             if pending == nil { context.origin = .sharedFile }
-            presentInstall(RafiSignInstallRequest(payload: .file(installUrl), context: context))
+            presentInstall(RafiSignInstallRequest(payload: .file(installUrl), context: context,
+                                                  cleanupURLs: sharedInstallInboxCleanup(for: installUrl)))
         } else {
             var context = pending ?? RafiSignPendingInstall.Context(kind: .manualFile, sourceURL: nil, catalogEntryID: nil, accountBanFlag: false)
             if pending == nil { context.origin = .sharedLink }
             presentInstall(RafiSignInstallRequest(payload: .remoteURL(installUrl), context: context))
         }
+    }
+
+    /// Giant audit F-2: a data-representation share lands as a copy
+    /// WE staged in the app-group SharedInstallInbox (ShareModels'
+    /// writeSharedDataToGroupContainer) — not the user's own file —
+    /// so it joins cleanupURLs and the presenter deletes it once
+    /// the sheet is done with it, the picker's temp-copy lifetime
+    /// (the session stages its own copy before any use, so the
+    /// original is free to go at dismissal). Any other file URL —
+    /// the user's own files, deep-link payloads — is never
+    /// registered. The inbox writer names flat files only, so a
+    /// direct-parent match is the exact test.
+    private func sharedInstallInboxCleanup(for fileURL: URL) -> [URL] {
+        guard let group = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: LCSharedUtils.appGroupID()) else { return [] }
+        let inbox = group.appendingPathComponent("SharedInstallInbox", isDirectory: true).standardizedFileURL
+        guard fileURL.standardizedFileURL.deletingLastPathComponent() == inbox else { return [] }
+        return [fileURL]
     }
 
     func removeApp(app: LCAppModel) {

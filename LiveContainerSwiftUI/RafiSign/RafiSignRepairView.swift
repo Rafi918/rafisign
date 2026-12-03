@@ -394,7 +394,7 @@ struct RafiSignRepairView: View {
     /// take him straight to the apps tab where it plays.
     private var tourSection: some View {
         Section(header: Text("شرح التطبيقات")) {
-            Text("الشرح يطلع وحده أول مرة تدخل لصفحة التطبيقات — من هنا تكدر تعيده إلك أو توريه لطالب")
+            Text("الشرح يطلع وحده أول مرة تدخل لصفحة التطبيقات — من هنا تكدر تعيده إلك أو توريه لمستخدم")
                 .font(.footnote).foregroundStyle(.secondary)
             Button("إعادة شرح التطبيقات") {
                 RafiSignAppsTour.requestReplay()

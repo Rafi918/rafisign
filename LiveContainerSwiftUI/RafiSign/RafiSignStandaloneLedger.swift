@@ -13,9 +13,10 @@
 //  SpringBoard for what is actually installed, so this ledger — not
 //  a live system query — is the counter's truth. It is written by
 //  the sheet at apply time. A real app deleted outside RafiSign can
-//  stale it; reconciliation happens where ledger entries are
-//  managed/removed (the Apps tab's real-apps section), never by
-//  silently "correcting" the count behind the user's back.
+//  stale it; reconciliation happens in the apps list's real-apps
+//  section (RafiSignRealAppsSection in RafiSignHomeViews.swift),
+//  where the user removes an entry by hand — never by silently
+//  "correcting" the count behind the user's back.
 //
 
 import Foundation
