@@ -162,7 +162,7 @@ enum RafiSignHealth {
             tier = .unknown
         }
         let guestCert = RafiSignGuestCert.status()
-        return RafiSignHealthReport(
+        let report = RafiSignHealthReport(
             expiry: expiry,
             daysRemaining: days,
             tier: tier,
@@ -174,6 +174,10 @@ enum RafiSignHealth {
             guestCertIssue: guestCert.issue,
             guestCertUpdatedAt: guestCert.updatedAt
         )
+        // B3-6: the home-screen widget renders this same
+        // evaluation — publish it to the app group on every pass.
+        RafiSignWidgetSnapshot.publish(report: report, apps: apps)
+        return report
     }
 
     /// The handover's visible state. M1: the receipt/tombstone alone

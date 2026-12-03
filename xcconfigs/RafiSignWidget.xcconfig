@@ -1,0 +1,8 @@
+//
+//  RafiSignWidget.xcconfig
+//  RafiSign 2.5.0 (B3-6) — the home-screen widget extension.
+//
+
+#include "Global.xcconfig"
+
+PRODUCT_BUNDLE_IDENTIFIER = $(LIVECONTAINER_BUNDLE_IDENTIFIER).RafiSignWidget
