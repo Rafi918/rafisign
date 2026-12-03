@@ -6,7 +6,9 @@
 //  the cap is a device-class budget, not a measurement: tiers from
 //  hw.memsize, slot accounting (a heavy guest costs 2), a step-down
 //  after a presumed-jetsam death, and a user override that always wins.
-//  Step-UP recovery is v1.1 (§2.8.8) and deliberately absent here.
+//  Step-UP recovery (§2.8.8 v1.1, deep-audit M4) lives in
+//  beginGeneration(): five consecutive clean generations restore one
+//  step of adjustment, never above the seeded 0.
 //
 //  Death detection, honestly scoped: multitask guests live and die
 //  with the host process. The engine keeps an on-stage ledger; when a
@@ -27,6 +29,7 @@ enum RafiSignMultitaskCaps {
     static let adjustmentKey = "RafiSignMultitaskCapAdjustment"
     static let overrideKey = "RafiSignMultitaskCapOverride"
     static let cleanStreakKey = "RafiSignMultitaskCleanStreak"
+    static let cleanStreakForStepUp = 5
     static let heavyObservedKey = "RafiSignHeavyGuestsObserved"
     static let deathCountKey = "RafiSignMultitaskDeathCount"
     static let ledgerKey = "RafiSignMultitaskOnStage"
@@ -163,12 +166,33 @@ enum RafiSignMultitaskCaps {
 
     /// Runs once per host launch, before any new launch: closes the
     /// previous generation. Leftover on-stage guests = one presumed
-    /// jetsam event (cap -1, floor enforced by effectiveCap).
+    /// jetsam event (cap -1, floor enforced by effectiveCap). A
+    /// previous generation that ended with an empty stage is clean
+    /// and builds the clean streak; at five consecutive clean
+    /// generations a negative adjustment steps back up by one and
+    /// the streak restarts (deep-audit M4: the streak counter was
+    /// written-but-never-read dead state). Recovery is bounded
+    /// twice — by the streak length and by the adjustment ceiling
+    /// of 0 — so it can never exceed the seeded tier cap, and the
+    /// step-down path below is untouched.
     static func beginGeneration() {
         let previous = UserDefaults.standard.integer(forKey: generationKey)
         UserDefaults.standard.set(previous + 1, forKey: generationKey)
         let leftover = onStage
-        guard previous > 0, !leftover.isEmpty else {
+        guard previous > 0 else {
+            onStage = []
+            return
+        }
+        guard !leftover.isEmpty else {
+            let streak = UserDefaults.standard.integer(forKey: cleanStreakKey) + 1
+            if streak >= cleanStreakForStepUp && adjustment < 0 {
+                adjustment = adjustment + 1
+                UserDefaults.standard.set(0, forKey: cleanStreakKey)
+                RafiSignHistory.record(kind: "multitask", outcome: "info",
+                                       detail: "clean streak \(streak): cap step-up; adjustment now \(adjustment); cap now \(effectiveCap)")
+            } else {
+                UserDefaults.standard.set(streak, forKey: cleanStreakKey)
+            }
             onStage = []
             return
         }

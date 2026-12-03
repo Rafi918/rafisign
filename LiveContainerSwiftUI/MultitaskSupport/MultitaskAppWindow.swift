@@ -101,6 +101,20 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
 
         func appSceneVC(_ vc: AppSceneViewController!, didInitializeWithError error: (any Error)!) {
             appSceneVC = vc
+            // RafiSign playkill round-2 fix (item 1a): a launch-stage
+            // error arriving here with no death cause recorded is
+            // the init-error path (extensionWithIdentifier failed
+            // inside init, which returns nil after this callback).
+            // The nil-identifier branch stamps its own cause before
+            // calling here, and the interruption funnel stamps its
+            // cause before its error callback, so the cause==nil
+            // gate leaves exactly one history record per failure.
+            if let error, AppSceneViewController.rsDeathCause(forBundleId: bundleId) == nil {
+                AppSceneViewController.rsRecordDeathCause("launch-failed", forBundleId: bundleId)
+                let nsError = error as NSError
+                RafiSignHistory.record(kind: "guest-launch", outcome: "failed",
+                                       detail: "\(bundleId): launch failed before the guest started (\(nsError.domain) \(nsError.code): \(nsError.localizedDescription))")
+            }
             DispatchQueue.main.async {
                 (vc.view.window?.windowScene?.statusBarManager as? LCStatusBarManager)?.nativeWindowViewController = vc
             }
@@ -270,6 +284,32 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
         // clearing show.
         if coordinator.closeRequested?.wrappedValue == true {
             (uiViewController as? AppSceneViewController)?.terminate()
+        } else if let vc = uiViewController as? AppSceneViewController, vc.isNativeWindow,
+                  AppSceneViewController.rsDeathCause(forBundleId: coordinator.bundleId) == nil {
+            // RafiSign playkill round-2 fix (items 1b + 2): the
+            // system dismantled this native guest's window with no
+            // explicit close and no recorded exit — the silent
+            // teardown fingerprint (the iOS 27.2 native-scene
+            // invalidation class, upstream #1741). Record it
+            // (death cause + history), then route the controller
+            // through the normal termination cleanup so the exit
+            // delegate frees the multitask ledger slot and drives
+            // the terminated screen / bounded auto-relaunch
+            // machinery, instead of the guest vanishing with a
+            // poisoned ledger and cause=- in the export.
+            // terminate() first mirrors the explicit-close branch
+            // above: removal is certain here, so a still-living
+            // guest process — or a launch still in flight, via the
+            // B2-10 cancellation flag — must not be left running
+            // invisibly behind a window that no longer exists.
+            // The cause==nil gate keeps every processed exit
+            // (self-exit, interruption, manual close, eviction,
+            // launch failure) out of this road: those stamp first.
+            AppSceneViewController.rsRecordDeathCause("teardown-unrecorded", forBundleId: coordinator.bundleId)
+            RafiSignHistory.record(kind: "guest-death", outcome: "info",
+                                   detail: "\(coordinator.bundleId): native window dismantled by the system with no recorded exit; routed through termination cleanup")
+            vc.terminate()
+            vc.appTerminationCleanUp()
         }
         // RafiSign fix wave (F2.2): leave the coordinator registry.
         if AppSceneViewSwiftUI.coordinatorsByDataUUID[coordinator.dataUUID] === coordinator {

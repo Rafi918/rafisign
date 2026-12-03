@@ -66,6 +66,10 @@ static NSHashTable<AppSceneViewController*> *rsLiveGuestViewControllers = nil;
 // recorded by the SwiftUI close paths, which know the close was
 // explicit). Read by MultitaskRelaunchManager and by the terminated
 // screen so a system kill is never presented as a guest failure.
+// Playkill round-2 fix adds: "launch-failed" (the launch never
+// produced a working scene) and "teardown-unrecorded" (the native
+// window layer was dismantled, or this controller deallocated,
+// with the exit never processed).
 static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCause.";
 
 + (void)rsRecordDeathCause:(NSString*)cause forBundleId:(NSString*)bundleId {
@@ -186,6 +190,7 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
     self.delegate = delegate;
     self.dataUUID = dataUUID;
     self.bundleId = bundleId;
+    [AppSceneViewController rsClearDeathCauseForBundleId:bundleId];
     self.scaleRatio = 1.0;
     self.isAppTerminationCleanUpCalled = false;
     self.isNativeWindow = [NSUserDefaults.lcSharedDefaults integerForKey:@"LCMultitaskMode" ] == 1;
@@ -284,6 +289,16 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
                 return;
             }
             NSError* error = [NSError errorWithDomain:@"LiveProcess" code:2 userInfo:@{NSLocalizedDescriptionKey: @"Failed to start app. Child process has unexpectedly crashed"}];
+            // RafiSign playkill round-2 fix (item 1a): this branch
+            // used to be display-only — the error sat in a window
+            // the user may never read and the failed launch left
+            // no trace (cause=- in the export). Stamp the cause
+            // and land the error in the repair history. The
+            // Coordinator's didInitializeWithError records the
+            // same failure class for the init-error path; its
+            // cause==nil gate keeps this branch to one record.
+            [AppSceneViewController rsRecordDeathCause:@"launch-failed" forBundleId:self.bundleId];
+            [RafiSignHistoryRecorder recordWithKind:@"guest-launch" outcome:@"failed" detail:[NSString stringWithFormat:@"%@: extension request returned no identifier (%@ %ld: %@)", self.bundleId, error.domain, (long)error.code, error.localizedDescription]];
             [delegate appSceneVC:self didInitializeWithError:error];
         }
     }];
@@ -634,6 +649,31 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
 
 - (BOOL)usesHostingControllerAPI {
     return _hostingController != nil;
+}
+
+// RafiSign playkill round-2 fix (item 1c): the last silent branch.
+// A controller that deallocates with its cleanup never run and no
+// death cause recorded takes an unrecorded guest session with it:
+// either the launch never produced a working scene (no identifier,
+// or setUpAppPresenter never ran), or the extension request was
+// still live and the exit was never processed — the teardown
+// fingerprint when the SwiftUI dismantle road also missed. Every
+// processed road stamps first (interruption funnel, the SwiftUI
+// close paths, the Coordinator's self-exit, the launch-failure
+// records above), so the two gates below keep this to genuinely
+// unrecorded deaths. Ivars are read directly: no delegate, no
+// async work, only defaults writes, which are safe in dealloc.
+- (void)dealloc {
+    if(_bundleId != nil && !_isAppTerminationCleanUpCalled
+       && [AppSceneViewController rsDeathCauseForBundleId:_bundleId] == nil) {
+        if(_identifier == nil || _sceneID == nil) {
+            [AppSceneViewController rsRecordDeathCause:@"launch-failed" forBundleId:_bundleId];
+            [RafiSignHistoryRecorder recordWithKind:@"guest-launch" outcome:@"failed" detail:[NSString stringWithFormat:@"%@: view controller deallocated before its scene was activated (identifier %@)", _bundleId, _identifier ? @"present" : @"nil"]];
+        } else {
+            [AppSceneViewController rsRecordDeathCause:@"teardown-unrecorded" forBundleId:_bundleId];
+            [RafiSignHistoryRecorder recordWithKind:@"guest-death" outcome:@"info" detail:[NSString stringWithFormat:@"%@: view controller deallocated with a live extension request and no recorded exit", _bundleId]];
+        }
+    }
 }
 
 @end

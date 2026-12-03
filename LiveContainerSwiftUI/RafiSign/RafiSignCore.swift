@@ -267,6 +267,19 @@ enum RafiSignHistory {
     }
 }
 
+// MARK: - ObjC history bridge (playkill round-2 fix, item 1)
+
+/// AppSceneViewController (ObjC) must land launch-failure and
+/// dealloc records in the same repair history the diagnostic export
+/// prints. RafiSignHistory is a Swift-only enum, so this thin @objc
+/// recorder forwards to it — same store, same lock, same entry
+/// format; no second writer is introduced.
+@objc final class RafiSignHistoryRecorder: NSObject {
+    @objc static func record(kind: String, outcome: String, detail: String) {
+        RafiSignHistory.record(kind: kind, outcome: outcome, detail: detail)
+    }
+}
+
 // MARK: - Stats counters (refresh-hardening §5.2 / H7 footer)
 
 enum RafiSignStats {
