@@ -291,25 +291,44 @@ enum RafiSignHistory {
 /// survives the host process dying mid-launch. The diagnostic export
 /// prints the last stage reached, so the next silent death — from
 /// any cause — names its own stage instead of nothing. Minimal by
-/// design: stage string + timestamp, no bundle id, no payload. A
+/// design: stage string + timestamp, plus — since round-5 step 1 —
+/// the dataUUID of the container whose launch is stamping, when
+/// the stamping site knows it (the beacon is a single last-write
+/// record, so without the UUID a stamp left at `pid` by a
+/// superseded attempt is indistinguishable from the current
+/// attempt's; round-5 report §3). Still no bundle id. A
 /// successful launch leaves the beacon at "presenter-done"; the
 /// next launch overwrites it starting from "signed".
 enum RafiSignLaunchBeacon {
     static let stageKey = "RafiSignLaunchStage"
     static let stageAtKey = "RafiSignLaunchStageAt"
+    static let dataUUIDKey = "RafiSignLaunchStageDataUUID"
 
     static func mark(_ stage: String) {
+        mark(stage, dataUUID: nil)
+    }
+
+    static func mark(_ stage: String, dataUUID: String?) {
         let defaults = LCUtils.appGroupUserDefault
         defaults.set(stage, forKey: stageKey)
         defaults.set(Date().timeIntervalSince1970, forKey: stageAtKey)
+        if let dataUUID, !dataUUID.isEmpty {
+            defaults.set(dataUUID, forKey: dataUUIDKey)
+        } else {
+            // Sites that stamp before a container is in scope (the
+            // "signed" / "window-open" stages) clear any UUID a
+            // previous attempt left behind, so the beacon never
+            // attributes a stage to the wrong container.
+            defaults.removeObject(forKey: dataUUIDKey)
+        }
         _ = defaults.synchronize()
     }
 
-    static var last: (stage: String, at: Date?)? {
+    static var last: (stage: String, at: Date?, dataUUID: String?)? {
         let defaults = LCUtils.appGroupUserDefault
         guard let stage = defaults.string(forKey: stageKey) else { return nil }
         let t = defaults.double(forKey: stageAtKey)
-        return (stage, t > 0 ? Date(timeIntervalSince1970: t) : nil)
+        return (stage, t > 0 ? Date(timeIntervalSince1970: t) : nil, defaults.string(forKey: dataUUIDKey))
     }
 }
 
@@ -319,6 +338,10 @@ enum RafiSignLaunchBeacon {
 @objc final class RafiSignLaunchBeaconRecorder: NSObject {
     @objc static func mark(stage: String) {
         RafiSignLaunchBeacon.mark(stage)
+    }
+
+    @objc static func mark(stage: String, dataUUID: String?) {
+        RafiSignLaunchBeacon.mark(stage, dataUUID: dataUUID)
     }
 }
 

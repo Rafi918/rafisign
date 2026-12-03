@@ -60,7 +60,11 @@ enum RafiSignDiagnostic {
         // either completed or the host died trying (see
         // RafiSignLaunchBeacon in RafiSignCore.swift).
         if let beacon = RafiSignLaunchBeacon.last {
-            lines.append("launch-stage: \(beacon.stage) at=\(beacon.at?.ISO8601Format() ?? "-")")
+            var beaconLine = "launch-stage: \(beacon.stage) at=\(beacon.at?.ISO8601Format() ?? "-")"
+            if let dataUUID = beacon.dataUUID {
+                beaconLine += " dataUUID=\(dataUUID)"
+            }
+            lines.append(beaconLine)
         } else {
             lines.append("launch-stage: none")
         }

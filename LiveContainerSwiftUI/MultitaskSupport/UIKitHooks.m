@@ -42,7 +42,23 @@ void hook_FBScene_performUpdateWithoutActivation(FBScene* self, SEL _cmd, void (
         [self hook__performUpdateWithoutActivation:updateBlock];
         return;
     }
-    
+
+    // RafiSign playkill round-5 fix (step 1, F-6): the wrap below
+    // reads self.delegate as a _UISceneHostingController and pulls
+    // the hosting view's transform/superview insets out of it.
+    // Scenes created by FBSceneManager — the legacy presenter road,
+    // the only road on iOS 16–17 and on iOS 27+ — have no hosting
+    // controller in that slot: the cast is invalid there and its
+    // inputs (a nil or unrelated view) can only produce wrong
+    // insets. Pass those scenes through with the original block,
+    // untouched; hosting scenes keep the fix below exactly as
+    // before. A missing class lookup resolves to "not hosting",
+    // which is the safe direction.
+    if(![self.delegate isKindOfClass:PrivClass(_UISceneHostingController)]) {
+        [self hook__performUpdateWithoutActivation:updateBlock];
+        return;
+    }
+
     _UISceneHostingController *controller = self.delegate;
     _UISceneHostingView *view = controller.sceneView;
     id wrappedBlock = ^(UIMutableApplicationSceneSettings *settings, FBSSceneTransitionContext *context) {

@@ -270,7 +270,10 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
             self.pid = [self.extension pidForRequestIdentifier:self.identifier];
             // RafiSign playkill round-3 fix (item 1): launch-stage
             // beacon — the extension request returned a pid.
-            [RafiSignLaunchBeaconRecorder markWithStage:@"pid"];
+            // Round-5 step 1: the stamp now also carries this
+            // attempt's dataUUID, so a beacon left at "pid" can be
+            // attributed to the container that produced it.
+            [RafiSignLaunchBeaconRecorder markWithStage:@"pid" dataUUID:self.dataUUID];
             if(self.isLaunchCancelled) {
                 // RafiSign batch 2 (B2-10): the window was closed
                 // while the extension was still starting. Kill the
@@ -278,6 +281,18 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
                 // cleanup (which also unregisters the container
                 // above) instead of presenting a scene whose window
                 // is already gone.
+                // RafiSign playkill round-5 fix (step 1): this
+                // branch used to be silent by design — it stamps
+                // the beacon at "pid" and then produces no record
+                // at all, which is exactly the 13:20:06Z fingerprint
+                // (round-5 report §3, candidate 1). Record it. A
+                // cancelled launch is not a failure, so no death
+                // cause is stamped; and no other path records this
+                // launch (the delegate error is never delivered
+                // here, and the cleanup below suppresses the
+                // -dealloc recorder), so the exactly-one-record
+                // discipline for real failures is untouched.
+                [RafiSignHistoryRecorder recordWithKind:@"guest-launch" outcome:@"cancelled" detail:[NSString stringWithFormat:@"%@: launch cancelled after the extension started (pid %d); guest terminated before its scene was created", self.bundleId, self.pid]];
                 [self terminate];
                 [self appTerminationCleanUp];
                 return;
@@ -314,6 +329,17 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
 }
 
 - (void)setUpAppPresenter {
+    // RafiSign playkill round-5 fix (step 1): launch-stage beacon —
+    // presenter setup ENTERED, stamped before the guard and before
+    // either presenter branch. Round 5 showed a launch can stop
+    // between the "pid" stamp and "presenter-done" leaving no trace
+    // of ever having entered this method (the 13:20:06Z
+    // fingerprint). With this stamp the export discriminates:
+    // beacon at "pid" = this dispatch never ran; beacon at
+    // "presenter-entry" + a guard record = the dead-pid guard
+    // fired; beacon at "presenter-entry" alone = the stop is
+    // inside one of the branches below.
+    [RafiSignLaunchBeaconRecorder markWithStage:@"presenter-entry" dataUUID:self.dataUUID];
     RBSProcessPredicate* predicate = [PrivClass(RBSProcessPredicate) predicateMatchingIdentifier:@(self.pid)];
     FBProcessManager *manager = [PrivClass(FBProcessManager) sharedInstance];
     // At this point, the process is spawned and we're ready to create a scene to render in our app
@@ -491,6 +517,24 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
         
         self.contentView = [[UIView alloc] init];
         [self.contentView addSubview:self.presenter.presentationView];
+
+        // RafiSign playkill round-5 fix (step 1, F-5): the hosting
+        // branch above calls appSceneVCWillActivateScene during
+        // setup; this branch never did (guard audit F-5), so on the
+        // legacy road the delegate's initial settings push,
+        // orientation forwarding and frame setup began only at the
+        // first reattachForForeground. Call it here with the same
+        // timing — scene created and presenter activated, content
+        // view built, before the shared tail attaches the content
+        // view — and the same single argument the hosting branch
+        // passes, so a legacy guest's first session starts from the
+        // same activation state. Both delegates implement the
+        // selector (the Coordinator and Decorated), and the hosting
+        // branch has always made this call unconditionally. The
+        // hosting branch is untouched, so iOS 18–26 behaviour is
+        // unchanged; iOS 16–17 take the same legacy road and get
+        // the same correction.
+        [self.delegate appSceneVCWillActivateScene:self];
     }
     [self.view addSubview:_contentView];
     
@@ -511,7 +555,9 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
     [self.view.window.windowScene _registerSettingsDiffActionArray:@[self] forKey:self.sceneID];
     // RafiSign playkill round-3 fix (item 1): launch-stage beacon —
     // presenter setup completed; the launch sequence is done.
-    [RafiSignLaunchBeaconRecorder markWithStage:@"presenter-done"];
+    // Round-5 step 1: carries the attempt's dataUUID, like the
+    // "pid" and "presenter-entry" stamps above.
+    [RafiSignLaunchBeaconRecorder markWithStage:@"presenter-done" dataUUID:self.dataUUID];
 }
 
 - (void)terminate {
