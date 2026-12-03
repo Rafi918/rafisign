@@ -73,8 +73,16 @@ LC_MIRROR_SHA256 = "bec41bc21d75a0f2e85a0aa589ce5772e24e410deb017486758a3bc0503c
 # RafiBoot 2.0: LiveContainer + SideStore's stable channel is RafiSign
 # itself (the fork of this very build, published as Rafi918/rafisign
 # v1.0.0), taken only by its SHA-256, the phase-8 verified build.
-RAFISIGN_URL = "https://github.com/Rafi918/rafisign/releases/download/v1.0.0/RafiSign.ipa"
-RAFISIGN_SHA256 = "36d556ef03ba031fa850a061e3091eae0bb2c4ad59c6f81fc9367df374cc2ea4"
+# RafiBoot 2.5: the pin is a triple — (version, URL, SHA-256). The
+# version is the pinned build's own CFBundleShortVersionString; from
+# the 2.5.0 release on, one number names the app, the engine and the
+# release tag, and a repin moves all three together. `rafiboot
+# update`'s app half compares the installed app's version against
+# this one. Until the 2.5.0 repin, the pin still names the 1.0.0
+# build it points at — the truth about that build.
+RAFISIGN_VERSION = "2.5.0"
+RAFISIGN_URL = "https://github.com/Rafi918/rafisign/releases/download/v2.5.0/RafiSign.ipa"
+RAFISIGN_SHA256 = "6a618e6e34dfca46e7fee2e7ab90cd828d9e3cd739e4336440f1858e8278d3c2"
 
 # Madeira's nightly: what its CI uploads for every push to `main`; its
 # releases before 0.2.0 predate the self-refresh.
@@ -335,7 +343,7 @@ def latest(build, channel, ios):
         return Release(version, "https://github.com/%s/releases/download/%s/Madeira-%s.ipa" % (
             MADEIRA_REPO, tag, version), tag)
     if build == LIVECONTAINER and channel == STABLE:
-        return Release("1.0.0", RAFISIGN_URL, RAFISIGN_SHA256, RAFISIGN_SHA256, date="2026-11-30")
+        return Release(RAFISIGN_VERSION, RAFISIGN_URL, RAFISIGN_SHA256, RAFISIGN_SHA256, date="2026-11-30")
     if build == CUSTOM:
         raise CatalogError("A custom IPA isn't downloaded.")
     repo, asset = REPOS[build], ASSETS[build]

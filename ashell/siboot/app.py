@@ -1002,9 +1002,19 @@ class App:
                 notes += handoff.hand_over(session, prepared.build, prepared.bundle_id, record, signed,
                                            sign_in).notes
             except Exception as e:
-                if prepared.build in (catalog.SIDESTORE, catalog.LIVECONTAINER):
+                if prepared.build in (catalog.SIDESTORE, catalog.LIVECONTAINER) and not getattr(
+                        self, "update_run", False):
                     raise Failure("%s is installed, but couldn't be given the pairing file (%s). Write it from "
                                   "Tools › Pairing." % (prepared.name, e))
+                # RafiBoot 2.5, on an update run (rafiboot.appupdate sets
+                # update_run): the app IS installed — an update run's
+                # container already holds the pairing and the seed, and
+                # install-over preserves both — so a handover miss here
+                # is a note, never the run reported as failed over a
+                # success. The page's own runs keep the Failure above.
+                if prepared.build in (catalog.SIDESTORE, catalog.LIVECONTAINER):
+                    log("install: update run: %s is installed; the pairing handover didn't complete (%s)"
+                        % (prepared.name, e))
                 notes.append("Couldn't give %s the pairing file (%s)." % (prepared.name, e))
         # RafiBoot 2.0's one addition to this step: RafiSign's single-sign-in
         # seed (rafiboot.handover, format v1), written with the install it

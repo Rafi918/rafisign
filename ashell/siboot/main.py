@@ -247,6 +247,26 @@ def main(argv, restarted=False, kept=None):
 
 
 def update():
+    # RafiBoot 2.5: with a pairing record saved (RafiSign was installed
+    # through this engine), `rafiboot update` is the whole update —
+    # the engine first, then RafiSign itself, in five Arabic stages
+    # (rafiboot.appupdate). Without a record it keeps its engine-only
+    # meaning below, word for word — and so does an engine-only build
+    # (upstream's distribution shape), which carries no rafiboot
+    # package beside the engine at all: the import misses, and the
+    # body below runs exactly as it did before 2.5. A miss anywhere
+    # else (the package present, a module inside it broken) is a
+    # broken build, not this shape, and stays loud.
+    try:
+        from rafiboot import appupdate
+    except ModuleNotFoundError as e:
+        if e.name != "rafiboot":
+            raise
+        appupdate = None
+    if appupdate is not None:
+        code = appupdate.update(say, style, RED)
+        if code is not None:
+            return code
     from . import update as updater
     try:
         version = updater.run(lambda step: say(step))

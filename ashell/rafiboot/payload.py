@@ -6,8 +6,13 @@ is the phase-8 verified build; step 1 checks every download against
 it before anything signs.
 """
 
-IPA_URL = "https://github.com/Rafi918/rafisign/releases/download/v1.0.0/RafiSign.ipa"
-IPA_SHA256 = "36d556ef03ba031fa850a061e3091eae0bb2c4ad59c6f81fc9367df374cc2ea4"
+# The pin is a triple — (version, URL, SHA-256) — mirroring
+# siboot.catalog's RAFISIGN_* pin; a repin moves all three together.
+# IPA_VERSION is the pinned build's own CFBundleShortVersionString
+# (until the 2.5.0 repin: the 1.0.0 build below).
+IPA_VERSION = "2.5.0"
+IPA_URL = "https://github.com/Rafi918/rafisign/releases/download/v2.5.0/RafiSign.ipa"
+IPA_SHA256 = "6a618e6e34dfca46e7fee2e7ab90cd828d9e3cd739e4336440f1858e8278d3c2"
 IPA_NAME = "RafiSign.ipa"
 # The kept copy's name in the downloads folder (catalog.downloads_dir()).
 KEPT_NAME = "RafiSign.ipa"

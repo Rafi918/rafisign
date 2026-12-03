@@ -74,7 +74,7 @@ def stamp(sha, v):
 
 def check():
     """The zip, alone on the path, imports and names its version."""
-    probe = "import sys; sys.path[:0] = [sys.argv[1]]; import siboot.main, siboot.web, rafiboot.handover; print(siboot.VERSION)"
+    probe = "import sys; sys.path[:0] = [sys.argv[1]]; import siboot.main, siboot.web, rafiboot.handover, rafiboot.appupdate; print(siboot.VERSION)"
     got = subprocess.run([sys.executable, "-I", "-c", probe, OUT], capture_output=True, text=True,
                          cwd=os.path.dirname(OUT))
     if got.returncode != 0:

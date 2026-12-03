@@ -108,8 +108,20 @@ def run(progress):
     if current() is None or os.path.realpath(here) != os.path.realpath(current()):
         raise RuntimeError("siboot runs from %s, not from its install: run the install line instead." % here)
     c = catalog.client(600)
+    # RafiBoot 2.5: which install.sh to believe is decided BEFORE any
+    # download. A stale CDN copy carries an old build's SHA-256, and
+    # the old loop took the first answering copy's word — so a stale
+    # copy could call this build "the newest" when it wasn't. Now:
+    # raw.githubusercontent.com (bases()[0]) is authoritative when it
+    # answers; where it doesn't, two CDN copies must agree on the
+    # SHA-256 before either is believed, and copies that disagree are
+    # never downloaded from. With $SIBOOT_BASE set (a test or local
+    # server) the first base that answers decides, as before.
+    listed = bases()
+    override = bool(os.environ.get("SIBOOT_BASE"))
+    wants = {}
     last = "nothing answered"
-    for base in bases():
+    for base in listed:
         progress("Checking %s" % catalog.host_of(base))
         try:
             r = c.get(base + "/ashell/install.sh")
@@ -124,17 +136,33 @@ def run(progress):
         if not want:
             last = "install.sh carries no SHA-256"
             continue
-        if sha256_of(current()) == want:
-            return None
-        progress("Downloading siboot")
-        part = os.path.join(app_dir(), "download.part")
+        wants[base] = want
+        if override:
+            break
+    if not wants:
+        raise RuntimeError("Couldn't update siboot (%s). Try again in a few minutes." % last)
+    if override:
+        chosen = wants[next(iter(wants))]
+    elif listed[0] in wants:
+        chosen = wants[listed[0]]
+    else:
+        agreed = {w for w in wants.values() if sum(1 for x in wants.values() if x == w) >= 2}
+        if len(agreed) != 1:
+            raise RuntimeError("Couldn't update siboot (%s). Try again in a few minutes." %
+                               "the copies don't agree on the newest build")
+        chosen = agreed.pop()
+    if sha256_of(current()) == chosen:
+        return None
+    progress("Downloading siboot")
+    part = os.path.join(app_dir(), "download.part")
+    for base in [b for b in listed if wants.get(b) == chosen]:
         try:
             size, got = catalog.fetch(base + "/ashell/bin/siboot.zip", part, lambda done, total: None)
         except catalog.CatalogError as e:
             last = str(e)
             continue
         try:
-            if got != want:
+            if got != chosen:
                 last = "the download doesn't match install.sh's SHA-256 (a copy that's not updated yet)"
                 continue
             version = place(part, got)
