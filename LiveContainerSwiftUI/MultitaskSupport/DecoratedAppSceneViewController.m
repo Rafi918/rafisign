@@ -145,7 +145,7 @@
         return;
     }
     UIAction *pipScopeInfo = [UIAction actionWithTitle:@"صورة النافذة العائمة تبقى داخل رافي ساين — الصوت يكمّل برّه، والصورة ترجع من ترجع للتطبيق" image:nil identifier:nil handler:^(__kindof UIAction * _Nonnull action) {}];
-    pipScopeInfo.attributes = UIActionAttributeDisabled;
+    pipScopeInfo.attributes = UIActionAttributesDisabled;
     // The menu is STORED on the button (the old title-menu
     // provider rebuilt a transient menu per presentation), so
     // the handlers capture weakSelf — a strong capture would
