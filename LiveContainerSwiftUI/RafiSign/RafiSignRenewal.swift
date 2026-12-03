@@ -39,7 +39,7 @@ import SwiftUI
 final class RafiSignRenewalController: ObservableObject {
     static let shared = RafiSignRenewalController()
 
-    enum Phase {
+    enum Phase: Equatable {
         case idle
         case working
         case tunnelDown        // pending flag planted; guidance showing

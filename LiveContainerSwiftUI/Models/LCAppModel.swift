@@ -418,7 +418,14 @@ class LCAppModel: ObservableObject, Hashable {
             if transportBundleID == nil || uiSelectedContainer?.folderName == nil {
                 let missing = transportBundleID == nil ? "the app's bundle path" : "a selected container"
                 if let transportBundleID {
-                    AppSceneViewController.rsRecordDeathCause("launch-failed", forBundleId: transportBundleID)
+                    // AppSceneViewController is iOS 16+; this block
+                    // only runs on the multitask road, which is
+                    // itself iOS 16+ — the check documents that and
+                    // satisfies the compiler. The history record and
+                    // the throw below run on every path regardless.
+                    if #available(iOS 16.0, *) {
+                        AppSceneViewController.rsRecordDeathCause("launch-failed", forBundleId: transportBundleID)
+                    }
                 }
                 RafiSignHistory.record(kind: "guest-launch", outcome: "failed",
                                        detail: "\(transportBundleID ?? appInfo.bundleIdentifier() ?? "?"): multitask launch aborted before transport — missing \(missing); no window was created")
