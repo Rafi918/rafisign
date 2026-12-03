@@ -289,6 +289,31 @@ ul.notes { margin: 0; padding-left: 18px; color: var(--secondary); font-size: 13
        transition: border-color .2s, transform .25s var(--ease), background-color .2s; }
 .box.on { border-color: var(--accent); transform: translateY(-2px); background: rgb(96 167 253 / .08); }
 
+/* Explanation cards (2.5.1): light paper cards on the dark page — the one
+   place the product palette enters this batch. Ivory = "this explains, in
+   Arabic": the Type B card itself, and the merged Type A block inside a
+   popup the flow already raises. No navy, no gold anywhere in a card. */
+.xcard { --xc-bg: #fffaf0; --xc-ink: #2b2620; --xc-palm: #0e4d2e; --xc-palm-deep: #093a22;
+         --xc-clay: #b5502a; --xc-line: #e4d9c3;
+         background: var(--xc-bg); color: var(--xc-ink); border-color: var(--xc-line); }
+.xcard h2 { color: var(--xc-palm-deep); font-size: 21px; }
+.xc-chip { align-self: flex-start; padding: 3px 10px; border-radius: 999px; background: #b5502a;
+           color: #fffaf0; font-size: 12.5px; font-weight: 700; }
+.xc-head { font-size: 13px; font-weight: 700; color: #b5502a; margin-top: 2px; }
+.xc-line { font-size: 15px; line-height: 1.55; white-space: pre-line; }
+.xcard .xc-err { background: rgb(181 80 42 / .08); border: 1px solid rgb(181 80 42 / .28);
+                 border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
+.xcard .xc-err .xc-head { margin-top: 0; }
+.xcard .btn.primary.xc-ok { background: #0e4d2e; color: #fffaf0; }
+.xc-skip { background: none; border: 0; color: #2b2620; opacity: .6; font-size: 13.5px; padding: 6px;
+           font-family: inherit; cursor: pointer; }
+.xblock { background: #fffaf0; color: #2b2620; border: 1px solid #e4d9c3; border-radius: 12px;
+          padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
+.xblock .xc-head { margin-top: 0; }
+.xblock .xc-line { font-size: 14.5px; }
+.step .sub { font-size: 12.5px; font-weight: 400; color: var(--muted); margin-top: 1px; line-height: 1.45; }
+.step.active .sub, .step.waiting .sub { color: var(--secondary); }
+
 /* Settings slides up over the dimmed app, and back down. */
 #sheet { position: fixed; inset: 0; z-index: 30; visibility: hidden; background: rgb(0 0 0 / 0);
          transition: background-color .4s var(--ease), visibility 0s linear .45s; }
@@ -1200,15 +1225,42 @@ function stepMark(state) {
   return h('span', {class: 'mark'});
 }
 
+const arDigits = n => String(n).replace(/\d/g, d => '٠١٢٣٤٥٦٧٨٩'[d]);
+
+/** The progress screen's own Arabic subtitles (design §4.6): a short line
+ *  under every step, a fuller one while the step is the one running.
+ *  Always rendered — this is the screen's labelling, not a card. */
+const SUBTITLES = {
+  network: ['نتأكد من الواي فاي والـ VPN', 'نفحص إن الآيفون متصل بالواي فاي وإن الـ VPN مشتغل — بدونه المثبّت ما يكدر يوصل للآيفون.'],
+  pair: ['نسوي ملف الاقتران بين الآيفون والمثبّت', 'الاقتران تعريف رسمي بين آيفونك والمثبّت حتى يثق بيه — يصير مرة وحدة بس، وإذا ما عندك واحد نبدي بيه هسه.'],
+  connect: ['نفتح رابط الكلام ويا الآيفون', 'نحجي ويا الآيفون من خلال الاقتران حتى نتأكد إنه جاهز للتثبيت.'],
+  signin: ['تسجيل الدخول بحساب أبل', 'ندخل بحساب أبل مالتك مرة وحدة — كلمة السر تروح لأبل بس وما تنحفظ عندنا.'],
+  download: ['ننزّل ملف التطبيق', 'ننزّل ملف التطبيق من مصدره — إذا عندنا نسخة محفوظة منه ما ينزّل من جديد.'],
+  sign: ['نوقّع التطبيق بحسابك', 'نوقّع التطبيق بحسابك حتى الآيفون يسمح له يشتغل — التوقيع صالح ٧ أيام ويتجدد وحده.'],
+  install: ['نثبّت التطبيق على الآيفون', 'نرسل التطبيق الموقّع للآيفون ونثبّته فوق أي نسخة قديمة — بياناتك ما تنمسح.'],
+  finish: ['نسلّم التطبيق ملفاته ونجهّزه', 'آخر خطوة: نسلّم التطبيق ملف الاقتران وتسجيل الدخول حتى يشتغل ويجدّد شهادته وحده.'],
+};
+
 function progressCard(r) {
   const stopped = cancelled(r.error);
   const title = r.running ? 'Installing ' + r.name : r.done ? r.done.title : stopped ? 'Cancelled' : 'Stopped';
+  // IMP-1: «خطوة N من ٨» — N is the first step not done — while cards are on.
+  const cardsOn = S.cards && S.cards.mode === 'on';
+  const cur = r.steps.findIndex(s => s.state !== 'done');
+  const counter = cardsOn && h('span', {class: 'meta', dir: 'rtl', lang: 'ar'},
+    'خطوة ' + arDigits(cur === -1 ? r.steps.length : cur + 1) + ' من ٨');
   return card(
-    h('div', {class: 'progress-head'}, h('div', {class: 'strong'}, title),
+    h('div', {class: 'progress-head'}, h('div', {class: 'strong'}, title), counter,
       r.running ? secondary('Cancel', () => act('cancel'), {small: true})
                 : !ui.runPopup && !stopped &&
                   h('button', {class: 'linkish', type: 'button', onclick: () => { ui.runPopup = true; render(); }}, 'Details')),
-    h('ol', {class: 'steps'}, r.steps.map(s => h('li', {class: 'step ' + s.state, 'data-k': s.key}, stepMark(s.state), h('span', null, s.title)))),
+    h('ol', {class: 'steps'}, r.steps.map(s => {
+      const sub = SUBTITLES[s.key];
+      const full = s.state === 'active' || s.state === 'waiting';
+      return h('li', {class: 'step ' + s.state, 'data-k': s.key}, stepMark(s.state),
+        h('div', null, h('span', null, s.title),
+          sub && h('div', {class: 'sub', dir: 'rtl', lang: 'ar'}, full ? sub[1] : sub[0])));
+    })),
     r.running && h('div', {class: 'status'}, meta(r.status || 'Working'), bar(r.progress)),
     !r.running && r.error && !stopped && h('p', {class: 'error'}, r.error));
 }
@@ -1614,7 +1666,7 @@ function drawSheet() {
     el.classList.add('show');
   }
   const sig = JSON.stringify([S.account, S.anisette, S.anisette_servers, S.device, S.downloads, ui.log,
-                             taskFor('settings'), taskFor('about'), S.version, busy()]);
+                             taskFor('settings'), taskFor('about'), S.version, busy(), S.cards]);
   if (el._body._sig !== sig) {
     const at = el._body._sig === undefined ? null : measure(el._body);
     patch(el._body, sig, settingsBody);
@@ -1679,6 +1731,13 @@ function settingsBody() {
         secondary('Quit siboot', () => localPopup({title: 'Quit siboot?', ok: 'Quit', danger: true,
           message: 'Type siboot in a-Shell to open it again.',
           onok: async () => { quit = true; await act('quit'); }}), {danger: true}))),
+    // The explanation cards' way back (2.5.1): skip-all is never a dead end.
+    card(h('div', {class: 'section-title', dir: 'rtl', lang: 'ar'}, 'بطاقات الشرح'),
+      h('p', {class: 'msg', dir: 'rtl', lang: 'ar'}, 'البطاقات تشرح كل خطوة قبل ما تبدأ.'),
+      meta(S.cards && S.cards.mode === 'off' ? 'Off' : 'On'),
+      h('div', {class: 'btns'},
+        h('button', {class: 'btn', type: 'button', dir: 'rtl', lang: 'ar', onclick: () => act('cards_on')}, 'إظهار الشرح'),
+        h('button', {class: 'btn', type: 'button', dir: 'rtl', lang: 'ar', onclick: () => act('cards_reset')}, 'إعادة الشرح من البداية'))),
   ];
 }
 
@@ -1734,6 +1793,15 @@ function popup({art, icon: ic, tone, title, body, actions}) {
 const steps = list => list && list.length ? h('ol', {class: 'guide'}, list.map(s => h('li', null, h('span', null, s)))) : null;
 const notes = list => list && list.length ? h('ul', {class: 'notes'}, list.map(s => h('li', null, s))) : null;
 
+/** A merged explanation block (2.5.1): the ivory Arabic block at the top of
+ *  a popup the flow already raises — ivory means "this explains". */
+function xblock(x) {
+  if (!x || !x.lines) return null;
+  return h('div', {class: 'xblock', dir: 'rtl', lang: 'ar'},
+    x.head && h('div', {class: 'xc-head'}, x.head),
+    x.lines.map(l => h('div', {class: 'xc-line'}, l)));
+}
+
 /**
  * The one popup shown, siboot's question first. Another popup crosses over
  * the one it replaces; the same one is patched, so its fields keep what's
@@ -1768,7 +1836,7 @@ function drawOverlay() {
     sig = shape = 'local' + ui.local.id;
     build = () => localBuild(ui.local);
   } else if (ui.runPopup && !S.run.running && (S.run.done || S.run.error)) {
-    sig = shape = 'run' + JSON.stringify([S.run.done, S.run.error, S.run.guide]);
+    sig = shape = 'run' + JSON.stringify([S.run.done, S.run.error, S.run.guide, S.run.explain, S.cards]);
     build = runPopup;
   } else {
     sig = shape = 'none';
@@ -1794,6 +1862,26 @@ function drawOverlay() {
 
 function questionPopup(q) {
   const cancel = () => answer(q.id, null);
+  if (q.kind === 'explain') {
+    // A Type B card (2.5.1): the light paper card, before its step starts.
+    // «فهمت، كمّل» starts the step; «تخطي الشرح كاملاً» silences every card
+    // and starts it too; closing the card cancels, like every popup here.
+    const x = q.explain || {};
+    return h('div', {class: 'popup xcard', dir: 'rtl', lang: 'ar'},
+      x.chip && h('span', {class: 'xc-chip'}, x.chip),
+      h('h2', null, q.title),
+      h('div', {class: 'xc-head'}, 'شنو هاي الخطوة'),
+      (x.what || []).map(l => h('div', {class: 'xc-line'}, l)),
+      h('div', {class: 'xc-head'}, 'شنو تسوي انت'),
+      (x.do || []).map(l => h('div', {class: 'xc-line'}, l)),
+      x.time && h('div', {class: 'xc-line'}, x.time),
+      x.error && h('div', {class: 'xc-err'}, h('div', {class: 'xc-head'}, 'إذا صار خطأ'),
+                   x.error.map(l => h('div', {class: 'xc-line'}, l))),
+      h('div', {class: 'actions'},
+        h('button', {class: 'btn primary xc-ok', type: 'button', onclick: () => answer(q.id, true)}, 'فهمت، كمّل'),
+        h('button', {class: 'xc-skip', type: 'button', onclick: () => answer(q.id, 'skip')}, 'تخطي الشرح كاملاً'),
+        secondary('Cancel', cancel)));
+  }
   if (q.kind === 'signin') {
     const email = textInput('q-email', {type: 'email', placeholder: 'Apple ID', value: q.email, autocomplete: 'username', inputmode: 'email'});
     const pass = h('input', {class: 'field input', type: 'password', placeholder: 'Password', autocomplete: 'current-password',
@@ -1831,7 +1919,7 @@ function questionPopup(q) {
                   actions: secondary('Cancel', cancel)});
   }
   if (q.kind === 'choice') {
-    return popup({icon: 'warn', tone: 'warning', title: q.title, body: q.message && h('p', {class: 'msg'}, q.message),
+    return popup({icon: 'warn', tone: 'warning', title: q.title, body: [xblock(q.explain), q.message && h('p', {class: 'msg'}, q.message)],
                   actions: [q.options.map(o => secondary(o, () => answer(q.id, o), {danger: o.startsWith('Revoke ')})),
                             secondary('Cancel', cancel)]});
   }
@@ -1839,10 +1927,10 @@ function questionPopup(q) {
     // Pairing goes on behind Settings: its Picture in Picture starts in this tap (only a tap may start one).
     const go = () => { if (q.kind === 'pairing') startPip('pair'); answer(q.id, true); };
     return popup({art: q.kind === 'pairing' ? 'PairingLogo' : null, icon: q.kind === 'guide' ? 'list' : null, title: q.title,
-                  body: [q.message && h('p', {class: 'msg'}, q.message), steps(q.steps), notes(q.notes)],
+                  body: [xblock(q.explain), q.message && h('p', {class: 'msg'}, q.message), steps(q.steps), notes(q.notes)],
                   actions: [primary(q.button || 'Continue', go), secondary('Cancel', cancel)]});
   }
-  return popup({icon: 'about', title: q.title, body: [q.message && h('p', {class: 'msg'}, q.message), steps(q.steps), notes(q.notes)],
+  return popup({icon: 'about', title: q.title, body: [xblock(q.explain), q.message && h('p', {class: 'msg'}, q.message), steps(q.steps), notes(q.notes)],
                 actions: [primary(q.button || 'OK', () => answer(q.id, true)), secondary('Cancel', cancel)]});
 }
 
@@ -1880,11 +1968,22 @@ function runPopup() {
   const open = url => openLink(url);
   if (r.done) {
     const d = r.done;
+    // IMP-3: the final summary (design §4.4), while learning mode is on.
+    const summary = S.cards && S.cards.mode === 'on' && d.version && d.expires ? xblock({head: 'ملخص التثبيت', lines: [
+      'تثبّت ' + r.name + ' بنسخة ' + d.version + '.',
+      'شهادته صالحة لحد ' + fmtDate(d.expires) + ' — يعني ' +
+        arDigits(Math.max(0, Math.ceil((d.expires - Date.now() / 1000) / 86400))) + ' أيام من اليوم.',
+      r.name + ' يجدد الشهادة وحده من يشتغل، فما تحتاج ترجع هنا إلا إذا بدّلت حسابك.',
+      'إذا فد يوم التطبيق ما انفتح:',
+      'افتحه مرة — يمكن يحتاج تجديد.',
+      'وإذا ما نفع، ارجع هنا وثبّته مرة ثانية — بياناتك ما تنمسح.']}) : null;
     return popup({art: appArt(r.build), title: d.trust ? 'Last step: trust ' + r.name : d.title,
-      body: [d.trust && steps(['Open Settings › General › VPN & Device Management.',
+      body: [xblock(d.explain),
+             d.trust && steps(['Open Settings › General › VPN & Device Management.',
                                'Tap your Apple ID under Developer App, then Trust.',
                                'Open ' + r.name + '.']),
              notes(d.notes),
+             summary,
              d.lc_certificate && h('p', {class: 'msg'}, 'LiveContainer needs siboot’s certificate for JIT-less mode.')],
       actions: [d.open && primary('Open ' + r.name, () => open(d.open), {icon: 'out'}),
                 d.lc_certificate && secondary('Give LiveContainer the certificate', () => open(d.lc_certificate), {icon: 'seal'}),
@@ -1893,7 +1992,7 @@ function runPopup() {
   const g = r.guide;
   const guideAction = g && g.action;
   return popup({icon: 'warn', tone: 'negative', title: g ? g.title : 'Install stopped',
-    body: [h('p', {class: 'msg'}, r.error), g && steps(g.steps)],
+    body: [xblock((g && g.explain) || r.explain), h('p', {class: 'msg'}, r.error), g && steps(g.steps)],
     actions: [guideAction && secondary(guideAction[0], () => runGuideAction(guideAction[1])),
               primary('Try again', () => { close(); act('install'); }, {disabled: busy()}), secondary('Close', close)]});
 }

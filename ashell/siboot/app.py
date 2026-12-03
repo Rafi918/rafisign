@@ -8,6 +8,7 @@ thread from outside, so Cancel ends the run on the page at once and the
 thread stops at its next step, question or download piece."""
 
 import base64
+import json
 import os
 import threading
 import time
@@ -127,6 +128,177 @@ def sign_failure(e):
     return Failure(str(e), guide)
 
 
+# ------------------------------------------------------------ explanation cards
+# RafiBoot 2.5.1 (rafiboot-cards-design.md): Arabic explanation cards on both
+# surfaces. The state lives in one file, `cards`, in the state home:
+# {"v": 1, "mode": "on"|"off", "seen": [card ids]}. Missing or corrupt reads
+# as the defaults — mode on, nothing seen — so a first-ever run always
+# teaches. Every function here is fail-open: a card failure never blocks,
+# delays, or alters a step. Cards are a passenger, never a driver.
+
+def load_cards():
+    try:
+        data = json.loads(state.read_text("cards") or "")
+        if not isinstance(data, dict):
+            raise ValueError("cards")
+        seen = data.get("seen")
+        return {"v": 1, "mode": data.get("mode") if data.get("mode") in ("on", "off") else "on",
+                "seen": [s for s in seen if isinstance(s, str)] if isinstance(seen, list) else []}
+    except Exception:
+        return {"v": 1, "mode": "on", "seen": []}
+
+
+def save_cards(cards):
+    try:
+        state.write_private(state.path("cards"), json.dumps(cards))
+    except Exception:
+        pass
+
+
+# Type B page cards (design §4.2), raised by App.explain before their step.
+# {name} is the build's short name. Chips count the page's eight steps.
+PAGE_CARDS = {
+    "before": {"chip": None, "title": "قبل ما نبدأ", "what": [
+        "راح نثبّت {name} على آيفونك بخمس مراحل كبار:",
+        "اقتران، تسجيل دخول، تنزيل، توقيع، تثبيت.",
+        "كل مرحلة نشرحها لك قبل ما تبدأ."], "do": [
+        "١. خلي a-Shell مفتوح — إذا طلعت منه، الآيفون يوقّف الشغل.",
+        "٢. خلي الآيفون متصل بالواي فاي والشاحن إذا عندك.",
+        "٣. إذا طلبنا منك تروح للإعدادات أو لبرنامج ثاني، روح وارجع — الشغل ينتظرك."],
+        "time": "⏱ التثبيت كله تقريباً ٥ إلى ١٠ دقايق.", "error": [
+        "الآيفون يمكن يعيد تشغيل نفسه مرة وحدة أثناء الشغل — هذا طبيعي، لا تخاف."]},
+    "connect": {"chip": "خطوة ٣ من ٨", "title": "فتح رابط الجهاز", "what": [
+        "هسه نحجي ويا الآيفون نفسه من خلال الاقتران والـ VPN،",
+        "حتى نتأكد إنه جاهز للتثبيت."], "do": [
+        "ولا شي — بس انتظر."],
+        "time": "⏱ ثواني، وأحياناً دقيقة.", "error": [
+        "إذا الاقتران المحفوظ قديم، المثبّت يصلّحه وحده ويقترن من جديد —",
+        "إذا شفت الاقتران يبدأ مرة ثانية، هذا التصليح، مو عطل."]},
+    "download": {"chip": "خطوة ٥ من ٨", "title": "تنزيل {name}", "what": [
+        "ننزّل ملف التطبيق. حجمه تقريباً ٢٤ ميغا.",
+        "التنزيل يبقى محفوظ عندنا — إذا احتجته مرة ثانية ما ينزّل من جديد."], "do": [
+        "ولا شي — بس لا تقفل a-Shell ولا تطفي النت."],
+        "time": "⏱ من دقيقة إلى خمس دقايق، حسب النت.", "error": [
+        "إذا النت انقطع، التنزيل يوقف ونكلك السبب. صلّح النت وجرّب مرة ثانية."]},
+    "sign": {"chip": "خطوة ٦ من ٨", "title": "توقيع التطبيق", "what": [
+        "نوقّع التطبيق بحسابك، حتى الآيفون يسمح له يشتغل.",
+        "التوقيع اسمه «شهادة»، وتبقى صالحة ٧ أيام.",
+        "بعدين {name} يجددها وحده — ما تحتاج تسوي شي."], "do": [
+        "ولا شي."],
+        "time": "⏱ تقريباً دقيقة.", "error": [
+        "حساب أبل المجاني يسمح بعدد محدود من التوقيعات كل أسبوع.",
+        "إذا خلص العدد، نكلك وين المشكلة وشنو الحل."]},
+    "install": {"chip": "خطوة ٧ من ٨", "title": "تثبيت التطبيق على الآيفون", "what": [
+        "نرسل التطبيق الموقّع للآيفون ونثبّته.",
+        "إذا أكو نسخة قديمة، الجديدة تجي فوقها — بياناتك ما تنمسح."], "do": [
+        "ولا شي — النسبة اللي تشوفها هي تقدم الإرسال."],
+        "time": "⏱ تقريباً دقيقة.", "error": None},
+    "finish": {"chip": "خطوة ٨ من ٨", "title": "التسليم والإعداد الأخير", "what": [
+        "آخر خطوة: نسلّم التطبيق ملف الاقتران وتسجيل دخولك،",
+        "حتى يشتغل ويجدّد شهادته وحده بدون ما يطلب منك شي كل مرة.",
+        "وبعدها يمكن يطلب منك الآيفون «توثيق» — نشرحه لك بالشاشة الجاية."], "do": [
+        "ولا شي هسه — الشاشة الجاية بيها شغل بسيط."],
+        "time": "⏱ ثواني.", "error": None},
+}
+
+# Type A merged blocks (design §4.3): an ivory explanation block at the top
+# of a popup the flow already raises — never a second popup in a row.
+A_VPN_LINES = [
+    "ليش نحتاج هذا الـ VPN؟",
+    "LocalDevVPN",
+    "هذا البرنامج يسوي طريقاً خاصاً بين المثبّت والآيفون نفسه،",
+    "حتى يكدر يثبّت التطبيق بدون كمبيوتر.",
+    "هو مو VPN للإنترنت — ما يغيّر نتّك ولا يطلع برا الآيفون.",
+    "شغّله وارجع، والشغل يكمل من وين وقف."]
+A_VPN_EARLY_LINE = "التطبيق نزّلناه أثناء ما تشغّل الـ VPN — حتى ما نضيّع وقتك."
+A_PAIR_LINES = [
+    "شنو هو الاقتران؟",
+    "الآيفون ما يثق بأي برنامج يثبّت عليه تطبيقات.",
+    "الاقتران هو التعريف الرسمي بين آيفونك والمثبّت — يصير مرة وحدة بس،",
+    "وبعدها المثبّت يشتغل بدون ما يطلبه منك مرة ثانية.",
+    "",
+    "من تدوس زر البدء، يطلع لك رمز من ٦ أرقام.",
+    "الرمز يبقى ظاهراً بنافذة صغيرة فوق الإعدادات، حتى تشوفه وانت هناك.",
+    "إذا الآيفون أعاد تشغيل نفسه أو طلب رمز القفل، هذا طبيعي."]
+A_SIGNIN_TEXT = ("سجّل دخولك بحساب أبل مرة وحدة. كلمة السر تروح لأبل بس، وما تنحفظ عندنا أبداً. "
+                 "تسجيل الدخول ينحفظ بعدها، والتجديد والتحديث يصيرون بدون ما نطلبه منك مرة ثانية. "
+                 "يمكن أبل تطلب رمز تحقق يوصل لجهازك أو برسالة — هذا طبيعي. "
+                 "وإذا حسابك مقفل أو أبل رفضت الدخول، نوقف ونكلك — ما نحاول مرة بعد مرة، حتى ما ينقفل حسابك أكثر.")
+A_TEAM_LINES = [
+    "هذا السؤال يطلع بس إذا حسابك بيه أكثر من فريق توقيع.",
+    "إذا ما تعرف تختار، اختار المجاني:",
+    "Free",
+    "التطبيقات الموقعة بيه تبقى ٧ أيام وتتجدد."]
+A_APPID_LINES = ["«معرّف التطبيق» هذا مو حسابك — هو حصة توقيع وحدة من حصص الأسبوع."]
+A_DEVMODE_LINES = [
+    "ليش وضع المطوّر؟",
+    "الآيفون ما يسمح بتثبيت التطبيقات من برا المتجر إلا إذا وضع المطوّر مشتغل.",
+    "تشغيله آمن وما يمسح شي، بس الآيفون يعيد تشغيل نفسه مرة وحدة من تشغّله."]
+A_TRUST_LINES = [
+    "آخر شغل بسيط: التوثيق",
+    "الآيفون يريد يتأكد إنك تثق بحسابك كمطوّر للتطبيق.",
+    "سوّيها مرة وحدة بس — بعدها التطبيق يفتح عادي كل مرة."]
+
+# Plain-language error cards (design §4.5, IMP-2): (all-of patterns, any-of
+# patterns, block), matched in order against the failure text plus its
+# guide's title, the way sign_failure matches. E14 is A-devmode's job.
+_ERROR_CARDS = [
+    (("couldn't be given the pairing file",), (), {"head": "شنو صار؟", "lines": [
+        "شنو صار: التطبيق تثبّت، بس ملف الاقتران ما وصل له.",
+        "شنو تسوي: من صفحة الأدوات، اكتب الاقتران له:",
+        "Tools › Pairing"]}),
+    (("out of app ids",), (), {"head": "شنو صار؟", "lines": [
+        "شنو صار: حصص توقيع حسابك لهذا الأسبوع خلصت (١٠ بالكثير للحساب المجاني).",
+        "شنو تسوي: انتظر وحدة تنتهي، أو استخدم حساب أبل ثاني."]}),
+    (("-20209", "account locked", "account is locked"), (), {"head": "شنو صار؟", "lines": [
+        "شنو صار: أبل قفلت تسجيل الدخول مؤقتاً من كثر المحاولات.",
+        "شنو تسوي: وقّف المحاولات اليوم. باجر جرّب مرة وحدة بهدوء."]}),
+    (("503",), (), {"head": "شنو صار؟", "lines": [
+        "شنو صار: خادم أبل المؤقت مشغول أو ما يرد — مو غلطك ولا غلط حسابك.",
+        "شنو تسوي: انتظر دقايق وجرّب مرة ثانية. لا تعيد المحاولة بسرعة."]}),
+    (("local network",), (), {"head": "شنو صار؟", "lines": [
+        "شنو صار: إذن الشبكة المحلية مطفي، فالآيفون ما سمع المثبّت.",
+        "شنو تسوي: شغّله من الإعدادات:",
+        "Settings › Privacy & Security › Local Network"]}),
+    (("settings did not connect within 10 minutes",), (), {"head": "شنو صار؟", "lines": [
+        "شنو صار: الإعدادات ما اتصلت بالمثبّت بعشر دقايق.",
+        "شنو تسوي: ابدأ الاقتران من جديد، وروح للإعدادات مباشرة بدون ما تفتح برنامج ثاني بنص الطريق."]}),
+    (("localdevvpn is not connected",), (), {"head": "شنو صار؟", "lines": [
+        "شنو صار: الـ VPN مطفي، فما وصلنا للآيفون.",
+        "شنو تسوي: شغّل LocalDevVPN وارجع جرّب."]}),
+    (("couldn't reach this iphone", "no connection to the device"), (), {"head": "شنو صار؟", "lines": [
+        "شنو صار: الطريق للآيفون انقطع — الـ VPN طفى أو الآيفون نام.",
+        "شنو تسوي: افتح الآيفون، تأكد إن الـ VPN مشتغل، وجرّب مرة ثانية."]}),
+    (("password",), ("wrong", "incorrect", "invalid", "refused"), {"head": "شنو صار؟", "lines": [
+        "شنو صار: أبل ما قبلت تسجيل الدخول.",
+        "شنو تسوي: تأكد من الإيميل وكلمة السر. إذا متأكد منهن، انتظر شوية وجرّب مرة وحدة — المحاولات السريعة تقفل الحساب."]}),
+    (("couldn't download", "download failed", "timed out", "no internet"), (), {"head": "شنو صار؟", "lines": [
+        "شنو صار: التنزيل ما كمل — النت انقطع أو الخادم ما رد.",
+        "شنو تسوي: قرّب من الراوتر وجرّب مرة ثانية. التنزيل المحفوظ ما ينعاد من الصفر."]}),
+    (("is busy",), (), {"head": "شنو صار؟", "lines": [
+        "شنو صار: المثبّت مشغول بمهمة ثانية.",
+        "شنو تسوي: انتظر المهمة تخلص وجرّب."]}),
+]
+
+
+def error_explain(error, guide):
+    """The plain-language block for a failure, or None: learning mode off,
+    the guide already carries an explanation, or nothing matches."""
+    try:
+        if load_cards()["mode"] != "on":
+            return None
+        if guide is not None and guide.get("explain"):
+            return None
+        text = "%s %s" % (error or "", guide.get("title", "") if guide else "")
+        text = text.lower()
+        for all_of, any_of, block in _ERROR_CARDS:
+            if all(p in text for p in all_of) and (not any_of or any(p in text for p in any_of)):
+                return {"head": block["head"], "lines": list(block["lines"])}
+    except Exception:
+        pass
+    return None
+
+
 def day(unix):
     return time.strftime("%Y-%m-%d", time.gmtime(unix))
 
@@ -182,6 +354,7 @@ class App:
         self.local = threading.local()
         self.hidden_at = 0.0        # when the page last went hidden (wall time): another app came in front
         self.on_updated = None      # set by main: siboot starts again into a new build
+        self.page_attached = False  # set by main.serve once the page is served: cards are a page feature
         self.i = {
             "device": {"paired": False, "name": "", "udid": "", "model": "", "ios": "", "devmode": None,
                        "vpn": None},
@@ -238,12 +411,15 @@ class App:
                 "refreshing": i["refreshing"], "updates": sources_updates(i["catalog"], entries),
                 "installed": [e.json() for e in entries], "downloads": downloads,
                 "anisette": anisette.chosen() or "", "anisette_servers": anisette.SERVERS,
+                "cards": {"mode": load_cards()["mode"]},
             }
 
     # ------------------------------------------------------------ popups
 
-    def ask(self, kind, title, message="", options=(), steps=(), notes=(), button="", email=""):
-        """Shows a popup and waits for its answer (None: closed or cancelled)."""
+    def ask(self, kind, title, message="", options=(), steps=(), notes=(), button="", email="", explain=None):
+        """Shows a popup and waits for its answer (None: closed or cancelled).
+        `explain` is an optional explanation block ({head, lines} for a merged
+        Type A card, or the full card payload for the `explain` kind)."""
         event = threading.Event()
         with self.lock:
             if self.stopped():
@@ -253,7 +429,7 @@ class App:
             self.answers[qid] = [event, None]
             self.i["question"] = {"id": qid, "kind": kind, "title": title, "message": message,
                                   "options": list(options), "steps": list(steps), "notes": list(notes),
-                                  "button": button, "email": email}
+                                  "button": button, "email": email, "explain": explain}
         event.wait()
         with self.lock:
             answer = self.answers.pop(qid, [None, None])[1]
@@ -278,15 +454,77 @@ class App:
                 slot[0].set()
             self.i["question"] = None
 
-    def choose(self, title, message, options):
-        v = self.ask("choice", title, message, options)
+    def choose(self, title, message, options, explain=None):
+        v = self.ask("choice", title, message, options, explain=explain)
         return v if isinstance(v, str) else None
 
-    def confirm(self, title, message, button):
-        return self.ask("confirm", title, message, button=button) is True
+    def confirm(self, title, message, button, explain=None):
+        return self.ask("confirm", title, message, button=button, explain=explain) is True
 
-    def guide(self, title, steps, notes, button):
-        return self.ask("guide", title, steps=steps, notes=notes, button=button) is True
+    def guide(self, title, steps, notes, button, explain=None):
+        return self.ask("guide", title, steps=steps, notes=notes, button=button, explain=explain) is True
+
+    # ------------------------------------------------------------ cards
+
+    def _cards_on(self):
+        """Learning mode, read fail-safe: any trouble reads as off, so the
+        popups fall back to their original form."""
+        try:
+            return load_cards()["mode"] == "on"
+        except Exception:
+            return False
+
+    def cards_on(self):
+        """The Settings way back: explanations on again, seen cards stay seen."""
+        cards = load_cards()
+        cards["mode"] = "on"
+        save_cards(cards)
+
+    def cards_reset(self):
+        """The Settings way back: explanations on, every card teaches again."""
+        cards = load_cards()
+        cards["mode"] = "on"
+        cards["seen"] = []
+        save_cards(cards)
+
+    def explain(self, card_id, name="", extra_what=()):
+        """A Type B card before its step: shown once, blocks until answered.
+        Returns at once when learning mode is off, the card was seen, this is
+        a terminal update run (its own cards live there), or no page is
+        attached. Answering «تخطي الشرح كاملاً» ("skip") turns learning mode
+        off and the step proceeds; closing the card cancels the run, the same
+        contract as every other popup. Fail-open throughout."""
+        try:
+            if getattr(self, "update_run", False) or not getattr(self, "page_attached", False):
+                return
+            cards = load_cards()
+            if cards["mode"] != "on" or card_id in cards["seen"]:
+                return
+            template = PAGE_CARDS.get(card_id)
+            if template is None:
+                return
+            shown = name or "التطبيق"
+            card = {"chip": template["chip"], "title": template["title"].replace("{name}", shown),
+                    "what": [line.replace("{name}", shown) for line in template["what"]] + list(extra_what),
+                    "do": list(template["do"]), "time": template["time"],
+                    "error": list(template["error"]) if template["error"] else None}
+        except Exception:
+            return
+        try:
+            answer = self.ask("explain", card["title"], explain=card)
+        except Exception:
+            return
+        if answer is None:
+            raise Cancelled("Install cancelled.")
+        try:
+            cards = load_cards()
+            if answer == "skip":
+                cards["mode"] = "off"
+            elif card_id not in cards["seen"]:
+                cards["seen"].append(card_id)
+            save_cards(cards)
+        except Exception:
+            pass
 
     # ------------------------------------------------------------ tasks
 
@@ -496,7 +734,8 @@ class App:
         """A new pairing: announced to Settings, the code shown when it asks
         (on the page, and in the Picture in Picture that keeps a-Shell
         running behind Settings)."""
-        go = self.ask("pairing", "Pair this iPhone", button="Start pairing", steps=[
+        go = self.ask("pairing", "Pair this iPhone", button="Start pairing",
+                      explain={"lines": list(A_PAIR_LINES)} if self._cards_on() else None, steps=[
             "Tap Start pairing, then open Settings › Privacy & Security › Developer Mode.",
             "Tap Pair with siboot at the bottom.",
             "Enter your passcode, then siboot's code.",
@@ -554,8 +793,10 @@ class App:
                     return self.apple_pair
                 except Exception as e:
                     log("apple: the saved sign-in didn't work (%s); asking for the password" % e)
-            answer = self.ask("signin", "Sign in with your Apple ID", "Your password goes only to Apple and is "
-                              "never saved.", email=saved.email if saved else "")
+            answer = self.ask("signin", "Sign in with your Apple ID",
+                              A_SIGNIN_TEXT if self._cards_on() else
+                              "Your password goes only to Apple and is never saved.",
+                              email=saved.email if saved else "")
             if not isinstance(answer, dict):
                 raise Cancelled("Sign-in cancelled.")
             email = str(answer.get("email") or "").strip().lower()
@@ -596,7 +837,8 @@ class App:
         team = teams[0]
         if len(teams) > 1:
             labels = ["%s · %s (%s)" % ("Free" if t.free else "Paid", t.name, t.id) for t in teams]
-            pick = self.choose("Which team signs?", "Free teams' apps last 7 days, paid teams' a year.", labels)
+            pick = self.choose("Which team signs?", "Free teams' apps last 7 days, paid teams' a year.", labels,
+                               explain={"lines": list(A_TEAM_LINES)} if self._cards_on() else None)
             if pick not in labels:
                 raise Cancelled("Cancelled.")
             team = teams[labels.index(pick)]
@@ -767,6 +1009,10 @@ class App:
                     done, error, guide = None, str(e), e.guide
                 except Exception as e:
                     done, error, guide = None, words(e), None
+                explain_block = error_explain(error, guide) if error is not None else None
+                if explain_block is not None and guide is not None:
+                    guide = dict(guide, explain=explain_block)
+                    explain_block = None
                 with self.lock:
                     if self.job != number or cancel.is_set():
                         log("install: ended after its cancel")
@@ -778,6 +1024,8 @@ class App:
                         r["done"] = done
                     else:
                         log("install: stopped: %s" % error)
+                        if explain_block is not None:
+                            r["explain"] = explain_block
                         # A cancel (a popup closed) isn't a failure: the step is left undone.
                         st = PENDING if error.endswith("cancelled.") else FAILED
                         for s in r["steps"]:
@@ -834,6 +1082,16 @@ class App:
     def install_run(self, c, custom):
         build = c["build"]
 
+        # Before anything: the one card that carries the whole journey's
+        # warnings (2.5.1). On a resumed run it says so (IMP-4a).
+        extra = ()
+        try:
+            if flow.load_record() is not None and gsa.Account.load() is not None:
+                extra = ("نكمل من جديد — الاقتران وتسجيل الدخول المحفوظة ما تنعاد.",)
+        except Exception:
+            extra = ()
+        self.explain("before", name=catalog.SHORT[build], extra_what=extra)
+
         # 1 · Connect the VPN. Where GitHub is blocked it's reached only
         # through another VPN, and iOS runs one VPN at a time: while
         # LocalDevVPN isn't on, the IPA is got first (step 5, early), then
@@ -863,13 +1121,23 @@ class App:
                         log("install: no download before LocalDevVPN: %s" % words(e))
                         self.set_step("download", PENDING)
                 self.set_step("network", WAITING)
+                vpn_block = None
+                if self._cards_on():
+                    vpn_lines = list(A_VPN_LINES)
+                    if early is not None:
+                        vpn_lines.append(A_VPN_EARLY_LINE)
+                    vpn_block = {"lines": vpn_lines}
                 if not self.guide("Connect LocalDevVPN", ["Open LocalDevVPN and tap Connect.",
-                                                          "Come back and tap Continue."], [], "Continue"):
+                                                          "Come back and tap Continue."], [], "Continue",
+                                  explain=vpn_block):
                     raise Cancelled("Install cancelled.")
                 self.set_step("network", ACTIVE)
                 continue
-            raise Failure(why, {"title": "Connect LocalDevVPN", "action": None, "steps": [
-                "Join Wi-Fi.", "Open LocalDevVPN and tap Connect.", "Tap Install again."]})
+            route_guide = {"title": "Connect LocalDevVPN", "action": None, "steps": [
+                "Join Wi-Fi.", "Open LocalDevVPN and tap Connect.", "Tap Install again."]}
+            if self._cards_on():
+                route_guide["explain"] = {"lines": list(A_VPN_LINES)}
+            raise Failure(why, route_guide)
         self.set_step("network", DONE)
 
         # 2 · Get pairing file, 3 · Open the device link.
@@ -882,6 +1150,7 @@ class App:
                 self.pair_now()
                 paired_now = True
             self.set_step("pair", DONE)
+            self.explain("connect", name=catalog.SHORT[build])
             self.set_step("connect", ACTIVE)
             self.status("Opening the device link")
             # An iPhone paired just now starts its pairing service then: looked for again a few times.
@@ -927,11 +1196,14 @@ class App:
         with self.lock:
             devmode, ios = self.i["device"]["devmode"], self.i["device"]["ios"]
         if devmode is False:
-            raise Failure(DEVMODE_OFF, {"title": "Turn on Developer Mode", "action": [
+            devmode_guide = {"title": "Turn on Developer Mode", "action": [
                 "Show Developer Mode in Settings", "devmode_show"], "steps": [
                 "Turn on Settings › Privacy & Security › Developer Mode.",
                 "The iPhone restarts. Unlock it and tap Turn On.",
-                "Type siboot in a-Shell and install again."]})
+                "Type siboot in a-Shell and install again."]}
+            if self._cards_on():
+                devmode_guide["explain"] = {"lines": list(A_DEVMODE_LINES)}
+            raise Failure(DEVMODE_OFF, devmode_guide)
         need = catalog.minimum_ios(build)
         have = catalog.version_numbers(ios)
         if need and have and have[0] < need:
@@ -944,7 +1216,19 @@ class App:
         team = self.team(apple)
         self.set_step("signin", DONE)
 
-        # 5 · Download (done already when it came before LocalDevVPN).
+        # 5 · Download (done already when it came before LocalDevVPN). The
+        # card shows only when a fetch is really about to happen — not for
+        # the early download, and not for a copy kept from an earlier run.
+        if build != catalog.CUSTOM and early is None:
+            fetch = True
+            try:
+                kept = catalog.kept_path(build, c["channel"],
+                                         c["version"].version if c["version"] else None)
+                fetch = catalog.kept(kept) is None
+            except Exception:
+                fetch = True
+            if fetch:
+                self.explain("download", name=catalog.SHORT[build])
         self.set_step("download", ACTIVE)
         if build == catalog.CUSTOM:
             ipa, release = custom["path"], None
@@ -955,6 +1239,7 @@ class App:
         self.set_step("download", DONE)
 
         # 6 · Sign the app.
+        self.explain("sign", name=catalog.SHORT[build])
         self.set_step("sign", ACTIVE)
         record = flow.load_record()
         ctx = self.context(apple, team)
@@ -970,7 +1255,8 @@ class App:
                 self.set_step("sign", WAITING)
                 when = " Another frees up on %s." % day(nxt) if nxt else ""
                 if not self.confirm("Use an App ID?", "%s uses %d of your %d App IDs left this week.%s" % (
-                        custom["name"], new, left, when), "Install"):
+                        custom["name"], new, left, when), "Install",
+                        explain={"lines": list(A_APPID_LINES)} if self._cards_on() else None):
                     raise Cancelled("Install cancelled.")
                 self.set_step("sign", ACTIVE)
         try:
@@ -980,6 +1266,7 @@ class App:
         self.set_step("sign", DONE)
 
         # 7 · Install.
+        self.explain("install", name=catalog.SHORT[build])
         self.set_step("install", ACTIVE)
         self.check_cancel()
         try:
@@ -990,6 +1277,7 @@ class App:
         self.set_step("install", DONE)
 
         # 8 · Finish setup.
+        self.explain("finish", name=catalog.SHORT[build])
         self.set_step("finish", ACTIVE)
         self.status("Handing over the pairing")
         notes = []
@@ -1052,7 +1340,11 @@ class App:
                 log("install: no certificate link for LiveContainer: %s" % e)
         return {"title": "%s is installed" % prepared.name, "notes": notes, "trust": first,
                 "open": catalog.URL_SCHEMES.get(prepared.build) if prepared.build else None,
-                "lc_certificate": lc_certificate}
+                "lc_certificate": lc_certificate,
+                # IMP-3: the done popup's final summary (design §4.4) reads
+                # these; the trust block heads the popup when trust is due.
+                "version": prepared.version, "expires": prepared.expires,
+                "explain": {"lines": list(A_TRUST_LINES)} if first and self._cards_on() else None}
 
     # ------------------------------------------------------------ Tools
 

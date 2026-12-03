@@ -487,6 +487,12 @@ def action(app, r, web):
         if a == "forget_pairing":
             app.forget_pairing()
             return ok
+        if a == "cards_on":
+            app.cards_on()
+            return ok
+        if a == "cards_reset":
+            app.cards_reset()
+            return ok
         if a == "anisette":
             anisette.choose(_s(r, "url"))
             return ok

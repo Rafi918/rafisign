@@ -54,23 +54,77 @@ def lines(text, how=None):
         say(style(how, line) if how else line)
 
 
-# What to set once, before the first start: lines of 34 columns at most. The
-# README says the same in more words.
-CHECKLIST = [
-    "Before you start:",
+# The first start's welcome card (2.5.1, rafiboot-cards-design.md T0): the
+# old English checklist, rewritten as the Arabic card the design fixes —
+# same safety facts, in the user's words. Lines of 34 columns at most.
+T0_LINES = [
+    "أهلاً بيك برافي بوت",
+    "هذا المثبّت يثبّت لك رافي ساين على آيفونك، بدون كمبيوتر.",
     "",
-    "1. Developer Mode: On",
-    "   Settings › Privacy & Security",
-    "   (not there? it shows once",
-    "   siboot starts pairing)",
-    "2. LocalDevVPN: Connect, on Wi-Fi",
-    "3. Local Network: Allow",
-    "   (when a-Shell asks)",
-    "4. Keep a-Shell open while siboot",
-    "   works. While you pair, a",
-    "   Picture in Picture keeps it",
-    "   running and shows the code.",
+    "قبل ما نبدأ، جهّز هذني:",
+    "",
+    "١. وضع المطوّر: شغّله من الإعدادات",
+    "Settings › Privacy & Security",
+    "› Developer Mode",
+    "إذا ما لقيته هسه، لا تخاف: يظهر وحده لمن نبدأ الاقتران.",
+    "",
+    "٢. برنامج الـ VPN هذا لازم يكون مشتغل ومتصل:",
+    "LocalDevVPN",
+    "",
+    "٣. إذا الآيفون سألك عن إذن الشبكة المحلية لـ a-Shell، دوس:",
+    "Allow",
+    "",
+    "٤. خلي a-Shell مفتوح طول ما المثبّت يشتغل.",
+    "إذا طلعت منه، الآيفون يوقّفه.",
+    "",
+    "⏱ التثبيت كله ياخذ تقريباً ٥ إلى ١٠ دقايق.",
 ]
+
+# T1: the Local Network card (design §4.1), printed before the existing
+# prompt when the permission is missing.
+T1_LINES = [
+    "شنو هاي الخطوة:",
+    "الاقتران يحتاج الآيفون يسمع المثبّت على شبكة البيت.",
+    "هذا الإذن يخليه يسمعه.",
+    "",
+    "شنو تسوي انت:",
+    "إذا طلع لك سؤال من الآيفون هسه، دوس:",
+    "Allow",
+    "إذا ما طلع، كمّل وادوس إدخال.",
+    "",
+    "إذا صار خطأ:",
+    "إذا رفضت الإذن، الاقتران ما يشتغل.",
+    "تصلّحه من:",
+    "Settings › Privacy & Security",
+    "› Local Network",
+    "وشغّله يم اسم:",
+    "a-Shell",
+]
+
+# U0e: the engine-only update note (design §4.1) — informational, no wait.
+U0E_LINES = [
+    "هذا التحديث للمثبّت بس.",
+    "ما عندنا اقتران محفوظ على هذا الآيفون، فما نحدّث تطبيقاً من هنا.",
+    "تحديث رافي ساين يصير بعد ما تثبّته أول مرة من صفحته.",
+]
+
+
+def _cards():
+    """The explanation cards' state (siboot.app owns the file); the
+    defaults when anything at all goes wrong — cards never block."""
+    try:
+        from . import app as app_mod
+        return app_mod.load_cards()
+    except Exception:
+        return {"v": 1, "mode": "on", "seen": []}
+
+
+def _save_cards(cards):
+    try:
+        from . import app as app_mod
+        app_mod.save_cards(cards)
+    except Exception:
+        pass
 
 
 def read_line():
@@ -83,15 +137,25 @@ def read_line():
 
 
 def first_start():
-    """The checklist, the first time siboot starts, until Return."""
+    """The welcome card (T0), the first time siboot starts, until Return.
+    It shows on the first start regardless of the cards file — it is the
+    checklist, safety information, not an explanation card. The waited
+    line is read: typing «تخطي» (or skip) turns the explanations off."""
     seen = state.path("welcomed")
     if os.path.exists(seen):
         return
-    for i, line in enumerate(CHECKLIST):
+    for i, line in enumerate(T0_LINES):
         say(style(BOLD + ";" + CYAN, line) if i == 0 else line)
     say()
+    cards = _cards()
+    if cards.get("mode") == "on":
+        say("لإيقاف الشرح نهائياً:")
+        say("اكتب «تخطي» وادوس إدخال")
     say(style(BOLD, "Press Return to open rafiboot."))
-    read_line()
+    typed = read_line()
+    if typed is not None and typed.strip() in ("تخطي", "skip"):
+        cards["mode"] = "off"
+        _save_cards(cards)
     try:
         state.write_private(seen, b"")
     except OSError:
@@ -114,6 +178,11 @@ def local_network_first():
         return
     if _ask_local_network(wifi):
         return
+    if _cards().get("mode") == "on":
+        say(style(BOLD + ";" + CYAN, "إذن الشبكة المحلية"))
+        for line in T1_LINES:
+            say(line)
+        say()
     say(style(BOLD + ";" + CYAN, "Local Network"))
     lines("Pairing needs it: tap Allow, or turn it on in Settings › Privacy & Security › Local Network.")
     say()
@@ -267,11 +336,27 @@ def update():
         code = appupdate.update(say, style, RED)
         if code is not None:
             return code
+    # The engine-only shape (no pairing record, or an engine-only build):
+    # the U0e note first, when explanations are on — it says why this run
+    # updates the installer only. Fail-open, informational, no wait.
+    try:
+        if _cards().get("mode") == "on":
+            for line in U0E_LINES:
+                say(line)
+            say()
+    except Exception:
+        pass
     from . import update as updater
     try:
         version = updater.run(lambda step: say(step))
     except RuntimeError as e:
         say(style(RED, "! %s" % e))
+        try:
+            if _cards().get("mode") == "on" and "couldn't update" in str(e).lower():
+                say("شنو صار: خوادم تحميل المثبّت ما جاوبت، أو نسخها ما اتفقت.")
+                say("شنو تسوي: انتظر دقايق وجرّب مرة ثانية.")
+        except Exception:
+            pass
         return 1
     if version is None:
         say("rafiboot %s is the newest." % VERSION)
@@ -316,6 +401,7 @@ def serve(saved, restarted, kept):
         say("siboot can't serve its page on port %d: %s" % (port, e))
         return 1
     running.save()
+    app.page_attached = True
     threading.Thread(target=server.watch, daemon=True, name="watch").start()
     log("siboot %s %s on port %d" % (VERSION, "started again" if restarted else "starting", port))
     if not restarted:

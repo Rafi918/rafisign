@@ -63,6 +63,145 @@ VPN_LINE = "شغّل LocalDevVPN وارجع"
 NEWEST_LINE = "انت على أحدث نسخة"
 FAILED_LINE = "ما صار تحديث — نسختك القديمة باقية مثل ما هي"
 
+# Explanation cards (2.5.1, rafiboot-cards-design.md §4.1): printed blocks
+# in the terminal's own idiom. A blocking card waits for one line — Return
+# is «فهمت، كمّل»; typing «تخطي» (or skip) turns every explanation off.
+# The state file is siboot.app's `cards`; everything here is fail-open,
+# and with learning mode off this module prints exactly what 2.5.0 did.
+_AR_DIGITS = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
+
+U0_LINES = [
+    "شنو يسوي التحديث",
+    "أول شي نحدّث المثبّت نفسه، وبعدين نحدّث رافي ساين.",
+    "إذا نسختك أحدث وحدة، نكلك ونوقف — ما ينزّل شي.",
+    "",
+    "شنو تسوي انت:",
+    "ولا شي — بس خلي الآيفون متصل بالنت، وادوس إدخال لمن نطلب منك.",
+    "",
+    "ملاحظة:",
+    "زر «فحص التحديثات» داخل صفحة رافي بوت يحدّث المثبّت بس.",
+    "تحديث رافي ساين نفسه يصير من هنا، بهذا الأمر.",
+]
+U_ENG_LINES = [
+    "هسه نحدّث المثبّت…",
+    "إذا نزّلت نسخة جديدة، يعيد تشغيل نفسه ويكمل من وين وقف.",
+]
+STAGE_CARDS = {
+    CHECK: ("u-check", [
+        "فحص النسخة — خطوة ١ من ٥",
+        "شنو هاي الخطوة:",
+        "نقرأ نسخة رافي ساين المثبتة على آيفونك، ونقارنها بأحدث نسخة.",
+        "إذا ماكو فرق، نوقف هنا وما ينزّل شي.",
+        "",
+        "شنو تسوي انت:",
+        "ولا شي — بس إذا طلبنا منك تشغّل الـ VPN، سوّيها وارجع.",
+        "LocalDevVPN",
+        "لازم يكون مشتغل حتى نوصل للآيفون.",
+        "",
+        "⏱ ثواني.",
+    ]),
+    DOWNLOAD: ("u-download", [
+        "تنزيل النسخة الجديدة — خطوة ٢ من ٥",
+        "شنو هاي الخطوة:",
+        "ننزّل ملف رافي ساين الجديد. حجمه تقريباً ٢٤ ميغا.",
+        "",
+        "شنو تسوي انت:",
+        "ولا شي — بس لا تقفل a-Shell ولا تطفي النت.",
+        "",
+        "⏱ يعتمد على سرعة النت: من دقيقة إلى خمس دقايق.",
+        "",
+        "إذا صار خطأ:",
+        "إذا النت ضعيف، التنزيل يوقف ونكلك. قرّب من الراوتر وجرّب مرة ثانية.",
+    ]),
+    SIGN: ("u-sign", [
+        "توقيع النسخة الجديدة — خطوة ٣ من ٥",
+        "شنو هاي الخطوة:",
+        "نوقّع النسخة الجديدة بحسابك المحفوظ، حتى يشتغل التطبيق على آيفونك.",
+        "التوقيع يبقى صالح ٧ أيام، ورافي ساين يجدّده وحده من يشتغل.",
+        "",
+        "شنو تسوي انت:",
+        "ولا شي. تسجيل دخولك محفوظ من أول مرة، ما نطلبه مرة ثانية.",
+        "",
+        "⏱ تقريباً دقيقة.",
+        "",
+        "إذا صار خطأ:",
+        "إذا تسجيل الدخول انتهى، نوقف ونكلك.",
+        "الحل: افتح صفحة رافي بوت وسجّل دخول مرة وحدة، وبعدين ارجع حدّث من هنا.",
+    ]),
+    INSTALL: ("u-install", [
+        "تثبيت النسخة الجديدة — خطوة ٤ من ٥",
+        "شنو هاي الخطوة:",
+        "نثبّت النسخة الجديدة فوق القديمة.",
+        "بياناتك واقترانك وتسجيل دخولك — كلها تبقى مثل ما هي.",
+        "",
+        "شنو تسوي انت:",
+        "ولا شي — لا تقفل a-Shell.",
+        "",
+        "⏱ تقريباً دقيقة.",
+    ]),
+    VERIFY: ("u-verify", [
+        "التأكد — خطوة ٥ من ٥",
+        "شنو هاي الخطوة:",
+        "نتأكد إن النسخة الجديدة تثبتت فعلاً، ونقرأ رقمها من الآيفون نفسه.",
+        "",
+        "شنو تسوي انت:",
+        "ولا شي.",
+        "",
+        "⏱ ثواني.",
+    ]),
+}
+# Per-stage failure hints (design §4.5): CHECK stops are the route (E1),
+# DOWNLOAD stops are the network (E9), SIGN stops are the saved sign-in
+# gone (E13). INSTALL/VERIFY stops carry no card.
+STAGE_HINTS = {
+    CHECK: ["شنو صار: الـ VPN مطفي، فما وصلنا للآيفون.",
+            "شنو تسوي: شغّل LocalDevVPN وارجع جرّب."],
+    DOWNLOAD: ["شنو صار: التنزيل ما كمل — النت انقطع أو الخادم ما رد.",
+               "شنو تسوي: قرّب من الراوتر وجرّب مرة ثانية. التنزيل المحفوظ ما ينعاد من الصفر."],
+    SIGN: ["شنو صار: تسجيل الدخول المحفوظ انتهى، والتحديث ما يكدر يوقّع.",
+           "شنو تسوي: افتح صفحة رافي بوت وسجّل دخول مرة وحدة، وبعدين ارجع حدّث."],
+}
+RESTART_POINTER = "كمّلنا تحديث المثبّت — هسه نحدّث رافي ساين نفسه."
+
+
+def _cards_on():
+    try:
+        return app_mod.load_cards()["mode"] == "on"
+    except Exception:
+        return False
+
+
+def _card(say, card_id, lines):
+    """A blocking terminal card: printed before its step, one line read.
+    Seen cards never print again; «تخطي»/skip turns learning mode off and
+    the step proceeds at once. Fail-open: any trouble, no card."""
+    try:
+        cards = app_mod.load_cards()
+        if cards["mode"] != "on" or card_id in cards["seen"]:
+            return
+    except Exception:
+        return
+    for line in lines:
+        say(line)
+    typed = _read_line()
+    try:
+        cards = app_mod.load_cards()
+        if typed is not None and typed.strip() in ("تخطي", "skip"):
+            cards["mode"] = "off"
+        elif card_id not in cards["seen"]:
+            cards["seen"].append(card_id)
+        app_mod.save_cards(cards)
+    except Exception:
+        pass
+
+
+def _note(say, lines):
+    """An informational card block: printed, never waits."""
+    if not _cards_on():
+        return
+    for line in lines:
+        say(line)
+
 
 def _read_line():
     """A line typed in the window, None at the input's end (mirrors
@@ -86,8 +225,18 @@ class Stages:
     def show(self, stage):
         for s in STAGES[:STAGES.index(stage) + 1]:
             if s not in self.shown:
+                card = STAGE_CARDS.get(s)
+                if card is not None:
+                    _card(self._say, card[0], card[1])
                 self.shown.append(s)
-                self._say(s)
+                self._say(s + self._suffix(s))
+
+    def _suffix(self, stage):
+        """IMP-1: «(خطوة N من ٥)» while learning mode is on; with it off
+        the stage line is byte-identical to 2.5.0's."""
+        if not _cards_on():
+            return ""
+        return " (خطوة %s من ٥)" % str(STAGES.index(stage) + 1).translate(_AR_DIGITS)
 
     @property
     def current(self):
@@ -117,7 +266,7 @@ class TerminalApp(app_mod.App):
         if st == app_mod.ACTIVE and key in _STEP_STAGE:
             self._stages.show(_STEP_STAGE[key])
 
-    def ask(self, kind, title, message="", options=(), steps=(), notes=(), button="", email=""):
+    def ask(self, kind, title, message="", options=(), steps=(), notes=(), button="", email="", explain=None):
         if kind == "guide":
             # The one guided interruption: LocalDevVPN is off. (The
             # flow asks this guide for nothing else.)
@@ -153,6 +302,9 @@ def _failed(say, stages, error):
     log("update: stopped at %s: %s" % (stages.current, app_mod.words(error)))
     say(FAILED_LINE)
     say(stages.current)
+    hint = STAGE_HINTS.get(stages.current)
+    if hint:
+        _note(say, hint)
     return 1
 
 
@@ -177,6 +329,12 @@ def update(say, style, red):
     if flow.load_record() is None:
         return None
 
+    # The update's own cards (2.5.1): U0 explains the whole command and
+    # blocks for one Return; U-eng then notes the silent engine phase
+    # without waiting — the phase is already starting.
+    _card(say, "u-update", U0_LINES)
+    _note(say, U_ENG_LINES)
+
     # 1 · The engine first, by its own mechanism, quietly: the
     # student sees the Arabic stages, not the installer's chatter.
     from siboot import update as engine_update
@@ -188,7 +346,9 @@ def update(say, style, red):
     if version is not None:
         # A new engine is in place: start again into it (siboot.main
         # answers UPDATED and the launcher restarts this same
-        # command), and let the NEW build run the app half.
+        # command), and let the NEW build run the app half. IMP-4b: one
+        # pointer line first, so the restart doesn't read as a stop.
+        _note(say, [RESTART_POINTER])
         from siboot import main as main_mod
         log("update: engine %s in place; restarting into it" % version)
         return main_mod.UPDATED
@@ -255,4 +415,17 @@ def update(say, style, red):
     stages.show(VERIFY)
     say("تحدّث رافي ساين إلى %s" % pin.version)
     say("افتح رافي ساين من الشاشة الرئيسية")
+    # U6: the summary card, informational — the run is over.
+    _note(say, [
+        "",
+        "خلص التحديث ✓",
+        "رافي ساين صار بنسخة %s." % pin.version,
+        "افتحه من الشاشة الرئيسية.",
+        "",
+        "تذكير سريع:",
+        "الشهادة تنتهي بعد ٧ أيام من التوقيع، ورافي ساين يجدّدها وحده من يشتغل.",
+        "إذا فد يوم التطبيق ما انفتح: افتح رافي ساين وجدّد الشهادة،",
+        "وإذا ما نفع، شغّل هذا الأمر مرة ثانية:",
+        "rafiboot update",
+    ])
     return 0
