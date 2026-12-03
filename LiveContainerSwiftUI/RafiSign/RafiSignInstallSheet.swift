@@ -189,8 +189,12 @@ final class RafiSignInstallSession: ObservableObject, Identifiable {
     @Published var signingStarted: Bool = false
 
     // Host wiring (set by the presenter before the sheet appears).
+    // Not weak: LCAppModelDelegate is not class-bound (its conformer
+    // LCAppListView is a struct) — LCAppModel holds its own delegate
+    // the same strong way, and the presenter owns this session, so
+    // no cycle can form through the delegate.
     weak var sharedModel: SharedModel?
-    weak var appDelegate: LCAppModelDelegate?
+    var appDelegate: LCAppModelDelegate?
     var onOpenApp: ((String) -> Void)?
     var onOpenRepair: (() -> Void)?
     var dismissAction: (() -> Void)?
@@ -634,7 +638,7 @@ final class RafiSignInstallSession: ObservableObject, Identifiable {
                 sharedModel.apps.append(newModel)
                 if let urlSchemes = finalInfo.urlSchemes(), urlSchemes.count > 0 {
                     UserDefaults.lcShared().mutableArrayValue(forKey: "LCGuestURLSchemes")
-                        .addObjects(from: urlSchemes as [Any])
+                        .addObjects(from: urlSchemes as! [Any])
                 }
             }
             self.setLineState(index: registerIndex, state: .done)

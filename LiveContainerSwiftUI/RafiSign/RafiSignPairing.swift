@@ -171,9 +171,10 @@ enum RafiSignPairing {
     static var bridgeEndpoint: NWEndpoint? {
         guard let raw = UserDefaults.standard.string(forKey: bridgeEndpointKey),
               let idx = raw.lastIndex(of: ":"),
-              let portNumber = UInt16(String(raw[idx...].dropFirst())) else { return nil }
+              let portNumber = UInt16(String(raw[idx...].dropFirst())),
+              let port = NWEndpoint.Port(rawValue: portNumber) else { return nil }
         return .hostPort(host: NWEndpoint.Host(String(raw[..<idx])),
-                         port: NWEndpoint.Port(rawValue: portNumber))
+                         port: port)
     }
 }
 
