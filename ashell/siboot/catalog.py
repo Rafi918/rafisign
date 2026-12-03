@@ -74,7 +74,7 @@ LC_MIRROR_SHA256 = "bec41bc21d75a0f2e85a0aa589ce5772e24e410deb017486758a3bc0503c
 # itself (the fork of this very build, published as Rafi918/rafisign
 # v1.0.0), taken only by its SHA-256, the phase-8 verified build.
 RAFISIGN_URL = "https://github.com/Rafi918/rafisign/releases/download/v1.0.0/RafiSign.ipa"
-RAFISIGN_SHA256 = "0a9a83588db3419c486555d8602ad65937101af7d81e015035ff445a8a447ad4"
+RAFISIGN_SHA256 = "237d2d026d50001b880acbb1238f632206f6f659bdc4b1d477f0979afcc418a6"
 
 # Madeira's nightly: what its CI uploads for every push to `main`; its
 # releases before 0.2.0 predate the self-refresh.
