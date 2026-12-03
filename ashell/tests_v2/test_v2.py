@@ -38,7 +38,7 @@ from siboot.apple import gsa, portal  # noqa: E402
 from siboot.pairing import identity as pairing_identity  # noqa: E402
 from rafiboot import handover, payload  # noqa: E402
 
-PIN = "b2b110d28238d4aa2f1f7b27d4fccee3fd9fbdb4a5b2a4f5689cd2621980ca7e"
+PIN = "36d556ef03ba031fa850a061e3091eae0bb2c4ad59c6f81fc9367df374cc2ea4"
 URL = "https://github.com/Rafi918/rafisign/releases/download/v1.0.0/RafiSign.ipa"
 
 

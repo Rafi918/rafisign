@@ -7,4 +7,4 @@ siboot's own package, its own flow, its own page — see
 RAFI · dev-rafi.me
 """
 
-VERSION = "2.4.4"
+VERSION = "2.4.5"
