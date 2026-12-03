@@ -51,7 +51,12 @@ enum RafiSignFirstRun {
         // key is absent; writing it here makes the seed explicit.
         hostDefaults.set(true, forKey: RafiSignMode.friendsKey)
 
-        seedSideStoreDefaults()
+        // RafiSign consolidated cure (M3): stamp the seed flags
+        // only when the SideStore defaults write actually landed.
+        // A failed write leaves the flags unstamped, so the seed
+        // retries on the next launch instead of being recorded as
+        // done while the anisette values silently never landed.
+        guard seedSideStoreDefaults() else { return }
 
         hostDefaults.set(true, forKey: seededKey)
         // A fresh install is born at the current seed revision.
@@ -67,7 +72,8 @@ enum RafiSignFirstRun {
     private static func migrateSeedToV2IfNeeded() {
         let hostDefaults = UserDefaults.standard
         guard hostDefaults.bool(forKey: seededKey), !hostDefaults.bool(forKey: seededKeyV2) else { return }
-        seedSideStoreDefaults()
+        // M3: stamp .v2 only on a landed write (see seedIfNeeded).
+        guard seedSideStoreDefaults() else { return }
         hostDefaults.set(true, forKey: seededKeyV2)
     }
 
@@ -217,7 +223,11 @@ enum RafiSignFirstRun {
         }
     }
 
-    private static func seedSideStoreDefaults() {
+    /// M3: returns true when the merged defaults were written to
+    /// disk, false when the write failed — callers stamp their
+    /// seed flags only on true, so a failed seed retries on the
+    /// next launch instead of being forgotten.
+    private static func seedSideStoreDefaults() -> Bool {
         let fm = FileManager.default
         let preferencesDirectory = LCPath.docPath
             .appendingPathComponent("SideStore/Library/Preferences", isDirectory: true)
@@ -259,8 +269,10 @@ enum RafiSignFirstRun {
 
             let data = try PropertyListSerialization.data(fromPropertyList: defaults, format: .xml, options: 0)
             try data.write(to: plistURL, options: .atomic)
+            return true
         } catch {
             NSLog("[RafiSign] Failed to seed SideStore defaults: \(error)")
+            return false
         }
     }
 }

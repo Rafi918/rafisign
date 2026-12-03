@@ -87,7 +87,15 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
             }
         }
 
-        func appSceneVCAppDidExit(_: AppSceneViewController!) {
+        func appSceneVCAppDidExit(_ vc: AppSceneViewController!) {
+            // RafiSign consolidated cure (H1), mirror of B2-10
+            // (DecoratedAppSceneViewController.m): if this guest's
+            // scene is in PiP, stop PiP first — otherwise the
+            // frozen PiP window outlives the guest and its window,
+            // and PiPManager keeps retaining the dead controller.
+            if let vc, PiPManager.shared!.isPiP(withVC: vc) {
+                PiPManager.shared!.stopPiP()
+            }
             onExit()
         }
 
@@ -357,14 +365,19 @@ struct MultitaskAppWindow: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 // RafiSign fix wave (F2.2): the native scene's PiP
                 // action — upstream PiPManager was reachable only
-                // from the virtual window's title menu. Shown only
-                // for apps whose auto-PiP-on-exit flag is on (the
-                // video apps; default ON for YouTube), so students
-                // see one obvious PiP button on the apps that can
-                // use it. The coordinator for this scene is reached
-                // through the registry keyed by dataUUID.
+                // from the virtual window's title menu. This button
+                // is the MANUAL PiP entry for native guests and is
+                // shown for every native scene; autoPiPOnExit does
+                // NOT gate it. Since the C1 play-crash mitigation
+                // that flag defaults OFF for every app, and it now
+                // governs only the automatic start in
+                // SceneDelegate.sceneWillResignActive — gating the
+                // button on it silently deleted the native manual
+                // PiP feature (deep audit, Decision 3). The
+                // coordinator for this scene is reached through the
+                // registry keyed by dataUUID.
                 .overlay(alignment: .topTrailing) {
-                    if MultitaskRelaunchManager.lookupAppModelOnMainThread(bundleId: appInfo.bundleId)?.appInfo.autoPiPOnExit == true {
+                    if !isVirtualWindowMode {
                         Button {
                             AppSceneViewSwiftUI.requestPiP(dataUUID: appInfo.dataUUID)
                         } label: {

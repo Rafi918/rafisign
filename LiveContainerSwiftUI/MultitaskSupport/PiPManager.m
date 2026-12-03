@@ -15,6 +15,14 @@ API_AVAILABLE(ios(16.0))
 @property(nonatomic, strong) AVPictureInPictureVideoCallViewController *pipVideoCallViewController;
 @property(nonatomic, strong) AVPictureInPictureController *pipController;
 @property(nonatomic) AppSceneViewController* displayingVC;
+// RafiSign consolidated cure (M1): tracks whether self is
+// currently registered as KVO observer of the PiP view
+// controller's layer bounds, so WillStart never double-registers
+// and DidStop removes the observation exactly once. The flag is
+// mandatory — an unguarded removeObserver for an unregistered
+// observer raises, and a never-removed observation crashes when
+// the observed layer deallocates.
+@property(nonatomic) BOOL rsPiPLayerObserved;
 @end
 
 
@@ -115,10 +123,13 @@ static PiPManager* sharedInstance = nil;
         self.displayingVC.contentView.frame = CGRectMake(0, 0, self.displayingVC.view.bounds.size.width, self.displayingVC.view.bounds.size.height);
     }
     [self.pipVideoCallViewController.view addSubview:self.pipVideoCallContentView];
-    [self.pipVideoCallViewController.view.layer addObserver:self
-                                forKeyPath:@"bounds"
-                                   options:NSKeyValueObservingOptionNew
-                                   context:NULL];
+    if(!self.rsPiPLayerObserved) {
+        [self.pipVideoCallViewController.view.layer addObserver:self
+                                    forKeyPath:@"bounds"
+                                       options:NSKeyValueObservingOptionNew
+                                       context:NULL];
+        self.rsPiPLayerObserved = YES;
+    }
     self.pipVideoCallViewController.preferredContentSize = self.displayingVC.view.bounds.size;
     [self.displayingVC setBackgroundNotificationEnabled:false];
     self.displayingVC.shouldIgnoreSceneUpdates = YES;
@@ -136,6 +147,14 @@ static PiPManager* sharedInstance = nil;
 }
 
 - (void)pictureInPictureControllerDidStopPictureInPicture:(AVPictureInPictureController *)pictureInPictureController {
+    // RafiSign consolidated cure (M1): remove the layer-bounds KVO
+    // observation before anything below can nil out the PiP view
+    // controller — an observation left registered on a released
+    // controller's layer is the classic KVO deallocation crash.
+    if(self.rsPiPLayerObserved) {
+        [self.pipVideoCallViewController.view.layer removeObserver:self forKeyPath:@"bounds"];
+        self.rsPiPLayerObserved = NO;
+    }
     [self.displayingVC.view insertSubview:self.displayingVC.contentView atIndex:0];
     [self.displayingVC setBackgroundNotificationEnabled:true];
     // resize if needed (eg orientation differs)

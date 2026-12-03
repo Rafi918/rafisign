@@ -60,7 +60,7 @@ enum RafiSignDiagnostic {
         }
         lines.append("guests: \(apps.count)")
         for record in RafiSignGuestSources.allRecords().sorted(by: { $0.key < $1.key }) {
-            lines.append("  guest \(record.key): kind=\(record.value.kind.rawValue) version=\(record.value.installedVersion) profile=\(record.value.signedByProfile ?? "-")")
+            lines.append("  guest \(record.key): kind=\(record.value.kind.rawValue) version=\(record.value.installedVersion) profile=\(record.value.signedByProfile ?? "-") cause=\(UserDefaults.lcShared().string(forKey: "RafiSignGuestDeathCause.\(record.key)") ?? "-")")
         }
         lines.append("history (latest 40):")
         for entry in RafiSignHistory.all().suffix(40) {

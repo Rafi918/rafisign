@@ -646,10 +646,14 @@
     if(_info[@"autoPiPOnExit"] != nil) {
         return [_info[@"autoPiPOnExit"] boolValue];
     } else {
-        // RafiSign fix wave (F2.2): auto-PiP on exit defaults ON for
-        // YouTube — the guest students actually watch video in. Every
-        // other app defaults OFF until the user opts in per app.
-        return [self.bundleIdentifier isEqualToString:@"com.google.ios.youtube"];
+        // RafiSign play-crash mitigation (C1): auto-PiP on exit
+        // defaults OFF for EVERY app, YouTube included. The F2.2
+        // default-ON for YouTube made SceneDelegate start the
+        // synthetic PiP at the play tap — the prime suspect for
+        // the host ending at playback start on device. Auto-start
+        // now happens only after an explicit stored per-app opt-in
+        // (the branch above); the manual PiP button is unaffected.
+        return NO;
     }
 }
 

@@ -37,15 +37,17 @@
 @property(nonatomic) bool diedWhileDetached;
 @property(nonatomic) bool sceneResourcesDestroyed;
 @property(nonatomic) bool exitDelegateFired;
+@property(nonatomic) BOOL rsDetachSuppressedNotifications;
 @end
 
 @implementation AppSceneViewController
 
 // RafiSign fix wave (F1.3): registry of live guest view controllers
-// so SceneDelegate can push real background/foreground transitions
-// to every guest scene. Weak: a controller leaves the registry when
-// it is deallocated; explicit-close teardown is guarded separately
-// by sceneResourcesDestroyed.
+// so SceneDelegate can drive detach/reattach bookkeeping for every
+// guest scene on host background/foreground transitions. Weak: a
+// controller leaves the registry when it is deallocated;
+// explicit-close teardown is guarded separately by
+// sceneResourcesDestroyed.
 static NSHashTable<AppSceneViewController*> *rsLiveGuestViewControllers = nil;
 
 + (void)initialize {
@@ -109,28 +111,52 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
     return NO;
 }
 
-// RafiSign fix wave (F1.3): push a genuine background transition to
-// the guest scene. Deliberately NOT routed through
-// setBackgroundNotificationEnabled:, whose hosting-API path
-// force-sets foreground=YES (the #942 workaround) — that is exactly
-// the behaviour that starved guests of a background transition.
-// updateSettingsWithBlock is a no-op while PiP is active
-// (shouldIgnoreSceneUpdates), so a PiP'd guest is left untouched.
+// RafiSign fix wave (F1.3), revised by the consolidated cure (A1):
+// on host backgrounding the guest is marked detached for
+// bookkeeping only (a kill while detached is recorded by F1.4 and
+// its exit deferred — F1.1), and the scene itself is handled with
+// upstream's setBackgroundNotificationEnabled: semantics: the guest
+// is NOT pushed a genuine foreground=NO transition. On the
+// hosting-API path that call snaps the scene back to foreground=YES
+// (the #942 workaround — FBSSceneObserver otherwise delivers
+// resign-active to the guest and playback stops); on the legacy
+// path it removes the extension's background/resign notification
+// observers, so the guest never sees a background it didn't ask
+// for (upstream's comment there: "so apps like YouTube can
+// continue playing video"). The original F1.3 raw foreground=NO
+// push broke BOTH upstream protection layers at once: the guest
+// became suspendable per-scene while Dead10ccFix's marking trigger
+// (whole-host backgrounding) never fired — the 0xDEAD10CC kills at
+// the play tap. Upstream's design is two-layered: shield the guest
+// from transitions, and mark locked files for the suspensions
+// that happen anyway (Dead10ccFix, plus the A2 per-scene trigger
+// added there). While PiP is active PiPManager owns the
+// notification state (it set it in WillStart and restores it in
+// DidStop), so the call is skipped then — the same "PiP'd guest is
+// left untouched" invariant the old settings push had via
+// updateSettingsWithBlock's shouldIgnoreSceneUpdates no-op.
 - (void)detachForBackground {
     if(self.isDetached || self.sceneResourcesDestroyed) {
         return;
     }
     self.isDetached = YES;
-    [self updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
-        settings.foreground = NO;
-    }];
+    if(!self.shouldIgnoreSceneUpdates) {
+        [self setBackgroundNotificationEnabled:NO];
+        self.rsDetachSuppressedNotifications = YES;
+    }
 }
 
 // RafiSign fix wave (F1.3/F1.4): return path. A guest that died
 // while detached gets its deferred exit now (the window layer's
 // relaunch branch treats it as a recovery). A surviving guest is
 // foregrounded again and, for native scenes, re-activated so
-// frame/orientation/insets are re-sent (F1.2).
+// frame/orientation/insets are re-sent (F1.2). Consolidated cure
+// (A1): notification delivery suppressed by detachForBackground
+// is restored first (legacy path re-adds the extension's
+// observers; the hosting path performs the same foreground snap
+// the settings push below does). Skipped while PiP is active —
+// PiPManager restores it in DidStop, and a second restore here
+// would double-register the observers on the legacy path.
 - (void)reattachForForeground {
     if(self.diedWhileDetached) {
         self.diedWhileDetached = NO;
@@ -142,6 +168,10 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
         return;
     }
     self.isDetached = NO;
+    if(self.rsDetachSuppressedNotifications) {
+        [self setBackgroundNotificationEnabled:YES];
+        self.rsDetachSuppressedNotifications = NO;
+    }
     [self updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
         settings.foreground = YES;
         settings.deactivationReasons = 0;

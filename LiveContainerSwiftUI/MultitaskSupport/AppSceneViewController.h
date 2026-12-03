@@ -36,9 +36,12 @@ API_AVAILABLE(ios(16.0))
 - (instancetype)initWithBundleId:(NSString*)bundleId dataUUID:(NSString*)dataUUID delegate:(id<AppSceneViewControllerDelegate>)delegate;
 // RafiSign fix wave (F1.1/F1.3): guest lifecycle preservation.
 // isNativeWindow is written once in init; the detach state below is
-// driven by SceneDelegate background/foreground callbacks so a guest
-// receives a real background transition (and can save its state)
-// instead of being held foreground until the system kills it.
+// driven by SceneDelegate background/foreground callbacks. Detach
+// is bookkeeping only (consolidated cure A1): the guest scene is
+// shielded with upstream setBackgroundNotificationEnabled:
+// semantics, never pushed a genuine foreground=NO transition —
+// that push made guests suspendable per-scene with unmarked file
+// locks and caused the 0xDEAD10CC kills.
 @property(nonatomic, readonly) bool isNativeWindow;
 @property(nonatomic, readonly) bool isDetached;
 @property(nonatomic, readonly) bool diedWhileDetached;

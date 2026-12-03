@@ -37,6 +37,20 @@ void initDead10ccFix(void) {
     if(NSUserDefaults.isLiveProcess) {
         fix = [[Dead10ccFix alloc] init];
         [NSNotificationCenter.defaultCenter addObserver:fix selector:@selector(handleAppDidEnterBackground:) name:NSExtensionHostDidEnterBackgroundNotification object:nil];
+        // RafiSign consolidated cure (A2): the host-backgrounding
+        // trigger above does not fire for a PER-SCENE suspension in
+        // native multitask mode — a guest scene can be deactivated
+        // by RunningBoard (e.g. around a fullscreen-video
+        // transition) while the host app stays foreground, leaving
+        // the guest suspended with UNMARKED locks and exactly as
+        // exposed to 0xDEAD10CC as if this fix did not exist. Add
+        // the guest's OWN resign/background transitions as triggers
+        // for the same marking pass (same scan, same xattr, routed
+        // through the same handler): WillResignActive marks before
+        // the suspension lands, DidEnterBackground re-marks (and
+        // the handler's ~2 s re-run covers locks taken later).
+        [NSNotificationCenter.defaultCenter addObserver:fix selector:@selector(handleAppDidEnterBackground:) name:@"UIApplicationWillResignActiveNotification" object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:fix selector:@selector(handleAppDidEnterBackground:) name:@"UIApplicationDidEnterBackgroundNotification" object:nil];
     } else if (NSUserDefaults.isSharedApp){
         fix = [[Dead10ccFix alloc] init];
         [NSNotificationCenter.defaultCenter addObserver:fix selector:@selector(handleAppDidEnterBackground:) name:@"UIApplicationDidEnterBackgroundNotification" object:nil];

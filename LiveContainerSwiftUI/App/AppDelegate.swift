@@ -67,7 +67,8 @@ class SceneDelegate: NSObject, UIWindowSceneDelegate, ObservableObject { // Make
 
     // RafiSign fix wave (F2.2): auto-PiP on exit. When a scene is
     // about to resign active, a foreground NATIVE guest whose
-    // per-app autoPiPOnExit flag is on (default: YouTube) starts
+    // per-app autoPiPOnExit flag is on (a stored opt-in; since the
+    // C1 play-crash mitigation the default is OFF for every app) starts
     // the synthetic PiP — the start must begin while the host is
     // still active, which is why this hangs off WillResignActive
     // and not DidEnterBackground. Guests with their own player PiP
@@ -95,21 +96,34 @@ class SceneDelegate: NSObject, UIWindowSceneDelegate, ObservableObject { // Make
         }
     }
 
-    // RafiSign fix wave (F1.3): real background/foreground
-    // transitions for every live guest scene. Backgrounding pushes
-    // foreground=NO into each guest's scene settings, so the guest
-    // app itself runs its background path and saves state (YouTube
-    // persists playback position) before the system can kill it;
-    // foregrounding restores foreground=YES and re-sends settings.
-    // A guest the system killed while detached reports its deferred
-    // exit from reattachForForeground, and the window layer's
-    // relaunch path treats it as a recovery (F1.4). SceneDelegate
-    // fires per scene; detach/reattach are idempotent, so looping
-    // over all live guests from every scene's callback is safe.
+    // RafiSign fix wave (F1.3), revised by the consolidated cure
+    // (A1): detach/reattach bookkeeping for live guest scenes.
+    // Backgrounding marks the scene's guests detached — a guest
+    // the system kills in that state reports its deferred exit
+    // from reattachForForeground, and the window layer's relaunch
+    // path treats it as a recovery (F1.4). The scene transition
+    // itself is handled inside detachForBackground with upstream's
+    // setBackgroundNotificationEnabled: semantics: the guest is
+    // shielded from the transition, NOT pushed a genuine
+    // foreground=NO. The original F1.3 raw settings push broke
+    // upstream's #942 protection layer and made guests
+    // suspendable per-scene while their file locks were unmarked
+    // (Dead10ccFix's trigger is whole-host backgrounding) — the
+    // 0xDEAD10CC kills at the play tap. Upstream's design shields
+    // guests from transitions and marks locks for the
+    // suspensions that happen anyway.
+    // RafiSign play-crash mitigation (C4): SceneDelegate fires per
+    // scene, and the loops below are scene-matched with the same
+    // guard F2.2 uses above — a scene's callback detaches/reattaches
+    // ONLY the live guests hosted in that scene. The original
+    // all-guests loops let one scene's backgrounding detach a
+    // guest playing in another scene.
     func sceneDidEnterBackground(_ scene: UIScene) {
         // Fix wave audit C2/C3: see sceneWillResignActive above.
         if #available(iOS 16.0, *) {
+            guard let windowScene = scene as? UIWindowScene else { return }
             for vc in AppSceneViewController.liveGuestViewControllers() {
+                guard vc.view.window?.windowScene == windowScene else { continue }
                 vc.detachForBackground()
             }
         }
@@ -118,7 +132,9 @@ class SceneDelegate: NSObject, UIWindowSceneDelegate, ObservableObject { // Make
     func sceneWillEnterForeground(_ scene: UIScene) {
         // Fix wave audit C2/C3: see sceneWillResignActive above.
         if #available(iOS 16.0, *) {
+            guard let windowScene = scene as? UIWindowScene else { return }
             for vc in AppSceneViewController.liveGuestViewControllers() {
+                guard vc.view.window?.windowScene == windowScene else { continue }
                 vc.reattachForForeground()
             }
         }
