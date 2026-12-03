@@ -13,7 +13,8 @@
 #import "LCSharedUtils.h"
 #import "utils.h"
 #import "UIKitPrivate+MultitaskSupport.h"
-#include <signal.h> // kill(2), for the round-3 presenter guard below
+#include <signal.h> // SIGTERM/SIGKILL for -terminate below
+#include <errno.h> // errno, for the round-3 presenter guard's probe diagnosis below
 
 @interface AppSceneViewController()
 @property int resizeDebounceToken;
@@ -330,10 +331,32 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
     // crash happens with the guest ALIVE (activation begins and
     // FrontBoard traps inside it) — that is the presenter-path
     // change further below, not this check.
-    if(processHandle == nil || self.pid <= 0 || kill(self.pid, 0) != 0) {
+    // RafiSign playkill round-4 fix (C1): the liveness probe is
+    // getpgid(), NOT kill(pid, 0). The host and the LiveProcess
+    // extension are separate sandboxed processes, and a signal-0
+    // probe across that boundary fails with EPERM for a LIVE
+    // process — so the round-3 guard fired on every launch, and
+    // the child exited as a consequence of this error path; it
+    // was never dead. getpgid() is this file's own proven
+    // cross-process probe (isAppRunning, below). The guard also
+    // names which sub-condition fired, with the probe's errno,
+    // in its history record, so a genuine recurrence is
+    // self-diagnosing. The probe never runs for pid <= 0
+    // (getpgid(0) would report our own process group).
+    BOOL rsGuardHandleMissing = (processHandle == nil);
+    BOOL rsGuardBadPid = (self.pid <= 0);
+    BOOL rsGuardProbeFailed = NO;
+    int rsGuardProbeErrno = 0;
+    if(!rsGuardBadPid) {
+        errno = 0;
+        rsGuardProbeFailed = (getpgid(self.pid) <= 0);
+        rsGuardProbeErrno = errno;
+    }
+    if(rsGuardHandleMissing || rsGuardBadPid || rsGuardProbeFailed) {
+        NSString* rsGuardReason = rsGuardHandleMissing ? @"nil-handle" : (rsGuardBadPid ? @"bad-pid" : @"probe-failed");
         NSError* error = [NSError errorWithDomain:@"LiveProcess" code:3 userInfo:@{NSLocalizedDescriptionKey: @"Failed to start app. Child process exited before its scene could be created"}];
         [AppSceneViewController rsRecordDeathCause:@"launch-failed" forBundleId:self.bundleId];
-        [RafiSignHistoryRecorder recordWithKind:@"guest-launch" outcome:@"failed" detail:[NSString stringWithFormat:@"%@: guest process %d was not alive at scene setup (%@ %ld: %@)", self.bundleId, self.pid, error.domain, (long)error.code, error.localizedDescription]];
+        [RafiSignHistoryRecorder recordWithKind:@"guest-launch" outcome:@"failed" detail:[NSString stringWithFormat:@"%@: guest process %d was not alive at scene setup (%@ %ld: %@) [guard: %@, probe errno %d]", self.bundleId, self.pid, error.domain, (long)error.code, error.localizedDescription, rsGuardReason, rsGuardProbeErrno]];
         [self.delegate appSceneVC:self didInitializeWithError:error];
         return;
     }
