@@ -45,6 +45,16 @@ struct RafiSignPairingCard: View {
             state = RafiSignPairing.recordState()
             RafiSignPairing.noteTierIfChanged()
             noteCodesOnSight()
+            // RafiSign 2.5.1 (W7) hook J5: the first time this
+            // card renders a non-OK pairing state, the «شنو يعني
+            // اقتران؟» card is offered (hosted by the repair
+            // screen's overlay). One-time; an OK state offers
+            // nothing.
+            if case .remoteRP = state {
+                // pairing is healthy — nothing to explain
+            } else {
+                RafiSignJITPresenter.shared.offer(.j5Pairing)
+            }
         }
     }
 

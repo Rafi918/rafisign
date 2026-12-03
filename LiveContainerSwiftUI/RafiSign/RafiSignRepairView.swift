@@ -57,6 +57,11 @@ struct RafiSignRepairView: View {
             exportSection
         }
         .navigationTitle("إصلاح")
+        // RafiSign 2.5.1 (W7): the JIT card host for this screen
+        // (J5 is offered from the pairing card above).
+        .overlay {
+            RafiSignJITCardOverlay()
+        }
         .onAppear {
             report = RafiSignHealth.evaluate(apps: apps)
             diagnosticText = RafiSignDiagnostic.buildText(apps: apps)
@@ -101,6 +106,11 @@ struct RafiSignRepairView: View {
                 Text("الحالة: \(report.tier.rawValue)").font(.subheadline).foregroundStyle(.secondary)
             }
             Button {
+                // W7 (§4.2): flag only — a renewal attempt from
+                // this door also suppresses J4 for the rest of
+                // the session. The refresh fires directly,
+                // untouched.
+                RafiSignJITPresenter.shared.noteRenewalAttempted()
                 refreshing = true
                 Task {
                     await RafiSignHealth.attemptRefresh(source: "repair-screen", budgeted: false)

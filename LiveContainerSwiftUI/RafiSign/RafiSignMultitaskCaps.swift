@@ -26,6 +26,21 @@
 //  session's host restarts ratcheted the adjustment to -24 without
 //  a single guest dying of jetsam.
 //
+//  RafiSign 2.5.1 (W6, tunnel-check diagnosis Appendix B): the
+//  presumption is rebuttable a second way, and an app change is no
+//  longer priced as jetsam at all. (a) A generation that follows a
+//  reinstall / app-version change still records its death EVENT —
+//  the counter keeps counting events, history stays honest — but
+//  takes no step-down and does not touch the clean streak: the
+//  guests' processes ended because the app was replaced, which is
+//  not memory evidence. (b) A charged generation whose guests are
+//  ALL successfully relaunched (each launch reaching presenter-
+//  done) is repaid: the step-down is refunded, the generation
+//  counts as clean for streak purposes, and the record says in
+//  words that the end was restored, not jetsam. The device state
+//  this ends: deaths=28 / adjustment=-28 / effective pinned at the
+//  floor after a pure testing day (install-over + relaunches).
+//
 
 import Foundation
 import SwiftUI
@@ -44,6 +59,10 @@ enum RafiSignMultitaskCaps {
     static let generationKey = "RafiSignMultitaskGeneration"
     static let guestPidsKey = "RafiSignMultitaskGuestPids"
     static let restorationKey = "RafiSignRestorationList"
+    static let appStampKey = "RafiSignMultitaskAppStamp"
+    static let restoredEndsKey = "RafiSignMultitaskRestoredEnds"
+    static let pendingRestorationKey = "RafiSignMultitaskPendingRestoration"
+    static let restorationDebtKey = "RafiSignMultitaskRestorationDebt"
 
     enum Tier: String {
         case a, b, c, d
@@ -86,6 +105,43 @@ enum RafiSignMultitaskCaps {
     static var adjustment: Int {
         get { UserDefaults.standard.integer(forKey: adjustmentKey) }
         set { UserDefaults.standard.set(newValue, forKey: adjustmentKey) }
+    }
+
+    /// W6: how many charged generation ends have been fully repaid
+    /// by restoration (every guest relaunched to presenter-done).
+    /// Printed beside `deaths` in the summary so the export
+    /// distinguishes restored ends from unproven ones instead of
+    /// letting the raw event count read as a jetsam count.
+    static var restoredEnds: Int {
+        get { UserDefaults.standard.integer(forKey: restoredEndsKey) }
+        set { UserDefaults.standard.set(newValue, forKey: restoredEndsKey) }
+    }
+
+    /// W6: the dataUUIDs whose relaunch would repay the currently
+    /// armed restoration debt (the dead set of the generation end
+    /// that was charged). Empty unless a debt is armed.
+    static var pendingRestoration: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: pendingRestorationKey) ?? []) }
+        set { UserDefaults.standard.set(Array(newValue), forKey: pendingRestorationKey) }
+    }
+
+    /// W6: whether the latest charged generation end is still
+    /// repayable. Armed by beginGeneration's death path; cleared
+    /// by full repayment, or forfeited when the next generation
+    /// begins (the charge then stands — its stage state has been
+    /// superseded).
+    static var restorationDebtArmed: Bool {
+        get { UserDefaults.standard.bool(forKey: restorationDebtKey) }
+        set { UserDefaults.standard.set(newValue, forKey: restorationDebtKey) }
+    }
+
+    /// The host app's version/build stamp, compared across
+    /// generations to recognise that the app itself changed
+    /// (update or install-over) between two generation ends.
+    static var currentAppStamp: String {
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+        return "\(short)/\(build)"
     }
 
     static var userOverride: Int? {
@@ -240,9 +296,34 @@ enum RafiSignMultitaskCaps {
     /// The unproven remainder is also the new restoration list
     /// (P3): the session shape the apps-list header offers to
     /// relaunch after a host restart.
+    ///
+    /// W6 (Appendix B): two refinements to the death path. A
+    /// generation that follows an app change (the version/build
+    /// stamp moved since the last generation — an update or an
+    /// install-over; a missing stamp on an established ledger IS
+    /// an app change, namely the first run of the build that
+    /// introduced the stamp) records the death event but takes NO
+    /// step-down, leaves the clean streak untouched, and arms no
+    /// restoration debt — nothing was charged, so nothing can be
+    /// repaid. A normally charged generation arms a restoration
+    /// debt instead: if every guest it ended with is relaunched to
+    /// presenter-done during this generation, the charge is repaid
+    /// (noteRestorationRelaunch). A debt still armed when the next
+    /// generation begins is forfeited — the charge stands.
     static func beginGeneration() {
         let previous = UserDefaults.standard.integer(forKey: generationKey)
         UserDefaults.standard.set(previous + 1, forKey: generationKey)
+        // A debt armed by the previous beginGeneration had that
+        // whole generation to be repaid in; the new generation
+        // supersedes the stage state it described.
+        if restorationDebtArmed {
+            restorationDebtArmed = false
+            pendingRestoration = []
+        }
+        let stamp = currentAppStamp
+        let afterAppChange = previous > 0
+            && UserDefaults.standard.string(forKey: appStampKey) != stamp
+        UserDefaults.standard.set(stamp, forKey: appStampKey)
         let leftover = onStage
         guard previous > 0 else {
             onStage = []
@@ -271,12 +352,63 @@ enum RafiSignMultitaskCaps {
             onStage = alive
             return
         }
+        // The death EVENT is counted on both paths below — the
+        // counter keeps counting events and history stays honest.
+        // What the app-change path changes is only the price.
         UserDefaults.standard.set(UserDefaults.standard.integer(forKey: deathCountKey) + 1, forKey: deathCountKey)
+        if afterAppChange {
+            RafiSignHistory.record(kind: "multitask", outcome: "info",
+                                   detail: "generation end after app change: \(dead.count) guest(s) on stage at generation end; death recorded, no step-down (app replaced, not jetsam)")
+            onStage = alive
+            return
+        }
         adjustment = adjustment - 1
         UserDefaults.standard.set(0, forKey: cleanStreakKey)
+        pendingRestoration = Set(dead.map(\.dataUUID))
+        restorationDebtArmed = true
         RafiSignHistory.record(kind: "multitask", outcome: "info",
                                detail: "presumed jetsam: \(dead.count) guest(s) on stage at generation end; cap now \(effectiveCap)")
         onStage = alive
+    }
+
+    /// W6 (Appendix B option b): a restoration guest's completed
+    /// relaunch repays the step-down its generation end was
+    /// charged. Called from the launch beacon's single writer
+    /// (RafiSignLaunchBeacon.mark) at the presenter-done stamp, so
+    /// EVERY relaunch route counts — the restoration card or a
+    /// manual relaunch from the apps list — and only a launch that
+    /// actually completed counts: a launch that dies mid-sequence
+    /// never stamps presenter-done, so it never repays. Partial
+    /// restoration does not repay: the debt clears only when every
+    /// guest the charged generation ended with has been relaunched.
+    /// On completion the step-down is refunded (bounded by the
+    /// adjustment ceiling of 0, like every recovery path here), the
+    /// restored-ends counter steps up, and the generation counts as
+    /// clean for streak purposes — it builds the streak exactly
+    /// like an empty-stage generation end, including the step-up
+    /// at five. The record says in words that this generation end
+    /// was restored, not jetsam.
+    static func noteRestorationRelaunch(dataUUID: String) {
+        guard restorationDebtArmed else { return }
+        var pending = pendingRestoration
+        guard pending.contains(dataUUID) else { return }
+        pending.remove(dataUUID)
+        pendingRestoration = pending
+        guard pending.isEmpty else { return }
+        restorationDebtArmed = false
+        restoredEnds = restoredEnds + 1
+        if adjustment < 0 { adjustment = adjustment + 1 }
+        var detail = "restoration complete: charged generation's guest(s) all relaunched (presenter-done); step-down repaid — restored, not jetsam"
+        let streak = UserDefaults.standard.integer(forKey: cleanStreakKey) + 1
+        if streak >= cleanStreakForStepUp && adjustment < 0 {
+            adjustment = adjustment + 1
+            UserDefaults.standard.set(0, forKey: cleanStreakKey)
+            detail += "; clean streak \(streak): cap step-up"
+        } else {
+            UserDefaults.standard.set(streak, forKey: cleanStreakKey)
+        }
+        detail += "; adjustment now \(adjustment); cap now \(effectiveCap)"
+        RafiSignHistory.record(kind: "multitask", outcome: "info", detail: detail)
     }
 
     // MARK: Host-restart restoration list (Wave B, round-5 P3)
@@ -376,7 +508,7 @@ enum RafiSignMultitaskCaps {
     }
 
     static func summary() -> String {
-        "tier=\(tier.rawValue) ramGiB=\(String(format: "%.1f", deviceRAMGiB)) tierCap=\(tierCap) adjustment=\(adjustment) override=\(userOverride.map(String.init) ?? "-") effective=\(effectiveCap) deaths=\(UserDefaults.standard.integer(forKey: deathCountKey)) onStage=\(onStage.count)"
+        "tier=\(tier.rawValue) ramGiB=\(String(format: "%.1f", deviceRAMGiB)) tierCap=\(tierCap) adjustment=\(adjustment) override=\(userOverride.map(String.init) ?? "-") effective=\(effectiveCap) deaths=\(UserDefaults.standard.integer(forKey: deathCountKey)) restored=\(restoredEnds) onStage=\(onStage.count)"
     }
 }
 

@@ -258,7 +258,16 @@ class LCAppModel: ObservableObject, Hashable {
                 uiSelectedContainer = newContainer;
             }
             appInfo.containers = uiContainers;
-            newContainer.makeLCContainerInfoPlist(appIdentifier: appInfo.bundleIdentifier()!, keychainGroupId: Int.random(in: 0..<SharedModel.keychainAccessGroupCount))
+            // RafiSign 2.5.1 (W1 ⑥, site B3): this force-unwrap sat
+            // in the launch funnel — a guest bundle with no readable
+            // identifier trapped here, before signing, leaving no
+            // record. Record the failure and throw instead.
+            guard let containerAppID = appInfo.bundleIdentifier() else {
+                RafiSignHistory.record(kind: "guest-launch", outcome: "failed",
+                                       detail: "\(appInfo.relativeBundlePath ?? "?"): launch aborted — the guest bundle has no readable bundle identifier; no container was created")
+                throw "RafiSign: launch aborted — the guest bundle has no readable bundle identifier"
+            }
+            newContainer.makeLCContainerInfoPlist(appIdentifier: containerAppID, keychainGroupId: Int.random(in: 0..<SharedModel.keychainAccessGroupCount))
             appInfo.dataUUID = newName
             uiDefaultDataFolder = newName
         }
@@ -326,8 +335,11 @@ class LCAppModel: ObservableObject, Hashable {
                     URLQueryItem(name: "url", value: Data(urlStr.utf8).base64EncodedString())
                 ]
             }
-            if await UIApplication.shared.canOpenURL(openURLComp.url!) {
-                await UIApplication.shared.open(openURLComp.url!)
+            // RafiSign 2.5.1 (W1 ⑥, site B4): the composed URL was
+            // force-unwrapped (twice); a nil composition now falls
+            // through exactly like a canOpenURL refusal always did.
+            if let openURL = openURLComp.url, await UIApplication.shared.canOpenURL(openURL) {
+                await UIApplication.shared.open(openURL)
                 return
             }
         }
@@ -388,6 +400,31 @@ class LCAppModel: ObservableObject, Hashable {
         // beacon — signing is done; every later stage of this
         // launch overwrites the stamp (see RafiSignLaunchBeacon).
         RafiSignLaunchBeacon.mark("signed")
+
+        // RafiSign 2.5.1 (W1 ③, site B1): transport guard. The
+        // one-shot defaults written below are the multitask
+        // launcher's only input; writing a nil "selected" silently
+        // DELETES the key, and the launcher then built a scene
+        // controller from the nil — the 2.5.0 host crash
+        // (launch-crash-nil-diagnosis §1). On a multitask launch,
+        // resolve both transport values first; if either is
+        // missing, stamp the cause, record the failure and throw —
+        // never write the nil. (W1 ② makes the bundle path
+        // structurally non-nil for built models; this guard is the
+        // funnel's own defence, and it also covers a launch whose
+        // container state has no selected container.)
+        if multitask {
+            let transportBundleID = bundleIdOverride ?? appInfo.relativeBundlePath
+            if transportBundleID == nil || uiSelectedContainer?.folderName == nil {
+                let missing = transportBundleID == nil ? "the app's bundle path" : "a selected container"
+                if let transportBundleID {
+                    AppSceneViewController.rsRecordDeathCause("launch-failed", forBundleId: transportBundleID)
+                }
+                RafiSignHistory.record(kind: "guest-launch", outcome: "failed",
+                                       detail: "\(transportBundleID ?? appInfo.bundleIdentifier() ?? "?"): multitask launch aborted before transport — missing \(missing); no window was created")
+                throw "RafiSign: multitask launch aborted — incomplete launch transport (missing \(missing))"
+            }
+        }
 
         if let bundleIdOverride {
             UserDefaults.standard.set(bundleIdOverride, forKey: "selected")
@@ -453,8 +490,11 @@ class LCAppModel: ObservableObject, Hashable {
         } else if multitask, #available(iOS 16.0, *) {
             try await LCUtils.launchMultitaskGuestApp(appInfo.displayName())
         } else {
-            if #available(iOS 26.0, *), FileManager.default.fileExists(atPath: "\(appInfo.bundlePath()!)/Frameworks/MetalANGLE.framework/MetalANGLE") {
-                let fileContents = "\(appInfo.bundlePath()!)/Frameworks/MetalANGLE.framework/MetalANGLE".data(using: .utf8)
+            // RafiSign 2.5.1 (W1 ⑥, site B5): bundlePath() was
+            // force-unwrapped twice on the classic path; a nil path
+            // now simply skips the MetalANGLE probe.
+            if #available(iOS 26.0, *), let bundlePath = appInfo.bundlePath(), FileManager.default.fileExists(atPath: "\(bundlePath)/Frameworks/MetalANGLE.framework/MetalANGLE") {
+                let fileContents = "\(bundlePath)/Frameworks/MetalANGLE.framework/MetalANGLE".data(using: .utf8)
                 let fileURL = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("preloadLibraries.txt")
                 try fileContents?.write(to: fileURL)
             }

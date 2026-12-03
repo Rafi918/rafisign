@@ -322,6 +322,16 @@ enum RafiSignLaunchBeacon {
             defaults.removeObject(forKey: dataUUIDKey)
         }
         _ = defaults.synchronize()
+        // RafiSign 2.5.1 (W6): a completed launch of a guest whose
+        // generation end was charged repays that charge (multitask
+        // ledger, Appendix B option b). The beacon is the one
+        // place every launch's presenter-done flows through —
+        // stamped by both the ObjC presenter and the Swift launch
+        // routes — so the repayment hook lives here rather than in
+        // any single relaunch path.
+        if stage == "presenter-done", let dataUUID, !dataUUID.isEmpty {
+            RafiSignMultitaskCaps.noteRestorationRelaunch(dataUUID: dataUUID)
+        }
     }
 
     static var last: (stage: String, at: Date?, dataUUID: String?)? {

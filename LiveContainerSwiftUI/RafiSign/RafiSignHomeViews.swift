@@ -7,6 +7,40 @@
 
 import SwiftUI
 
+// MARK: - W7 guides door (Apps tab)
+
+/// RafiSign 2.5.1 (W7): the «شلون أسوي…؟» header row — the guides
+/// section's primary door, hosted at the very top of the Apps tab
+/// (LCAppListView's LazyVStack, above the status header). A quiet
+/// card in the header family's style; the destination is the task
+/// picker, not a wall of reference text (design §3.1).
+struct RafiSignGuidesHeaderRow: View {
+    var body: some View {
+        NavigationLink {
+            RafiSignGuidesView()
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "questionmark.circle")
+                    .font(.title3)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("شلون أسوي…؟")
+                        .font(.subheadline.weight(.semibold))
+                    Text("شرح خطوة بخطوة لأي شي تريد تسويه")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.forward")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(10)
+            .background(Color.secondary.opacity(0.08))
+            .cornerRadius(10)
+            .contentShape(Rectangle())
+        }
+        .foregroundStyle(.primary)
+    }
+}
+
 // MARK: - Apps-list header
 
 struct RafiSignStatusHeader: View {
@@ -172,7 +206,7 @@ struct RafiSignStatusHeader: View {
         }
         .padding(.horizontal)
         .onAppear {
-            report = RafiSignHealth.evaluate(apps: apps)
+            refreshReport()
             RafiSignUpdateRollback.evaluate(apps: apps)
             refreshWaveECards()
         }
@@ -182,10 +216,21 @@ struct RafiSignStatusHeader: View {
         // the header re-evaluates in place instead of showing the
         // pre-refresh snapshot until the tab is re-entered.
         .onReceive(NotificationCenter.default.publisher(for: .rafiSignHealthDidChange)) { _ in
-            report = RafiSignHealth.evaluate(apps: apps)
+            refreshReport()
             RafiSignUpdateRollback.evaluate(apps: apps)
             refreshWaveECards()
         }
+    }
+
+    /// Every report this header lands goes through here, so the
+    /// J4 hook (W7) sits at the pill's own evaluation site: the
+    /// first time the report enters the ≤2-day tier while the
+    /// user is on this tab, the cert-expiring card is offered.
+    /// The presenter's guards make repeat evaluations harmless.
+    private func refreshReport() {
+        let evaluated = RafiSignHealth.evaluate(apps: apps)
+        report = evaluated
+        RafiSignJITCards.considerCertExpiring(report: evaluated)
     }
 
     private func refreshWaveECards() {
@@ -220,6 +265,11 @@ struct RafiSignStatusHeader: View {
         switch renewal.phase {
         case .idle:
             Button("جدّد الشهادة هسه") {
+                // W7 (§4.2): flag only — a renewal attempt
+                // suppresses J4 for the rest of the session. The
+                // flow itself fires directly, untouched: no card
+                // is ever presented from this handler.
+                RafiSignJITPresenter.shared.noteRenewalAttempted()
                 renewal.startRenewal(apps: apps)
             }
             .font(.subheadline)
@@ -387,10 +437,15 @@ struct RafiSignLiveGuestsHeaderRow: View {
                     HStack {
                         Image(systemName: "rectangle.stack")
                         Text("ضيوف شغالين هسه: \(liveCount) — بدّل بينهم")
-                            .font(.subheadline)
+                            .font(.subheadline.weight(.semibold))
                         Spacer()
                     }
+                    // W5: full primary contrast — 2.5.0 rendered
+                    // this row in the faint accent tint, the same
+                    // family as the switcher's dead-looking rows.
+                    .foregroundStyle(.primary)
                 }
+                .buttonStyle(.plain)
                 .sheet(isPresented: $showSwitcher) {
                     RafiSignGuestSwitcherView(currentDataUUID: nil)
                 }

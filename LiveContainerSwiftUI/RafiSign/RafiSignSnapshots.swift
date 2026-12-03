@@ -226,11 +226,127 @@ enum RafiSignClones {
         cloneInfo.dataUUID = UUID().uuidString
         cloneInfo.containerInfo = []
         cloneInfo.remark = "نسخة من \(app.appInfo.displayName() ?? bundleID)"
+        // RafiSign 2.5.1 (W1 ①): backfill the relative bundle path.
+        // This was the ONLY model-creation site that forgot it
+        // (discovery sets it in LiveContainerSwiftUIApp, the install
+        // sheet sets it in its apply stage); a clone launched in its
+        // creation session therefore carried a nil path into the
+        // multitask transport, which deleted the "selected" default
+        // and detonated AppSceneViewController's init dictionary —
+        // the 2.5.0 host crash (launch-crash-nil-diagnosis §1).
+        cloneInfo.relativeBundlePath = candidate
         cloneInfo.save()
         let model = LCAppModel(appInfo: cloneInfo)
         DataManager.shared.model.apps.append(model)
         RafiSignStats.bump("clones")
         RafiSignHistory.record(kind: "clone", outcome: "ok", detail: "\(bundleID) -> \(candidate)")
         return model
+    }
+
+    // MARK: W5 (amendment A1) — clone presentation
+
+    /// A clone is recognised structurally, by the folder name
+    /// `clone(_:)` mints: `<base>-clone.app` is copy 1,
+    /// `<base>-cloneN.app` is copy N. Nothing else in the tree
+    /// creates such folders, so the pattern is the identity.
+    static func cloneIndex(of appInfo: LCAppInfo) -> Int? {
+        guard let relative = appInfo.relativeBundlePath else { return nil }
+        let base = (relative as NSString).deletingPathExtension
+        if base.hasSuffix("-clone") { return 1 }
+        guard let marker = base.range(of: "-clone", options: .backwards) else { return nil }
+        let digits = base[marker.upperBound...]
+        guard !digits.isEmpty, digits.allSatisfy({ $0.isNumber }), let n = Int(digits), n >= 2 else { return nil }
+        return n
+    }
+
+    static func isClone(_ appInfo: LCAppInfo) -> Bool { cloneIndex(of: appInfo) != nil }
+
+    /// The original a clone belongs to: the sibling with the same
+    /// bundle ID whose folder carries no clone suffix.
+    static func original(of appInfo: LCAppInfo, among siblings: [LCAppModel]) -> LCAppModel? {
+        guard isClone(appInfo), let bundleID = appInfo.bundleIdentifier() else { return nil }
+        return siblings.first {
+            $0.appInfo.bundleIdentifier() == bundleID && !isClone($0.appInfo)
+        }
+    }
+
+    /// Every clone of an original, in copy order.
+    static func clones(of appInfo: LCAppInfo, among siblings: [LCAppModel]) -> [LCAppModel] {
+        guard !isClone(appInfo), let bundleID = appInfo.bundleIdentifier() else { return [] }
+        return siblings
+            .filter { $0.appInfo.bundleIdentifier() == bundleID && isClone($0.appInfo) }
+            .sorted { (cloneIndex(of: $0.appInfo) ?? 0) < (cloneIndex(of: $1.appInfo) ?? 0) }
+    }
+
+    // The user's own name for a clone (the panel's rename row),
+    // keyed by the clone's folder — the one identity a clone
+    // keeps across launches. Stored beside the guest-source
+    // records (UserDefaults.standard), never inside the bundle.
+    private static func customNameKey(for appInfo: LCAppInfo) -> String? {
+        guard let relative = appInfo.relativeBundlePath else { return nil }
+        return "RafiSignCloneName.\(relative)"
+    }
+
+    static func customName(for appInfo: LCAppInfo) -> String? {
+        guard let key = customNameKey(for: appInfo) else { return nil }
+        let value = UserDefaults.standard.string(forKey: key)
+        return (value?.isEmpty == false) ? value : nil
+    }
+
+    static func setCustomName(_ name: String?, for appInfo: LCAppInfo) {
+        guard let key = customNameKey(for: appInfo) else { return }
+        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            UserDefaults.standard.removeObject(forKey: key)
+        } else {
+            UserDefaults.standard.set(trimmed, forKey: key)
+        }
+    }
+
+    /// The name every list surface shows: a clone reads
+    /// «<الأصل> — نسخة N» (or the user's own name for it); an
+    /// original reads its own name. 2.5.0 showed all three of
+    /// Rafi's YouTubes as bare «YouTube».
+    static func presentationName(for appInfo: LCAppInfo, among siblings: [LCAppModel]) -> String {
+        let own = appInfo.displayName() ?? appInfo.bundleIdentifier() ?? "?"
+        guard let index = cloneIndex(of: appInfo) else { return own }
+        if let custom = customName(for: appInfo) { return custom }
+        let originalName = original(of: appInfo, among: siblings)?.appInfo.displayName() ?? own
+        return "\(originalName) — نسخة \(index)"
+    }
+
+    /// The remark `clone(_:)` mints («نسخة من X») — the banner
+    /// suppresses exactly this string on a clone's row, because
+    /// the derived name already says it; a remark the user wrote
+    /// himself is never touched.
+    static func mintedRemark(for appInfo: LCAppInfo, among siblings: [LCAppModel]) -> String? {
+        guard isClone(appInfo) else { return nil }
+        let originalName = original(of: appInfo, among: siblings)?.appInfo.displayName()
+            ?? appInfo.displayName() ?? ""
+        return "نسخة من \(originalName)"
+    }
+
+    /// W5/A1 grouping: the list's presentation order — each
+    /// original keeps its sorted place and its clones move to
+    /// directly beneath it (in copy order), so one app reads as
+    /// ONE group whatever the sort. A clone whose original is
+    /// not in the set (search filtering, a hidden original)
+    /// keeps its own place; it is still badged and named as a
+    /// copy by the banner.
+    static func groupedForPresentation(_ apps: [LCAppModel]) -> [LCAppModel] {
+        var emitted = Set<ObjectIdentifier>()
+        var result: [LCAppModel] = []
+        for app in apps {
+            if isClone(app.appInfo), original(of: app.appInfo, among: apps) != nil {
+                continue // emitted with its original's group below
+            }
+            guard emitted.insert(ObjectIdentifier(app)).inserted else { continue }
+            result.append(app)
+            for clone in clones(of: app.appInfo, among: apps)
+            where emitted.insert(ObjectIdentifier(clone)).inserted {
+                result.append(clone)
+            }
+        }
+        return result
     }
 }

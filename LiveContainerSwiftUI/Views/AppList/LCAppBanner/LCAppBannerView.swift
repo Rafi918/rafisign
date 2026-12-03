@@ -21,9 +21,19 @@ final class LCAppBannerRootView: UIView {
     private let jitBadge = LCAppBannerBadgeView(symbolName: "bolt.fill")
     private let lockBadge = LCAppBannerBadgeView(symbolName: "lock.fill")
     private let bit32Badge = LCAppBannerBadgeView(text: "32")
+    // RafiSign 2.5.1 (W5/A1): the clone-kind pills — «نسخة» on a
+    // copy's row, «الأصلي» on an original that has copies. Word
+    // pills, so they size to their text (the 16×16 symbol badges
+    // cannot carry Arabic words).
+    private let cloneBadge = LCAppBannerTextBadgeView(text: "نسخة")
+    private let originalBadge = LCAppBannerTextBadgeView(text: "الأصلي")
     private let nameSpacer = UIView()
     private let nameStack = UIStackView()
     private let detailStack = UIStackView()
+    // W5/A1: a clone's row is indented under its original — the
+    // two leading constants move together.
+    private var backgroundLeadingConstraint: NSLayoutConstraint?
+    private var iconLeadingConstraint: NSLayoutConstraint?
 
     override var intrinsicContentSize: CGSize {
         CGSize(width: UIView.noIntrinsicMetric, height: Self.bannerHeight)
@@ -71,6 +81,8 @@ final class LCAppBannerRootView: UIView {
         nameStack.alignment = .center
         nameStack.spacing = 8
         nameStack.addArrangedSubview(nameLabel)
+        nameStack.addArrangedSubview(cloneBadge)
+        nameStack.addArrangedSubview(originalBadge)
         nameStack.addArrangedSubview(sharedBadge)
         nameStack.addArrangedSubview(jitBadge)
         nameStack.addArrangedSubview(bit32Badge)
@@ -95,13 +107,15 @@ final class LCAppBannerRootView: UIView {
         addSubview(detailStack)
         addSubview(runControl)
 
+        backgroundLeadingConstraint = visualBackgroundView.leadingAnchor.constraint(equalTo: leadingAnchor)
+        iconLeadingConstraint = iconImageView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14)
         NSLayoutConstraint.activate([
-            visualBackgroundView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            backgroundLeadingConstraint!,
             visualBackgroundView.trailingAnchor.constraint(equalTo: trailingAnchor),
             visualBackgroundView.topAnchor.constraint(equalTo: topAnchor),
             visualBackgroundView.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            iconImageView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            iconLeadingConstraint!,
             iconImageView.centerYAnchor.constraint(equalTo: centerYAnchor),
             iconImageView.widthAnchor.constraint(equalToConstant: 60),
             iconImageView.heightAnchor.constraint(equalToConstant: 60),
@@ -136,16 +150,34 @@ final class LCAppBannerRootView: UIView {
         let accentColor = dynamicColors ? mainColor : (UIColor(named: "FontColor") ?? .systemBlue)
         let textColor = Self.readableTextColor(for: accentColor, traitCollection: traitCollection)
 
+        // RafiSign 2.5.1 (W5/A1): clone-aware presentation. The
+        // sibling set is the shared model's two lists — the same
+        // models the list renders.
+        let siblings = DataManager.shared.model.apps + DataManager.shared.model.hiddenApps
+        let isCloneRow = RafiSignClones.isClone(appInfo)
+        let hasClones = !isCloneRow && !RafiSignClones.clones(of: appInfo, among: siblings).isEmpty
+        let groupIndent: CGFloat = isCloneRow ? 24 : 0
+        backgroundLeadingConstraint?.constant = groupIndent
+        iconLeadingConstraint?.constant = 14 + groupIndent
+
         iconImageView.image = icon
-        nameLabel.text = model.displayName
+        nameLabel.text = RafiSignClones.presentationName(for: appInfo, among: siblings)
         nameLabel.textColor = .label
         versionLabel.text = "\(model.version) - \(model.bundleIdentifier)"
         versionLabel.textColor = textColor
+        // The remark the clone mint wrote («نسخة من X») duplicates
+        // the derived name's suffix — suppressed on clone rows.
+        // A remark the user wrote himself always shows.
+        let mintedRemark = RafiSignClones.mintedRemark(for: appInfo, among: siblings)
         remarkLabel.text = model.uiRemark
         remarkLabel.textColor = textColor.withAlphaComponent(0.8)
-        remarkLabel.isHidden = model.uiRemark.isEmpty
-        containerLabel.text = model.uiSelectedContainer?.name ?? "lc.appBanner.noDataFolder".loc
+        remarkLabel.isHidden = model.uiRemark.isEmpty || (mintedRemark != nil && model.uiRemark == mintedRemark)
+        containerLabel.text = Self.containerLine(for: model, isCloneRow: isCloneRow)
         containerLabel.textColor = textColor
+        cloneBadge.isHidden = !isCloneRow
+        cloneBadge.backgroundColor = UIColor(red: 0.055, green: 0.302, blue: 0.180, alpha: 1) // palm #0E4D2E
+        originalBadge.isHidden = !hasClones
+        originalBadge.backgroundColor = UIColor(red: 0.710, green: 0.314, blue: 0.165, alpha: 1) // clay #B5502A
 
         sharedBadge.isHidden = !model.uiIsShared
         sharedBadge.backgroundColor = UIColor(named: "BadgeColor") ?? .systemOrange
@@ -166,12 +198,40 @@ final class LCAppBannerRootView: UIView {
             isEnabled: !model.isAppRunning
         )
 
-        var accessibilityParts = [model.displayName, "\(model.version) - \(model.bundleIdentifier)"]
-        if !model.uiRemark.isEmpty {
+        var accessibilityParts = [RafiSignClones.presentationName(for: appInfo, among: siblings),
+                                  "\(model.version) - \(model.bundleIdentifier)"]
+        if !remarkLabel.isHidden {
             accessibilityParts.append(model.uiRemark)
         }
-        accessibilityParts.append(model.uiSelectedContainer?.name ?? "lc.appBanner.noDataFolder".loc)
+        accessibilityParts.append(Self.containerLine(for: model, isCloneRow: isCloneRow))
         detailStack.accessibilityLabel = accessibilityParts.joined(separator: ", ")
+    }
+
+    /// W5/A1: the row's data line, in human words. An
+    /// auto-provisioned container's "name" IS its raw data UUID
+    /// (LCAppModel/LCSelectContainerView create it name ==
+    /// folderName == dataUUID) — 2.5.0 rendered that UUID as the
+    /// original's subtitle and the second clone's. A UUID never
+    /// renders now: a clone with no container yet reads
+    /// «بيانات جديدة — فارغة»; a guest whose data exists reads
+    /// its source line when a source record exists, else
+    /// «بيانات محفوظة على الجهاز». A container the USER named
+    /// keeps its name — it is his word, not a UUID.
+    private static func containerLine(for model: LCAppModel, isCloneRow: Bool) -> String {
+        guard let container = model.uiSelectedContainer else {
+            return isCloneRow ? "بيانات جديدة — فارغة" : "lc.appBanner.noDataFolder".loc
+        }
+        guard UUID(uuidString: container.name) != nil else {
+            return container.name
+        }
+        if !isCloneRow, let record = RafiSignGuestSources.record(for: model.bundleIdentifier) {
+            switch record.kind {
+            case .catalog: return "المصدر: كتالوج RafiSign"
+            case .manualSource: return "المصدر: مصدر يدوي"
+            case .manualFile: return "المصدر: ملف يدوي"
+            }
+        }
+        return "بيانات محفوظة على الجهاز"
     }
 
     private static func extractMainHueColor(appInfo: LCAppInfo, icon: UIImage, darkModeIcon: Bool) -> UIColor {
@@ -257,6 +317,38 @@ final class LCAppBannerRootView: UIView {
             blue: min(max(blue + offset, 0), 1),
             alpha: 1
         )
+    }
+}
+
+/// W5/A1: a word pill («نسخة» / «الأصلي») — same 16 pt height
+/// and corner radius as the symbol badges, width fits the word.
+private final class LCAppBannerTextBadgeView: UIView {
+    private let label = UILabel()
+
+    init(text: String) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        layer.cornerRadius = 8
+        clipsToBounds = true
+        isAccessibilityElement = false
+
+        label.text = text
+        label.textColor = .white
+        label.font = .systemFont(ofSize: 9, weight: .semibold)
+        label.textAlignment = .center
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 16),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
+            label.topAnchor.constraint(equalTo: topAnchor),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        return nil
     }
 }
 

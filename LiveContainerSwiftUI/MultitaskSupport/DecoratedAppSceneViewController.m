@@ -8,13 +8,23 @@
 #import "../../LiveContainer/Localization.h"
 #import "utils.h"
 
-@interface DecoratedAppSceneViewController()
+@interface DecoratedAppSceneViewController() <UIGestureRecognizerDelegate>
 @property(nonatomic) NSArray* activatedVerticalConstraints;
 @property(nonatomic) NSString* dataUUID;
 @property(nonatomic) int pid;
 @property(nonatomic) CGRect originalFrame;
 @property(nonatomic) UIBarButtonItem *maximizeButton;
 @property(nonatomic) bool isAppTerminationRequested;
+// RafiSign 2.5.1 (W4): the green chrome button as a real control
+// (tap = true fullscreen, long-press = the window menu), and the
+// fullscreen chrome auto-hide state + idle-timer token.
+@property(nonatomic) UIButton *rsMaximizeControl;
+@property(nonatomic) BOOL rsChromeHidden;
+@property(nonatomic) NSInteger rsChromeHideToken;
+// RafiSign 2.5.1 (W5): the first-frame placeholder surface
+// (see setupDecoratedView) — removed on scene activation,
+// on init error, and on exit.
+@property(nonatomic) UIView *rsPlaceholderView;
 @end
 
 @implementation DecoratedAppSceneViewController
@@ -49,33 +59,18 @@
     
     [MultitaskDockManager.shared addRunningApp:windowName appUUID:dataUUID view:self.view];
     
-    NSArray *menuItems = @[
-        [UIAction actionWithTitle:@"lc.multitask.copyPid".loc image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction * _Nonnull action) {
-            UIPasteboard.generalPasteboard.string = @(self.appSceneVC.pid).stringValue;
-        }],
-        [UIAction actionWithTitle:@"lc.multitask.enablePip".loc image:[UIImage systemImageNamed:@"pip.enter"] identifier:nil handler:^(UIAction * _Nonnull action) {
-            if ([PiPManager.shared isPiPWithVC:self.appSceneVC]) {
-                [PiPManager.shared stopPiP];
-            } else {
-                [PiPManager.shared startPiPWithVC:self.appSceneVC];
-            }
-        }],
-        [UICustomViewMenuElement elementWithViewProvider:^UIView *(UICustomViewMenuElement *element) {
-            return [self scaleSliderViewWithTitle:@"lc.multitask.scale".loc min:0.5 max:2.0 value:self.scaleRatio stepInterval:0.01];
-        }]
-    ];
-    
-
-    __weak typeof(self) weakSelf = self;
-    [self.navigationItem setTitleMenuProvider:^UIMenu *(NSArray<UIMenuElement *> *suggestedActions){
-        if(!weakSelf.appSceneVC.isAppRunning) {
-            return [UIMenu menuWithTitle:NSLocalizedString(@"lc.multitaskAppWindow.appTerminated", nil) children:@[]];
-        } else {
-            NSString *pidText = [NSString stringWithFormat:@"PID: %d", weakSelf.pid];
-            return [UIMenu menuWithTitle:pidText children:menuItems];
-        }
-    }];
-    
+    // RafiSign 2.5.1 (W4): the window menu (PiP / copy PID /
+    // scale) used to hang off the navigation item's TITLE menu
+    // provider, and the green button's "maximize" stopped at a
+    // safe-area-inset frame with the chrome bar permanently on
+    // top — on device the menu was the discoverable action and
+    // true fullscreen did not exist (batch251-spec W4, Rafi
+    // 2026-12-03). Now the green button is a real control: a TAP
+    // toggles true fullscreen (maximizeWindow), and the menu
+    // lives on its LONG PRESS (showsMenuAsPrimaryAction = NO
+    // makes UIKit present a UIButton's menu on long press). The
+    // menu content is built by rsRefreshWindowMenu, which runs
+    // again when the pid lands.
     UIImage *minimizeImage = [UIImage systemImageNamed:@"minus.circle"];
     UIImageConfiguration *minimizeConfig = [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightMedium];
     minimizeImage = [minimizeImage imageWithConfiguration:minimizeConfig];
@@ -86,9 +81,18 @@
     UIImage *maximizeImage = [UIImage systemImageNamed:maximizeImageName];
     UIImageConfiguration *maximizeConfig = [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightMedium];
     maximizeImage = [maximizeImage imageWithConfiguration:maximizeConfig];
-    self.maximizeButton = [[UIBarButtonItem alloc] initWithImage:maximizeImage style:UIBarButtonItemStylePlain target:self action:@selector(maximizeWindow)];
-    self.maximizeButton.tintColor = [UIColor systemGreenColor];
-    
+    // RafiSign 2.5.1 (W4): green button as a UIButton control —
+    // tap fires maximizeWindow; the window menu is attached by
+    // rsRefreshWindowMenu and presented on long press.
+    UIButton *maximizeControl = [UIButton buttonWithType:UIButtonTypeSystem];
+    [maximizeControl setImage:maximizeImage forState:UIControlStateNormal];
+    maximizeControl.tintColor = [UIColor systemGreenColor];
+    maximizeControl.showsMenuAsPrimaryAction = NO;
+    [maximizeControl addTarget:self action:@selector(maximizeWindow) forControlEvents:UIControlEventTouchUpInside];
+    self.rsMaximizeControl = maximizeControl;
+    self.maximizeButton = [[UIBarButtonItem alloc] initWithCustomView:maximizeControl];
+    [self rsRefreshWindowMenu];
+
     UIImage *closeImage = [UIImage systemImageNamed:@"xmark.circle"];
     UIImageConfiguration *closeConfig = [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightMedium];
     closeImage = [closeImage imageWithConfiguration:closeConfig];
@@ -107,10 +111,17 @@
         [self adjustNavigationBarButtonSpacingWithNegativeSpacing:-8.0 rightMargin:-4.0];
     });
 
-    // RafiSign fix wave (F3.2): watch device rotation so a maximized
+    // RafiSign fix wave (F3.2): watch device rotation so a
     // virtual window can ask the host scene to rotate (below).
     [[UIDevice currentDevice] beginGeneratingDeviceOrientationNotifications];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(rsDeviceOrientationDidChange:) name:UIDeviceOrientationDidChangeNotification object:nil];
+
+    // RafiSign 2.5.1 (W4): a window born maximized (B2-12 shortcut
+    // launch) starts with its chrome visible and the auto-hide
+    // idle timer running, exactly like a manual maximize.
+    if(_isMaximized) {
+        [self rsScheduleChromeHide];
+    }
 
     return self;
 }
@@ -119,15 +130,139 @@
     [[NSNotificationCenter defaultCenter] removeObserver:self name:UIDeviceOrientationDidChangeNotification object:nil];
 }
 
-// RafiSign fix wave (F3.2): a maximized virtual window is bounded
-// by the host (main) scene's frame, so rotation has to be
-// requested on that scene — the guest then follows through the
-// existing appSceneVC:didUpdateFromSettings: frame conversion.
-// Only while maximized: a windowed guest must never rotate the
-// whole app. The native-scene equivalent (with the per-app
-// orientation-lock gate) is F3.1 in MultitaskAppWindow.swift.
-- (void)rsDeviceOrientationDidChange:(NSNotification *)note {
+// RafiSign 2.5.1 (W4): the window menu, rebuilt whenever the
+// pid lands or the running state changes. Contents are the old
+// title-menu items (PiP, copy PID, scale slider) plus the F-B
+// honest-scoping line directly under the PiP action: the
+// floating window's picture lives inside RafiSign — sound
+// continues outside, the picture returns on return
+// (batch251-spec W4 fix shape 5; the canonical copy is
+// RafiSignWordings.pipScope, mirrored here as a literal because
+// the Swift wordings enum is not bridged to ObjC).
+- (void)rsRefreshWindowMenu {
+    if(!self.appSceneVC.isAppRunning) {
+        self.rsMaximizeControl.menu = [UIMenu menuWithTitle:NSLocalizedString(@"lc.multitaskAppWindow.appTerminated", nil) children:@[]];
+        return;
+    }
+    UIAction *pipScopeInfo = [UIAction actionWithTitle:@"صورة النافذة العائمة تبقى داخل رافي ساين — الصوت يكمّل برّه، والصورة ترجع من ترجع للتطبيق" image:nil identifier:nil handler:^(__kindof UIAction * _Nonnull action) {}];
+    pipScopeInfo.attributes = UIActionAttributeDisabled;
+    // The menu is STORED on the button (the old title-menu
+    // provider rebuilt a transient menu per presentation), so
+    // the handlers capture weakSelf — a strong capture would
+    // cycle VC -> bar item -> button -> menu -> handler -> VC
+    // and the window could never deallocate.
+    __weak typeof(self) weakSelf = self;
+    NSArray *menuItems = @[
+        [UIAction actionWithTitle:@"lc.multitask.enablePip".loc image:[UIImage systemImageNamed:@"pip.enter"] identifier:nil handler:^(UIAction * _Nonnull action) {
+            if ([PiPManager.shared isPiPWithVC:weakSelf.appSceneVC]) {
+                [PiPManager.shared stopPiP];
+            } else {
+                [PiPManager.shared startPiPWithVC:weakSelf.appSceneVC];
+            }
+        }],
+        pipScopeInfo,
+        [UIAction actionWithTitle:@"lc.multitask.copyPid".loc image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction * _Nonnull action) {
+            UIPasteboard.generalPasteboard.string = @(weakSelf.appSceneVC.pid).stringValue;
+        }],
+        [UICustomViewMenuElement elementWithViewProvider:^UIView *(UICustomViewMenuElement *element) {
+            return [weakSelf scaleSliderViewWithTitle:@"lc.multitask.scale".loc min:0.5 max:2.0 value:weakSelf.scaleRatio stepInterval:0.01];
+        }]
+    ];
+    NSString *pidText = [NSString stringWithFormat:@"PID: %d", self.pid];
+    self.rsMaximizeControl.menu = [UIMenu menuWithTitle:pidText children:menuItems];
+}
+
+// RafiSign 2.5.1 (W4): fullscreen chrome auto-hide. While the
+// window is maximized ("true fullscreen"), the chrome bar hides
+// itself after a short idle interval so it never sits over the
+// guest's video («هذا الشريط» — Rafi, 2026-12-03); a tap on the
+// window brings it back and restarts the interval. The hide
+// itself rides the existing updateVerticalConstraints collapse
+// (navBarHeight 0 + the guest frame re-push), driven by
+// rsChromeHidden. The idle timer is a token-guarded
+// dispatch_after, the same pattern as the resize debounce in
+// AppSceneViewController — no retained timer, no cycle.
+- (void)rsScheduleChromeHide {
+    NSInteger token = ++self.rsChromeHideToken;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if(token != self.rsChromeHideToken || !self.isMaximized || self.rsChromeHidden) {
+            return;
+        }
+        self.rsChromeHidden = YES;
+        [self updateVerticalConstraints];
+    });
+}
+
+- (void)rsRevealChrome {
+    if(self.rsChromeHidden) {
+        self.rsChromeHidden = NO;
+        [self updateVerticalConstraints];
+    }
+    if(self.isMaximized) {
+        [self rsScheduleChromeHide];
+    }
+}
+
+- (void)rsCancelChromeHide {
+    self.rsChromeHideToken++;
+    if(self.rsChromeHidden) {
+        self.rsChromeHidden = NO;
+        [self updateVerticalConstraints];
+    }
+}
+
+// Tap watcher on the window (installed in setupDecoratedView):
+// observes only — cancelsTouchesInView is NO and recognition is
+// simultaneous, so the guest receives every tap exactly as
+// before; the watcher only feeds the chrome idle state.
+- (void)rsChromeTapped:(UITapGestureRecognizer *)recognizer {
     if(!self.isMaximized) {
+        return;
+    }
+    if(!self.rsChromeHidden) {
+        // Taps on the bar itself are the bar's own business.
+        CGPoint point = [recognizer locationInView:self.view];
+        if([self.navigationBar pointInside:[self.navigationBar convertPoint:point fromView:self.view] withEvent:nil]) {
+            return;
+        }
+    }
+    [self rsRevealChrome];
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    return YES;
+}
+
+// The hosting view's subviews are z-ordered (touchesBegan brings
+// a touched window to the front; VirtualWindowsHostView's own
+// status-bar routing uses subviews.lastObject as "the frontmost
+// app window" the same way).
+- (BOOL)rsIsFrontmostWindow {
+    return !self.view.hidden && self.view.superview.subviews.lastObject == self.view;
+}
+
+// RafiSign fix wave (F3.2): a virtual window is bounded by the
+// host (main) scene's frame, so rotation has to be requested on
+// that scene — the guest then follows through the existing
+// appSceneVC:didUpdateFromSettings: frame conversion. The
+// native-scene equivalent (with the per-app orientation-lock
+// gate) is F3.1 in MultitaskAppWindow.swift.
+// RafiSign 2.5.1 (W4, amendment A2) — THE ORIENTATION LOCK,
+// found: F3.2 used to return unless the window was MAXIMIZED,
+// so a windowed guest never requested rotation at all. Rafi's
+// device evidence (2026-12-03) is exactly that shape: the
+// guest's video content rotated ~90° inside a still-portrait
+// window while the phone status bar and the window chrome never
+// moved — the guest received landscape settings pushes (its own
+// content reacted) but the host scene, which owns the window's
+// geometry, stayed portrait because nothing asked it to rotate.
+// (The app-level declaration is NOT the lock: the host declares
+// portrait + both landscapes in its Info.plist.) The request now
+// comes from the frontmost running window, maximized or not —
+// frontmost so two live windows never issue competing requests
+// for the same scene.
+- (void)rsDeviceOrientationDidChange:(NSNotification *)note {
+    if(!self.appSceneVC.isAppRunning || ![self rsIsFrontmostWindow]) {
         return;
     }
     UIDeviceOrientation orientation = UIDevice.currentDevice.orientation;
@@ -197,11 +332,66 @@
     self.contentView.layer.anchorPoint = self.contentView.layer.position = CGPointMake(0, 0);
     self.contentView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [fixedPositionContentView addSubview:self.contentView];
-    
+
+    // RafiSign 2.5.1 (W5, first frame): until the guest scene
+    // activates, its presentation view renders nothing and the
+    // window showed the bare background — black in dark mode —
+    // for the whole launch (~1–2 s on device). Cover the content
+    // area with an honest placeholder: the app's name, a spinner,
+    // and an "opening" line. It claims nothing beyond "opening"
+    // and comes down the moment the scene activates
+    // (appSceneVCWillActivateScene:), on init error, and on
+    // exit. It lives in the (transparent) content container,
+    // which sits above the scene view and below the chrome —
+    // exactly the region that used to be black. (This shell's
+    // creation site receives only the display name —
+    // LCUtils.launchMultitaskGuestApp — so the placeholder is
+    // name-based here; the native shell, whose plumbing carries
+    // the model, shows the icon as well.)
+    UIView *placeholder = [[UIView alloc] initWithFrame:self.contentView.bounds];
+    placeholder.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    placeholder.backgroundColor = UIColor.systemBackgroundColor;
+    UIStackView *placeholderStack = [[UIStackView alloc] init];
+    placeholderStack.axis = UILayoutConstraintAxisVertical;
+    placeholderStack.alignment = UIStackViewAlignmentCenter;
+    placeholderStack.spacing = 10;
+    placeholderStack.translatesAutoresizingMaskIntoConstraints = NO;
+    UILabel *placeholderName = [[UILabel alloc] init];
+    placeholderName.text = self.title;
+    placeholderName.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+    placeholderName.textAlignment = NSTextAlignmentCenter;
+    placeholderName.numberOfLines = 2;
+    UIActivityIndicatorView *placeholderSpinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+    [placeholderSpinner startAnimating];
+    UILabel *placeholderLine = [[UILabel alloc] init];
+    placeholderLine.text = @"جاري فتح التطبيق";
+    placeholderLine.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    placeholderLine.textColor = UIColor.secondaryLabelColor;
+    [placeholderStack addArrangedSubview:placeholderName];
+    [placeholderStack addArrangedSubview:placeholderSpinner];
+    [placeholderStack addArrangedSubview:placeholderLine];
+    [placeholder addSubview:placeholderStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [placeholderStack.centerXAnchor constraintEqualToAnchor:placeholder.centerXAnchor],
+        [placeholderStack.centerYAnchor constraintEqualToAnchor:placeholder.centerYAnchor],
+        [placeholderStack.leadingAnchor constraintGreaterThanOrEqualToAnchor:placeholder.leadingAnchor constant:16],
+        [placeholderStack.trailingAnchor constraintLessThanOrEqualToAnchor:placeholder.trailingAnchor constant:-16]
+    ]];
+    [self.contentView addSubview:placeholder];
+    self.rsPlaceholderView = placeholder;
+
     UIPanGestureRecognizer *moveGesture = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(moveWindow:)];
     moveGesture.minimumNumberOfTouches = 1;
     moveGesture.maximumNumberOfTouches = 1;
     [self.navigationBar addGestureRecognizer:moveGesture];
+
+    // RafiSign 2.5.1 (W4): fullscreen chrome auto-hide tap
+    // watcher (see rsChromeTapped:) — observation only, the
+    // guest's touches are never consumed or delayed.
+    UITapGestureRecognizer *chromeTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(rsChromeTapped:)];
+    chromeTap.cancelsTouchesInView = NO;
+    chromeTap.delegate = self;
+    [self.view addGestureRecognizer:chromeTap];
 
     // Resize handle (idea stolen from Notes debugging window)
     UIPanGestureRecognizer *resizeGesture = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(resizeWindow:)];
@@ -378,15 +568,20 @@
             self.view.frame = newFrame;
             self.view.layer.borderWidth = 1;
             self.resizeHandle.alpha = 1;
-            
+
             [self.appSceneVC updateSettingsWithBlock:updateSettingsBlock];
-            
+
             [self.view layoutIfNeeded];
         } completion:^(BOOL finished) {
             self.isMaximized = NO;
+            // RafiSign 2.5.1 (W4): leaving fullscreen — the
+            // chrome comes back for good (auto-hide cancelled,
+            // bar restored at full height by
+            // updateVerticalConstraints inside rsCancelChromeHide).
+            [self rsCancelChromeHide];
             UIImage *maximizeImage = [UIImage systemImageNamed:@"arrow.up.left.and.arrow.down.right.circle"];
             UIImageConfiguration *maximizeConfig = [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightMedium];
-            self.maximizeButton.image = [maximizeImage imageWithConfiguration:maximizeConfig];
+            [self.rsMaximizeControl setImage:[maximizeImage imageWithConfiguration:maximizeConfig] forState:UIControlStateNormal];
         }];
     } else {
         updateSettingsBlock = ^(UIMutableApplicationSceneSettings *settings) {
@@ -411,23 +606,35 @@
             self.resizeHandle.alpha = 0;
             
             [self.appSceneVC updateSettingsWithBlock:updateSettingsBlock];
-            
+
             [self.view layoutIfNeeded];
         } completion:^(BOOL finished) {
             UIImage *restoreImage = [UIImage systemImageNamed:@"arrow.down.right.and.arrow.up.left.circle"];
             UIImageConfiguration *restoreConfig = [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightMedium];
-            self.maximizeButton.image = [restoreImage imageWithConfiguration:restoreConfig];
+            [self.rsMaximizeControl setImage:[restoreImage imageWithConfiguration:restoreConfig] forState:UIControlStateNormal];
+            // RafiSign 2.5.1 (W4): entering fullscreen — chrome
+            // starts visible, then hides itself on the idle
+            // timer (rsRevealChrome restarts it on every tap).
+            [self rsRevealChrome];
         }];
     }
 }
 
 - (void)appSceneVCAppDidExit:(AppSceneViewController*)vc {
+    // RafiSign 2.5.1 (W5): an exit before activation (a launch
+    // that died on the pad) must not leave the placeholder
+    // covering the termination surface below.
+    [self rsRemovePlaceholderAnimated:NO];
     // RafiSign batch 2 (B2-10): if this guest's scene is in PiP,
     // stop PiP first — otherwise the frozen PiP window stays on
     // screen after the guest and its window are gone.
     if([PiPManager.shared isPiPWithVC:vc]) {
         [PiPManager.shared stopPiP];
     }
+    // RafiSign 2.5.1 (W4): the stored long-press menu reflects
+    // the exit (the old title-menu provider evaluated lazily at
+    // each presentation; the stored menu must be rebuilt).
+    [self rsRefreshWindowMenu];
     BOOL skipTerminationScreen = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCSkipTerminatedScreen"];
     BOOL isManual = _isAppTerminationRequested;
     if(isManual || skipTerminationScreen) {
@@ -459,6 +666,10 @@
 - (void)appSceneVC:(AppSceneViewController*)vc didInitializeWithError:(NSError *)error {
     dispatch_async(dispatch_get_main_queue(), ^{
         if(error) {
+            // RafiSign 2.5.1 (W5): the launch failed — the
+            // placeholder comes down with the window's own
+            // error surface taking over.
+            [self rsRemovePlaceholderAnimated:NO];
             [vc appTerminationCleanUp];
             UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"lc.common.error".loc message:error.localizedDescription preferredStyle:UIAlertControllerStyleAlert];
             [alert addAction:[UIAlertAction actionWithTitle:@"lc.common.ok".loc style:UIAlertActionStyleCancel handler:nil]];
@@ -468,6 +679,9 @@
             [self presentViewController:alert animated:YES completion:nil];
         } else {
             self.pid = vc.pid;
+            // RafiSign 2.5.1 (W4): the pid is real now — rebuild
+            // the long-press window menu so its title carries it.
+            [self rsRefreshWindowMenu];
             [self updateOriginalFrame];
             if (self.pidAvailableHandler) {
                 self.pidAvailableHandler(@(self.pid), nil);
@@ -476,7 +690,30 @@
     });
 }
 
+// RafiSign 2.5.1 (W5): placeholder teardown — the launch is
+// over, one way or another; nothing of the placeholder may
+// linger over the guest's own surface or the exit surfaces.
+- (void)rsRemovePlaceholderAnimated:(BOOL)animated {
+    UIView *placeholder = self.rsPlaceholderView;
+    if(!placeholder) {
+        return;
+    }
+    self.rsPlaceholderView = nil;
+    if(animated) {
+        [UIView animateWithDuration:0.2 animations:^{
+            placeholder.alpha = 0;
+        } completion:^(BOOL finished) {
+            [placeholder removeFromSuperview];
+        }];
+    } else {
+        [placeholder removeFromSuperview];
+    }
+}
+
 - (void)appSceneVCWillActivateScene:(AppSceneViewController *)vc {
+    // RafiSign 2.5.1 (W5): the scene is activating — its first
+    // frame follows; the placeholder's work is done.
+    [self rsRemovePlaceholderAnimated:YES];
     // RafiSign batch 2 (B2-8): at activation, honour a scale above
     // 1.0 only when it is this app's stored explicit choice; clamp
     // anything else back to exactly 1.0 and make the content view
@@ -606,7 +843,11 @@
     [self.view layoutIfNeeded];
     [UIView animateWithDuration:0.3 animations:^{
         BOOL bottomWindowBar = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCMultitaskBottomWindowBar"];
-        BOOL hideWindowBar = MultitaskDockManager.shared.isCollapsed && self.isMaximized;
+        // RafiSign 2.5.1 (W4): the chrome also hides on the
+        // fullscreen idle timer (rsChromeHidden) — same collapse
+        // path, second condition; the dock-collapse condition is
+        // unchanged.
+        BOOL hideWindowBar = self.isMaximized && (MultitaskDockManager.shared.isCollapsed || self.rsChromeHidden);
         CGFloat navBarHeight = hideWindowBar ? 0 : 44;
         self.navigationBar.alpha = hideWindowBar ? 0 : 1;
         self.navigationBar.hidden = hideWindowBar;
@@ -674,8 +915,17 @@
 }
 
 - (void)updateMaximizedFrameWithSettings:(UIMutableApplicationSceneSettings *)settings {
-    CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, [self updateMaximizedSafeAreaWithSettings:settings]);
-    self.view.frame = maxFrame;
+    // RafiSign 2.5.1 (W4): TRUE fullscreen — the window takes
+    // the full window bounds. The upstream maximize inset the
+    // frame by the (returned) safe-area insets, so "maximized"
+    // still floated inside host margins and never read as
+    // fullscreen on device. updateMaximizedSafeAreaWithSettings
+    // is still called for its settings side effects: the guest
+    // keeps receiving the real safe area as periphery insets, so
+    // its own layout stays notch-aware while its scene frame is
+    // the whole screen.
+    [self updateMaximizedSafeAreaWithSettings:settings];
+    self.view.frame = self.view.window.bounds;
 }
 
 - (void)updateWindowedFrameWithSettings:(UIMutableApplicationSceneSettings *)settings {

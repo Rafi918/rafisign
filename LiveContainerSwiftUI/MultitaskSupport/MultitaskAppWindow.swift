@@ -257,7 +257,22 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
     }
 
     func makeUIViewController(context: Context) -> UIViewController {
-        return AppSceneViewController(bundleId: bundleId, dataUUID: dataUUID, delegate: context.coordinator)
+        // RafiSign 2.5.1 (W1 ⑤): contained construction. The ObjC
+        // factory converts any NSException raised inside the guest
+        // scene init into the recorded launch-failure delivery
+        // (death-cause stamp + history record + the coordinator's
+        // error callback, which drives this window's error screen
+        // and the pid callback) and returns nil; a blank controller
+        // then hosts the window while the parent presents the
+        // failure. The host never dies from a guest's bad data.
+        // This also retires a latent trap in the old shape: init's
+        // own delegate-error paths return nil, and returning that
+        // nil through this non-optional signature force-unwrapped
+        // it.
+        if let vc = AppSceneViewController.rsCreateContained(withBundleId: bundleId, dataUUID: dataUUID, delegate: context.coordinator) {
+            return vc
+        }
+        return UIViewController()
     }
 
     func updateUIViewController(_ vc: UIViewController, context _: Context) {
@@ -450,8 +465,14 @@ struct RafiSignGuestSwitcherView: View {
                     state = "بالواجهة"
                 }
                 return Row(dataUUID: vc.dataUUID,
-                           name: MultitaskWindowManager.appDict[vc.dataUUID]?.displayName
-                               ?? model?.appInfo.displayName() ?? vc.bundleId,
+                           // W5/A1: a clone reads as a copy here
+                           // too («YouTube — نسخة 1»), not a third
+                           // identical «YouTube».
+                           name: model.map {
+                               RafiSignClones.presentationName(
+                                   for: $0.appInfo,
+                                   among: DataManager.shared.model.apps + DataManager.shared.model.hiddenApps)
+                           } ?? MultitaskWindowManager.appDict[vc.dataUUID]?.displayName ?? vc.bundleId,
                            icon: model?.appInfo.iconIsDarkIcon(colorScheme == .dark),
                            stateText: state,
                            isCurrent: vc.dataUUID == currentDataUUID,
@@ -468,30 +489,26 @@ struct RafiSignGuestSwitcherView: View {
                         .foregroundStyle(.secondary)
                 } else {
                     List(rows) { row in
-                        Button {
-                            switchTo(row)
-                        } label: {
-                            HStack(spacing: 12) {
-                                if let icon = row.icon {
-                                    IconImageView(icon: icon)
-                                        .frame(width: 38, height: 38)
-                                }
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(row.name)
-                                        .foregroundStyle(.primary)
-                                    Text(row.isCurrent ? "هذا الضيف" : row.stateText)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if !row.isCurrent {
-                                    Image(systemName: "chevron.forward")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
+                        // W5: the current guest's row used to be
+                        // a DISABLED button — SwiftUI dims a
+                        // disabled row's whole content, so the
+                        // RUNNING guest in front of the user read
+                        // as dead/greyed (the «شغّال» contrast
+                        // complaint). Every row in this list is a
+                        // live guest by construction (the registry
+                        // filter above), so no row is ever dimmed:
+                        // the current row is plain content at full
+                        // primary contrast with a checkmark, the
+                        // others stay tappable buttons.
+                        if row.isCurrent {
+                            rowContent(row)
+                        } else {
+                            Button {
+                                switchTo(row)
+                            } label: {
+                                rowContent(row)
                             }
                         }
-                        .disabled(row.isCurrent)
                     }
                 }
             }
@@ -504,6 +521,32 @@ struct RafiSignGuestSwitcherView: View {
         }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
             tick += 1
+        }
+    }
+
+    private func rowContent(_ row: Row) -> some View {
+        HStack(spacing: 12) {
+            if let icon = row.icon {
+                IconImageView(icon: icon)
+                    .frame(width: 38, height: 38)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.name)
+                    .foregroundStyle(.primary)
+                Text(row.isCurrent ? "هذا الضيف — \(row.stateText)" : row.stateText)
+                    .font(.caption)
+                    .foregroundStyle(row.isCurrent ? .primary : .secondary)
+            }
+            Spacer()
+            if row.isCurrent {
+                Image(systemName: "checkmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+            } else {
+                Image(systemName: "chevron.forward")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -533,6 +576,14 @@ struct MultitaskAppWindow: View {
     @State private var didRequestManualClose = false
     // RafiSign 2.5.0 (Wave B): guest-switcher sheet presentation.
     @State private var showGuestSwitcher = false
+    // RafiSign 2.5.1 (W4): native-shell chrome auto-hide — the
+    // overlaid PiP / switcher buttons are this shell's chrome
+    // bar; they fade out on an idle timer so they never sit over
+    // the guest's video, and any tap on the window brings them
+    // back (the decorated shell's twin is rsChromeHidden in
+    // DecoratedAppSceneViewController.m).
+    @State private var chromeVisible = true
+    @State private var chromeHideToken = 0
     // RafiSign batch 2 (pass 2b): true only when the guest process
     // itself exited (see AppSceneViewSwiftUI.guestExited).
     @State private var guestDidExit = false
@@ -573,7 +624,42 @@ struct MultitaskAppWindow: View {
                         DataManager.shared.model.pidCallback = nil
                     }
                 })
-                .background(.black)
+                // RafiSign 2.5.1 (W5, first frame): until the
+                // guest process initialises (pid lands), the
+                // scene surface renders nothing and this shell
+                // showed a bare black rectangle for the whole
+                // launch (~1–2 s on device). The background is
+                // now an honest placeholder — the guest's icon
+                // and name with an opening line — never a fake
+                // frame: it states "opening", and the guest's
+                // own first frame replaces it the moment the
+                // scene presents. Error/terminated states keep
+                // the plain black (their own surfaces speak).
+                .background {
+                    if pid == 0 && errorMessage == nil {
+                        ZStack {
+                            Color.black
+                            VStack(spacing: 10) {
+                                if let icon = MultitaskRelaunchManager.lookupAppModelOnMainThread(bundleId: appInfo.bundleId)?.appInfo.iconIsDarkIcon(false) {
+                                    Image(uiImage: icon)
+                                        .resizable().scaledToFit()
+                                        .frame(width: 64, height: 64)
+                                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                                }
+                                Text(appInfo.displayName)
+                                    .font(.headline)
+                                    .foregroundStyle(.white)
+                                ProgressView()
+                                    .tint(.white)
+                                Text("جاري فتح التطبيق")
+                                    .font(.footnote)
+                                    .foregroundStyle(.white.opacity(0.7))
+                            }
+                        }
+                    } else {
+                        Color.black
+                    }
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 // RafiSign fix wave (F2.2): the native scene's PiP
                 // action — upstream PiPManager was reachable only
@@ -592,6 +678,7 @@ struct MultitaskAppWindow: View {
                     if !isVirtualWindowMode {
                         VStack(spacing: 10) {
                             Button {
+                                revealChrome()
                                 AppSceneViewSwiftUI.requestPiP(dataUUID: appInfo.dataUUID)
                             } label: {
                                 Image(systemName: "pip.enter")
@@ -613,8 +700,20 @@ struct MultitaskAppWindow: View {
                         }
                         .padding(.top, 52)
                         .padding(.trailing, 12)
+                        // RafiSign 2.5.1 (W4): the auto-hide —
+                        // faded chrome neither draws over the
+                        // guest nor intercepts its touches.
+                        .opacity(chromeVisible ? 1 : 0)
+                        .allowsHitTesting(chromeVisible)
+                        .animation(.easeInOut(duration: 0.25), value: chromeVisible)
                     }
                 }
+                // RafiSign 2.5.1 (W4): a tap anywhere on the guest
+                // window reveals the chrome and restarts its idle
+                // timer. Simultaneous, so the guest receives every
+                // tap exactly as before.
+                .simultaneousGesture(TapGesture().onEnded { revealChrome() })
+                .onAppear { revealChrome() }
                 .sheet(isPresented: $showGuestSwitcher) {
                     if !isVirtualWindowMode {
                         RafiSignGuestSwitcherView(currentDataUUID: appInfo.dataUUID)
@@ -736,6 +835,20 @@ struct MultitaskAppWindow: View {
         }
     }
     
+    // RafiSign 2.5.1 (W4): show the native shell's chrome and
+    // restart its 3-second idle hide. Token-guarded, the same
+    // pattern as the decorated shell's rsScheduleChromeHide.
+    private func revealChrome() {
+        chromeVisible = true
+        chromeHideToken += 1
+        let token = chromeHideToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            if chromeHideToken == token {
+                chromeVisible = false
+            }
+        }
+    }
+
     private func requestSceneDestruction(isManual: Bool = false) {
         if isManual {
             didRequestManualClose = true

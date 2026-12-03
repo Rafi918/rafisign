@@ -52,11 +52,64 @@ import Intents
 class SceneDelegate: NSObject, UIWindowSceneDelegate, ObservableObject { // Make SceneDelegate conform ObservableObject
     var window: UIWindow?
 
+    // RafiSign 2.5.1 (W4, F-C + F-B): guests whose synthetic
+    // window PiP was active when the host app entered the
+    // background (dataUUID -> bundleId), remembered so the
+    // return can be recorded as pip/foregrounded. Static: the
+    // app-level backgrounding is a single event no matter how
+    // many scenes the app has.
+    private static var rsPiPBackgroundedGuests: [String: String] = [:]
+    private static var rsDidRegisterPiPBackgroundObserver = false
+    // RafiSign 2.5.1 (giant-audit F-1): the didEnterBackground
+    // observer's token, retained for the app's lifetime. The
+    // block-based addObserver removes the observer when the
+    // token deallocates, so discarding the return value (the
+    // pre-fix code) killed the hook almost immediately and
+    // rsAppDidEnterBackground() never fired.
+    private static var rsPiPBackgroundObserver: NSObjectProtocol?
+
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         self.window = (scene as? UIWindowScene)?.keyWindow
         // RafiSign batch 1 (V2-7): cold start from a guest quick action.
         if let shortcutItem = connectionOptions.shortcutItem {
             RafiSignQuickActions.handle(shortcutItem)
+        }
+        // RafiSign 2.5.1 (W4): the app-level PiP backgrounding
+        // hook, registered once. UIApplication's
+        // didEnterBackground notification is the one transition
+        // that means the WHOLE app left the foreground — scene
+        // backgrounding also fires for in-app scene switches,
+        // where the floating picture is legitimately live over
+        // RafiSign's own UI and must not be touched.
+        if !SceneDelegate.rsDidRegisterPiPBackgroundObserver {
+            SceneDelegate.rsDidRegisterPiPBackgroundObserver = true
+            SceneDelegate.rsPiPBackgroundObserver = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+                SceneDelegate.rsAppDidEnterBackground()
+            }
+        }
+    }
+
+    // RafiSign 2.5.1 (W4, F-C + F-B): the host app backgrounded.
+    // If the synthetic window PiP is active, its picture is
+    // fenced the moment the app leaves the foreground — the
+    // floating window would sit on the Home Screen black, with
+    // live sound and controls (pip-black-diagnosis). The honest
+    // end (F-B): record pip/backgrounded, end the PiP session
+    // cleanly — PiPManager's own WillStop/DidStop path
+    // un-minimizes the guest back into its window and restores
+    // its notification state, the same path a user-initiated PiP
+    // stop takes — and remember the guest so the return records
+    // pip/foregrounded. No black rectangle is left floating.
+    private static func rsAppDidEnterBackground() {
+        // Availability note: see sceneWillResignActive (C2/C3).
+        if #available(iOS 16.0, *) {
+            guard let pip = PiPManager.shared, pip.isPiP else { return }
+            for vc in AppSceneViewController.liveGuestViewControllers() where pip.isPiP(withVC: vc) {
+                RafiSignHistory.record(kind: "pip", outcome: "backgrounded",
+                                       detail: "\(vc.bundleId): host backgrounded with the guest-window PiP active; the floating picture cannot follow outside RafiSign, so the session ends cleanly and the guest is restored to its window")
+                rsPiPBackgroundedGuests[vc.dataUUID] = vc.bundleId
+            }
+            pip.stopPiP()
         }
     }
 
@@ -149,6 +202,20 @@ class SceneDelegate: NSObject, UIWindowSceneDelegate, ObservableObject { // Make
             // the foreground.
             if #available(iOS 16.1, *) {
                 RafiSignGuestArbitration.detachGuests(outside: windowScene)
+            }
+            // RafiSign 2.5.1 (W4, F-C): the return half of the
+            // backgrounded-PiP pair. Recorded once, at the first
+            // scene to foreground after the backgrounding (the
+            // registry is app-level and cleared here), so an
+            // export distinguishes "PiP ran with picture" from
+            // "PiP was backgrounded and ended" instead of the
+            // old unqualified started/stopped pair.
+            if !SceneDelegate.rsPiPBackgroundedGuests.isEmpty {
+                for (dataUUID, bundleId) in SceneDelegate.rsPiPBackgroundedGuests {
+                    RafiSignHistory.record(kind: "pip", outcome: "foregrounded",
+                                           detail: "\(bundleId): host returned to the foreground after a backgrounded guest-window PiP session (\(dataUUID)); the guest is back in its window with its picture")
+                }
+                SceneDelegate.rsPiPBackgroundedGuests.removeAll()
             }
         }
     }

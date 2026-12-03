@@ -64,6 +64,23 @@ final class SharePayload: ObservableObject {
                 }
             }
         }
+        // A3-1: a link shared as plain TEXT — a chat message that
+        // is (or contains) a link, which is how Telegram and most
+        // chat apps hand a link over — conforms to public.plain-text
+        // only. Without this pass it fell through to .empty and the
+        // link was silently lost: the picker opened with no URL, so
+        // no recommendation, no «دائماً» default, and a guest
+        // launched from the picker never received the link at all.
+        // The first http(s) URL in the text is the payload.
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
+                let item = try? await provider.loadItem(forTypeIdentifier: UTType.plainText.identifier)
+                let text = (item as? String) ?? (item as? Data).flatMap { String(data: $0, encoding: .utf8) }
+                if let text, let url = firstWebURL(in: text) {
+                    return .url(url)
+                }
+            }
+        }
         for provider in providers {
             if provider.hasItemConformingToTypeIdentifier(UTType.data.identifier) {
                 let item = try await provider.loadItem(forTypeIdentifier: UTType.data.identifier)
@@ -77,6 +94,23 @@ final class SharePayload: ObservableObject {
             }
         }
         return .empty
+    }
+
+    /// The first http(s) URL inside a shared text, if any
+    /// (A3-1 plain-text pass above).
+    private static func firstWebURL(in text: String) -> URL? {
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else {
+            return nil
+        }
+        let range = NSRange(text.startIndex..., in: text)
+        for match in detector.matches(in: text, options: [], range: range) {
+            guard let url = match.url, let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https" else {
+                continue
+            }
+            return url
+        }
+        return nil
     }
 
     /// An IPA is a zip: the PK magic is the honest test for a data

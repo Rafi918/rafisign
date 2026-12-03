@@ -42,4 +42,13 @@ enum RafiSignWordings {
     // repair-rope §3.1 B-class tell for a refresh that landed only at a
     // late escalation tier.
     static let lateTierRefreshLanded = "انجددت الشهادة بالمحاولة الأخيرة — خلّي التطبيق ينفتح مرة باليومين الجاية"
+
+    // batch251-spec W4 fix shape 5 (F-B) — the synthetic window
+    // PiP's honest scope, stated wherever that PiP is offered
+    // (the per-app auto-PiP toggle's caption; mirrored as a
+    // literal in the decorated window's long-press menu, whose
+    // ObjC cannot read this enum): the floating window's picture
+    // lives inside RafiSign; sound continues outside; the
+    // picture returns on return.
+    static let pipScope = "صورة النافذة العائمة تبقى داخل رافي ساين — الصوت يكمّل برّه، والصورة ترجع من ترجع للتطبيق"
 }

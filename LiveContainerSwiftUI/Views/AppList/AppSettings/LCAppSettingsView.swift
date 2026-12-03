@@ -262,6 +262,16 @@ struct LCAppSettingsView: View {
                     Toggle(isOn: $model.uiAutoPiPOnExit) {
                         Text("rafisign.appSettings.autoPiPOnExit".loc)
                     }
+                    // RafiSign 2.5.1 (W4, F-B): the toggle used to
+                    // promise exactly the broken experience — a
+                    // floating window whose picture goes black the
+                    // moment the user leaves the app. The caption
+                    // states the window's real scope, in the same
+                    // words as the window menu's scoping line
+                    // (RafiSignWordings.pipScope).
+                    Text(RafiSignWordings.pipScope)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
             

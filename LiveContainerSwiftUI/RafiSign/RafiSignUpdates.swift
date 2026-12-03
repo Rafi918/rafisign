@@ -139,15 +139,22 @@ enum RafiSignUpdates {
             // recoverable in one tap (RafiSignUpdateRollback).
             RafiSignUpdateRollback.beginTracking(app: app, offer: offer, snapshot: snapshot)
         }
-        RafiSignPendingInstall.set(.init(kind: offer.kind,
-                                         sourceURL: nil,
-                                         catalogEntryID: offer.kind == .catalog ? offer.catalogEntryID : nil,
-                                         accountBanFlag: false,
-                                         origin: .update))
+        // W3: same token discipline as the catalog tap — the
+        // context is deep-link-bound and its token rides the link,
+        // so an intervening install cannot steal the offer's
+        // identity (kind / entry id) on the way to the sheet.
+        let context = RafiSignPendingInstall.Context(
+            kind: offer.kind,
+            sourceURL: nil,
+            catalogEntryID: offer.kind == .catalog ? offer.catalogEntryID : nil,
+            accountBanFlag: false,
+            origin: .update, deepLinkBound: true)
+        RafiSignPendingInstall.set(context)
         var components = URLComponents()
         components.scheme = "livecontainer"
         components.host = "install"
-        components.queryItems = [URLQueryItem(name: "url", value: offer.downloadURL.absoluteString)]
+        components.queryItems = [URLQueryItem(name: "url", value: offer.downloadURL.absoluteString),
+                                 URLQueryItem(name: "ctx", value: context.token)]
         if let url = components.url {
             DataManager.shared.model.deepLink = url
             DataManager.shared.model.selectedTab = .apps

@@ -61,8 +61,34 @@ enum RafiSignDiagnostic {
         lines.append("RafiSign diagnostic")
         lines.append("app: \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"))")
         lines.append("ios: \(RafiSignIOSLine.versionString) line=\(report.line.stampToken) model=\(deviceModel)")
+        // RafiSign 2.5.1 (W6, tunnel-check diagnosis Appendix A):
+        // the readiness line is computed LIVE at export time from
+        // the same evaluation the handover: line below prints, so
+        // the two can never contradict each other again. The old
+        // line dumped the frozen RafiSignReadinessStamp verbatim —
+        // a point-in-time record of the last onboarding proof whose
+        // "handover" field could stay stale indefinitely (it read
+        // failed:store-save-failed while the live state was
+        // imported). The stamp itself is untouched — it remains
+        // the record of the last onboarding proof — and when it is
+        // printed at all it is printed as its own line, labelled
+        // with its age. The live line deliberately carries no
+        // passed verdict: the proof's verdict rests on a real
+        // refresh attempt, and an export must never run one — the
+        // line reports the live components the verdict is built
+        // from instead.
+        let driftedKeys = report.guardFindings.filter { $0.state == .drifted }.map(\.key)
+        lines.append("readiness: live"
+                     + " handover=\(report.handoverState)"
+                     + " guard=\(driftedKeys.isEmpty ? "ok" : "drifted:\(driftedKeys.joined(separator: ","))")"
+                     + " expiry=\(report.expiry != nil ? "readable" : "unreadable")"
+                     + " verified-refresh=\(report.lastVerifiedRefresh?.ISO8601Format() ?? "none")")
         if let stamp = UserDefaults.standard.dictionary(forKey: RafiSignHealth.readinessStampKey) {
-            lines.append("readiness: \(stamp)")
+            let stampAt = (stamp["at"] as? NSNumber)?.doubleValue
+            let atText = stampAt.map { Date(timeIntervalSince1970: $0).ISO8601Format() } ?? "?"
+            let ageText = stampAt.map { String(format: "%.1fd", (Date().timeIntervalSince1970 - $0) / 86400) } ?? "?"
+            let passedText = (stamp["passed"] as? NSNumber).map { $0.boolValue ? "1" : "0" } ?? "?"
+            lines.append("readiness-proof: at=\(atText) age=\(ageText) passed=\(passedText) handover=\(stamp["handover"] as? String ?? "?") line=\(stamp["line"] as? String ?? "?") (last onboarding proof)")
         }
         lines.append("handover: \(report.handoverState)")
         // B2-1: the guest-signing record's state — date + issue token
@@ -109,12 +135,46 @@ enum RafiSignDiagnostic {
         } else {
             lines.append("launch-stage: none")
         }
-        if let stamp = UserDefaults.standard.string(forKey: "RafiSignCatalogStamp") {
-            lines.append("catalog-stamp: \(stamp)")
+        // W3: read the stamp through the catalog's own accessor —
+        // the same string the catalog footer shows (the loadJSON
+        // winner's stamp), so the export and the screen can never
+        // disagree about which catalog this device is running.
+        let catalogStamp = RafiSignCatalog.catalogStamp()
+        if !catalogStamp.isEmpty {
+            lines.append("catalog-stamp: \(catalogStamp)")
         }
         lines.append("guests: \(apps.count)")
-        for record in RafiSignGuestSources.allRecords().sorted(by: { $0.key < $1.key }) {
-            lines.append("  guest \(record.key): kind=\(record.value.kind.rawValue) version=\(record.value.installedVersion) profile=\(record.value.signedByProfile ?? "-") cause=\(UserDefaults.lcShared().string(forKey: "RafiSignGuestDeathCause.\(record.key)") ?? "-")")
+        // RafiSign 2.5.1 (W1 ⑦): itemise from the SAME apps list
+        // the count above reads. The old itemiser iterated the F2
+        // source records instead — a different set: clones (which
+        // never get a source record) were counted but could never
+        // be itemised, and any guest without a record was silently
+        // invisible in the export (launch-crash-nil-diagnosis §4).
+        // Each line is keyed by the guest's folder name — the
+        // identity the launch chain and the death-cause store both
+        // key on — and merges the source record's fields when the
+        // record belongs to this guest. A guest that shares its
+        // bundle id with another listed guest under a clone folder
+        // name (the shape RafiSignClones generates) is reported as
+        // kind=clone instead of inheriting the original's record.
+        let sourceRecords = RafiSignGuestSources.allRecords()
+        let itemisedApps = apps.sorted(by: { ($0.appInfo.relativeBundlePath ?? "") < ($1.appInfo.relativeBundlePath ?? "") })
+        for app in itemisedApps {
+            let folder = app.appInfo.relativeBundlePath ?? "?"
+            let bundleID = app.appInfo.bundleIdentifier()
+            let record = bundleID.flatMap { sourceRecords[$0] }
+            let folderBase = (folder as NSString).deletingPathExtension
+            let hasCloneSuffix = folderBase.hasSuffix("-clone")
+                || folderBase.range(of: "-clone[0-9]+$", options: .regularExpression) != nil
+            let sharesBundleID = bundleID != nil && apps.contains {
+                $0.appInfo.bundleIdentifier() == bundleID && $0.appInfo.relativeBundlePath != folder
+            }
+            let isClone = hasCloneSuffix && sharesBundleID
+            let kind = isClone ? "clone" : (record?.kind.rawValue ?? "-")
+            let version = (!isClone ? record?.installedVersion : nil) ?? app.appInfo.version() ?? "-"
+            let profile = (!isClone ? record?.signedByProfile : nil) ?? "-"
+            let cause = UserDefaults.lcShared().string(forKey: "RafiSignGuestDeathCause.\(folder)") ?? "-"
+            lines.append("  guest \(folder): kind=\(kind) version=\(version) profile=\(profile) cause=\(cause) bundle=\(bundleID ?? "-")")
         }
         lines.append("history (latest 40):")
         for entry in RafiSignHistory.all().suffix(40) {

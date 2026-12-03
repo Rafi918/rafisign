@@ -78,15 +78,22 @@ class LCAppSortManager: ObservableObject {
     
     @Published var sortedApps : [LCAppModel] = []
     @Published var sortedHiddenApps : [LCAppModel] = []
-    
+
+    /// W3: false until the `$apps` sink has fired at least once.
+    /// The list renders a loading placeholder while this is false
+    /// (and the model already holds guests), so a first-render gap
+    /// can never masquerade as an empty library.
+    @Published private(set) var hasLandedFirstPublish = false
+
     private var cancellables = Set<AnyCancellable>()
     // MARK: - Initialization
-    
+
     init() {
         self.customSortOrder = LCUtils.appGroupUserDefault.array(forKey: "LCCustomSortOrder") as? [String] ?? []
-        
+
         DataManager.shared.model.$apps
             .sink { newValue in
+                self.hasLandedFirstPublish = true
                 self.sortedApps = self.getSortedApps(newValue, sortType: self.appSortType, customSortOrder: self.customSortOrder)
             }
             .store(in: &cancellables)
@@ -115,6 +122,19 @@ class LCAppSortManager: ObservableObject {
                 self.sortedHiddenApps = self.getSortedApps(DataManager.shared.model.hiddenApps, sortType: self.appSortType, customSortOrder: self.customSortOrder)
             }
             .store(in: &cancellables)
+
+        // W3 seed (subscribe-then-read): the guest data is assigned
+        // to the model synchronously in App.init, before any view
+        // renders — but sortedApps above starts as [] and was only
+        // ever populated by the sink, leaving a real first-render
+        // window in which the model holds the guests and the list
+        // renders zero banners. Read the model's CURRENT value now
+        // so the first render is already correct; the sinks keep it
+        // live from here.
+        self.sortedApps = self.getSortedApps(DataManager.shared.model.apps, sortType: self.appSortType, customSortOrder: self.customSortOrder)
+        if DataManager.shared.model.isHiddenAppUnlocked {
+            self.sortedHiddenApps = self.getSortedApps(DataManager.shared.model.hiddenApps, sortType: self.appSortType, customSortOrder: self.customSortOrder)
+        }
     }
     
     // MARK: - Internal Logic

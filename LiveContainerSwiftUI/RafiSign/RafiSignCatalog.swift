@@ -4,8 +4,10 @@
 //  V2-5 (hub announcements) and the §2.8.8 remote caps table.
 //
 //  Freshness discipline (spec-audit S-2/S-5): each file — catalog,
-//  hub, caps — carries its OWN `generated` stamp, and a fetched copy
-//  replaces the cache only when its stamp is strictly newer. The
+//  hub, caps — carries its OWN stamp, and a fetched copy replaces
+//  the cache only when its stamp is strictly newer. W3: the stamp
+//  is the generator's `version_stamp` epoch (see stampEpoch(of:));
+//  `generated` dates remain the legacy fallback. The
 //  catalog's data file is the curated one from the project
 //  (catalog/catalog.json in the repo, 23 entries); a bundled copy of
 //  the same file ships in the app as the offline fallback.
@@ -25,7 +27,13 @@ struct RafiSignCatalogEntry: Identifiable {
     var descAr: String
     var distribution: String // ipa | source-json | build-required
     var ipaURL: String?
-    var lcGuest: String      // ok | unknown
+    var lcGuest: String      // ok | unknown | blocked (W3: blocked is
+                             // recorded by the generator only — never
+                             // a parser default; see isDirectlyInstallable)
+    var evidenceTier: String? // hash-pinned | size-verified | url-only |
+                              // none — the generator's record of how
+                              // much evidence backs this entry's IPA
+                              // (W3 pipeline contract; informational)
     var nameAr: String
     var nameEn: String
     var needsJIT: Bool
@@ -47,6 +55,7 @@ struct RafiSignCatalogEntry: Identifiable {
         self.distribution = dict["distribution"] as? String ?? ""
         self.ipaURL = dict["ipa_url"] as? String
         self.lcGuest = dict["lc_guest"] as? String ?? "unknown"
+        self.evidenceTier = dict["evidence"] as? String
         self.nameAr = dict["name_ar"] as? String ?? nameEn
         self.nameEn = nameEn
         self.needsJIT = dict["needs_jit"] as? Bool ?? false
@@ -58,10 +67,33 @@ struct RafiSignCatalogEntry: Identifiable {
         self.weight = dict["weight"] as? String
     }
 
-    /// S-3 installability: a direct install needs a direct IPA and a
-    /// verified guest verdict. Everything else is info or source-add.
+    /// Installability (W3 re-keying — supersedes the S-3 verdict
+    /// gate): a direct install needs a direct IPA and the ABSENCE of
+    /// a recorded `blocked` verdict. The old gate required
+    /// `lc_guest == "ok"`, a field that is absent by construction
+    /// for every feed-ingested entry (463 of 483 ship "unknown" =
+    /// "nobody checked"), so it rendered 460 installable apps as
+    /// "doesn't open inside RafiSign". "Unknown" now means what it
+    /// says — untested by us (see isUntestedGuest) — and the real
+    /// guards stay downstream: the install sheet scans every IPA
+    /// and the recorded size/sha256 pins are checked there.
     var isDirectlyInstallable: Bool {
-        distribution == "ipa" && ipaURL != nil && lcGuest == "ok"
+        distribution == "ipa" && ipaURL != nil && lcGuest != "blocked"
+    }
+
+    /// An entry with a direct IPA that we have never run as a guest
+    /// ourselves. Installable, but every surface that offers it must
+    /// say so plainly («ما جرّبناه عندنا»).
+    var isUntestedGuest: Bool {
+        distribution == "ipa" && ipaURL != nil && lcGuest == "unknown"
+    }
+
+    /// The ONLY state that renders «ما ينفتح داخل رافي ساين»: a
+    /// verdict the generator recorded deliberately (known-broken /
+    /// known-not-a-guest). Never defaulted into — the parser default
+    /// stays "unknown".
+    var isBlockedGuest: Bool {
+        lcGuest == "blocked"
     }
 
     var isHeavy: Bool { weight == "heavy" }
@@ -101,26 +133,121 @@ enum RafiSignCatalog {
         return f.string(from: Date())
     }
 
-    // MARK: Loading (cache -> bundled fallback)
+    // MARK: Version stamps (W3 freshness)
+
+    /// A data file's version, as epoch seconds. The generator writes
+    /// `version_stamp` (its run's epoch) into every file it emits;
+    /// that is the real version — the `generated` DATE alone cannot
+    /// order two revisions published the same day, and the old
+    /// date-granular gate made same-day fixes undeliverable forever
+    /// (a device holding the morning revision rejected the evening
+    /// one because "2026-12-02 > 2026-12-02" is false). Files from
+    /// before the stamp existed fall back to their `generated` date
+    /// at 00:00 UTC, which keeps every legacy file older than any
+    /// stamped file and preserves date ordering among legacy files.
+    static func stampEpoch(of dict: [String: Any]) -> TimeInterval {
+        if let v = dict["version_stamp"] as? NSNumber { return v.doubleValue }
+        if let s = dict["version_stamp"] as? String, let v = TimeInterval(s) { return v }
+        if let g = dict["generated"] as? String { return legacyDateEpoch(g) }
+        return 0
+    }
+
+    /// The canonical stamp string for a file: what the catalog
+    /// footer shows, what the diagnostic export prints, and what is
+    /// stored under the file's stamp key — one string, three
+    /// readers, so they can never disagree. Stamped files render as
+    /// ISO-8601 UTC; legacy files keep their `generated` date.
+    static func stampString(of dict: [String: Any]) -> String {
+        if dict["version_stamp"] != nil {
+            return ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: stampEpoch(of: dict)))
+        }
+        return (dict["generated"] as? String) ?? ""
+    }
+
+    private static func legacyDateEpoch(_ s: String) -> TimeInterval {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        return f.date(from: s)?.timeIntervalSince1970 ?? 0
+    }
+
+    /// The stored stamp for a key, parsed back to an epoch. Accepts
+    /// every form this app has ever stored: a bare epoch, an
+    /// ISO-8601 string, or a legacy `yyyy-MM-dd` date (what shipped
+    /// devices hold today).
+    private static func storedEpoch(forKey key: String) -> TimeInterval {
+        guard let s = UserDefaults.standard.string(forKey: key), !s.isEmpty else { return 0 }
+        if let v = TimeInterval(s) { return v }
+        if let d = ISO8601DateFormatter().date(from: s) { return d.timeIntervalSince1970 }
+        return legacyDateEpoch(s)
+    }
+
+    /// The stored catalog stamp tracks the newest catalog this
+    /// device has actually loaded, so a remote fetch is gated
+    /// against the bundle the app shipped with — not against
+    /// whatever an old cache left behind.
+    private static func reconcileCatalogStamp(with winner: [String: Any]) {
+        if stampEpoch(of: winner) > storedEpoch(forKey: stampKey) {
+            UserDefaults.standard.set(stampString(of: winner), forKey: stampKey)
+        }
+    }
+
+    /// The stamp of the catalog copy this device is actually
+    /// showing (the loadJSON winner). The catalog view's footer and
+    /// the diagnostic export both read through here.
+    static func catalogStamp() -> String {
+        guard let dict = loadJSON("catalog", cacheName: "catalog-cache.json") else { return "" }
+        return stampString(of: dict)
+    }
+
+    // MARK: Loading (newer of cache / bundled fallback wins)
+
+    private static func loadBundledCatalog() -> [String: Any]? {
+        let bundles = [Bundle.main, Bundle(for: RafiSignBundleToken.self)]
+        for bundle in bundles {
+            if let url = bundle.url(forResource: "catalog-fallback", withExtension: "json"),
+               let data = try? Data(contentsOf: url),
+               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                return dict
+            }
+        }
+        return nil
+    }
 
     private static func loadJSON(_ name: String, cacheName: String) -> [String: Any]? {
         RafiSignPaths.ensureDirs()
         let cacheURL = RafiSignPaths.catalogDir.appendingPathComponent(cacheName)
-        if let data = try? Data(contentsOf: cacheURL),
-           let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            return dict
+        let cached = (try? Data(contentsOf: cacheURL)).flatMap {
+            try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
         }
         if name == "catalog" {
-            let bundles = [Bundle.main, Bundle(for: RafiSignBundleToken.self)]
-            for bundle in bundles {
-                if let url = bundle.url(forResource: "catalog-fallback", withExtension: "json"),
-                   let data = try? Data(contentsOf: url),
-                   let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    return dict
+            // W3: the cache no longer wins by default. Whichever of
+            // {cache, bundled fallback} carries the NEWER stamp is
+            // what the device shows — an app update bundling a
+            // fresher catalog beats a stale cache with no remote
+            // fetch needed, and a fresher cache still beats an older
+            // bundle. Ties go to the cache (same stamp = same
+            // generation).
+            let bundled = loadBundledCatalog()
+            switch (cached, bundled) {
+            case let (cache?, bundle?):
+                if stampEpoch(of: bundle) > stampEpoch(of: cache) {
+                    reconcileCatalogStamp(with: bundle)
+                    return bundle
                 }
+                reconcileCatalogStamp(with: cache)
+                return cache
+            case let (cache?, nil):
+                reconcileCatalogStamp(with: cache)
+                return cache
+            case let (nil, bundle?):
+                reconcileCatalogStamp(with: bundle)
+                return bundle
+            case (nil, nil):
+                return nil
             }
         }
-        return nil
+        return cached
     }
 
     static func entries() -> [RafiSignCatalogEntry] {
@@ -142,13 +269,17 @@ enum RafiSignCatalog {
         do {
             let (data, response) = try await URLSession.shared.data(from: url)
             guard (response as? HTTPURLResponse)?.statusCode == 200,
-                  let dict = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let generated = dict["generated"] as? String else { return }
-            let current = UserDefaults.standard.string(forKey: stampKey) ?? ""
-            guard generated > current else { return } // older or equal: rejected
+                  let dict = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            // W3: the gate compares real version stamps (epoch),
+            // not date strings — a same-day revision now lands.
+            // Files with no stamp at all (epoch 0) never replace
+            // anything, exactly as a missing `generated` behaved
+            // before.
+            let fetchedEpoch = stampEpoch(of: dict)
+            guard fetchedEpoch > storedEpoch(forKey: stampKey) else { return } // older or equal: rejected
             RafiSignPaths.ensureDirs()
             try data.write(to: RafiSignPaths.catalogDir.appendingPathComponent(cacheName), options: .atomic)
-            UserDefaults.standard.set(generated, forKey: stampKey)
+            UserDefaults.standard.set(stampString(of: dict), forKey: stampKey)
         } catch {
             // Offline or unreachable: the cache/fallback stands. Not an
             // error worth a card — the catalog is an enhancement.

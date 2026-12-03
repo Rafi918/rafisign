@@ -74,27 +74,70 @@
 
     [lcUserDefaults removeObjectForKey:@"selected"];
     [lcUserDefaults removeObjectForKey:@"selectedContainer"];
-    
+
+    // RafiSign 2.5.1 (W1 ③, site B2): validate the transport before
+    // constructing anything. A missing value used to ride straight
+    // into AppSceneViewController's init, whose extension-request
+    // dictionary literal threw on it and killed the host (the 2.5.0
+    // crash, launch-crash-nil-diagnosis §1). Deliver the failure
+    // through the completion handler instead — the same shape as
+    // the missing-LiveProcess-extension case above. The one-shot
+    // defaults are already consumed (removed) at this point, so a
+    // stale value can never leak into a later launch either.
+    if(!bundleId || !dataUUID) {
+        NSError *error = [NSError errorWithDomain:@"LiveProcess" code:4 userInfo:@{NSLocalizedDescriptionKey: @"Failed to start app. The launch transport was incomplete (missing selected app or container)"}];
+        if (completionHandler) completionHandler(nil, error);
+        return;
+    }
+
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (@available(iOS 16.1, *)) {
-            if(UIApplication.sharedApplication.supportsMultipleScenes && [NSUserDefaults.lcSharedDefaults integerForKey:@"LCMultitaskMode"] == 1) {
-                [MultitaskWindowManager openAppWindowWithDisplayName:displayName dataUUID:dataUUID bundleId:bundleId pidCallback:completionHandler];
-                // RafiSign playkill round-3 fix (item 1): launch-stage beacon.
-                [RafiSignLaunchBeaconRecorder markWithStage:@"window-open"];
-                MultitaskDockManager *dock = [MultitaskDockManager shared];
-                [dock addRunningApp:displayName appUUID:dataUUID view:nil];
-                return;
+        // RafiSign 2.5.1 (W1 ⑤): exception containment — the
+        // standing guarantee. Any raise during window construction
+        // (a guest-data shape nobody foresaw) is converted into the
+        // existing failure delivery — death-cause stamp + history
+        // record + completion error — instead of terminating the
+        // host. The stamp + record land BEFORE the completion
+        // handler runs and are gated on no cause being stamped
+        // yet (giant-audit F-2), so whichever layer records
+        // first — a dealloc during unwinding, this catch, or on
+        // the native road the Coordinator — the launch keeps
+        // exactly one record.
+        @try {
+            if (@available(iOS 16.1, *)) {
+                if(UIApplication.sharedApplication.supportsMultipleScenes && [NSUserDefaults.lcSharedDefaults integerForKey:@"LCMultitaskMode"] == 1) {
+                    [MultitaskWindowManager openAppWindowWithDisplayName:displayName dataUUID:dataUUID bundleId:bundleId pidCallback:completionHandler];
+                    // RafiSign playkill round-3 fix (item 1): launch-stage beacon.
+                    [RafiSignLaunchBeaconRecorder markWithStage:@"window-open"];
+                    MultitaskDockManager *dock = [MultitaskDockManager shared];
+                    [dock addRunningApp:displayName appUUID:dataUUID view:nil];
+                    return;
+                }
             }
+
+            UIViewController *rootVC = ((UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject).keyWindow.rootViewController;
+            DecoratedAppSceneViewController *launcherView = [[DecoratedAppSceneViewController alloc] initWindowName:displayName bundleId:bundleId dataUUID:dataUUID rootVC:rootVC launchFullscreen:launchFullscreen];
+            // Wire PID callback
+            launcherView.pidAvailableHandler = completionHandler;
+            launcherView.view.autoresizingMask = UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
+            launcherView.view.center = rootVC.view.center;
+            // RafiSign playkill round-3 fix (item 1): launch-stage beacon.
+            [RafiSignLaunchBeaconRecorder markWithStage:@"window-open"];
+        } @catch (NSException *exception) {
+            NSError *error = [NSError errorWithDomain:@"LiveProcess" code:4 userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"Failed to start app. Window construction raised an exception (%@: %@)", exception.name, exception.reason ?: @"unknown"]}];
+            // RafiSign 2.5.1 (giant-audit F-2): stamp + record
+            // only when nothing has recorded this failure yet.
+            // A partially constructed controller deallocated
+            // during unwinding stamps + records in its dealloc
+            // first (its gate is the same stamp); without this
+            // gate the catch would add a second record for the
+            // same failure. The error delivery below is NOT
+            // gated — the caller always learns of the failure.
+            if([AppSceneViewController rsDeathCauseForBundleId:bundleId] == nil) {
+                [AppSceneViewController rsRecordDeathCause:@"launch-failed" forBundleId:bundleId];
+                [RafiSignHistoryRecorder recordWithKind:@"guest-launch" outcome:@"failed" detail:[NSString stringWithFormat:@"%@: window construction raised %@ (%@); converted into a recorded launch failure, host kept alive", bundleId, exception.name, exception.reason ?: @""]];
+            }
+            if (completionHandler) completionHandler(nil, error);
         }
-        
-        UIViewController *rootVC = ((UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject).keyWindow.rootViewController;
-        DecoratedAppSceneViewController *launcherView = [[DecoratedAppSceneViewController alloc] initWindowName:displayName bundleId:bundleId dataUUID:dataUUID rootVC:rootVC launchFullscreen:launchFullscreen];
-        // Wire PID callback
-        launcherView.pidAvailableHandler = completionHandler;
-        launcherView.view.autoresizingMask = UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
-        launcherView.view.center = rootVC.view.center;
-        // RafiSign playkill round-3 fix (item 1): launch-stage beacon.
-        [RafiSignLaunchBeaconRecorder markWithStage:@"window-open"];
     });
 }
 

@@ -95,6 +95,38 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
     [NSUserDefaults.lcSharedDefaults removeObjectForKey:[RafiSignGuestDeathCauseKeyPrefix stringByAppendingString:bundleId]];
 }
 
+// RafiSign 2.5.1 (W1 ⑤): contained construction for the native
+// shell. See the header for the contract. The placeholder exists
+// only for the duration of the delegate callback: the Coordinator
+// reads pid (0) and the error, and its cause==nil recording gate
+// sees a cause already stamped (here, or by a dealloc during
+// unwinding — giant-audit F-2), so this launch keeps exactly one
+// history record. The placeholder's own dealloc recorder is
+// gated by the same stamp, so it stays silent.
++ (instancetype)rsCreateContainedWithBundleId:(NSString*)bundleId dataUUID:(NSString*)dataUUID delegate:(id<AppSceneViewControllerDelegate>)delegate {
+    @try {
+        return [[self alloc] initWithBundleId:bundleId dataUUID:dataUUID delegate:delegate];
+    } @catch (NSException *exception) {
+        // RafiSign 2.5.1 (giant-audit F-2): stamp + record only
+        // when nothing has recorded this failure yet — a
+        // partially constructed controller deallocated during
+        // unwinding stamps + records in its dealloc first (its
+        // gate is the same stamp). The delegate error delivery
+        // below is NOT gated — the Coordinator always learns of
+        // the failure.
+        if([self rsDeathCauseForBundleId:bundleId] == nil) {
+            [self rsRecordDeathCause:@"launch-failed" forBundleId:bundleId];
+            [RafiSignHistoryRecorder recordWithKind:@"guest-launch" outcome:@"failed" detail:[NSString stringWithFormat:@"%@: window construction raised %@ (%@); converted into a recorded launch failure, host kept alive", bundleId, exception.name, exception.reason ?: @""]];
+        }
+        NSError *error = [NSError errorWithDomain:@"LiveProcess" code:4 userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"Failed to start app. Window construction raised an exception (%@: %@)", exception.name, exception.reason ?: @"unknown"]}];
+        AppSceneViewController *placeholder = [[AppSceneViewController alloc] initWithNibName:nil bundle:nil];
+        placeholder.bundleId = bundleId;
+        placeholder.dataUUID = dataUUID;
+        [delegate appSceneVC:placeholder didInitializeWithError:error];
+        return nil;
+    }
+}
+
 // RafiSign fix wave (F1.1): single funnel for extension
 // interruption/cancellation. Returns YES when the interruption was
 // absorbed silently (guest was detached/backgrounded): the death
@@ -192,6 +224,18 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
     self.delegate = delegate;
     self.dataUUID = dataUUID;
     self.bundleId = bundleId;
+    // RafiSign 2.5.1 (W1 ④, site A1): entry validation. A nil/empty
+    // guest identifier or container used to sail through to the
+    // extension-request dictionary literal below and throw inside
+    // it — an uncaught NSInvalidArgumentException that killed the
+    // host (the 2.5.0 crash, launch-crash-nil-diagnosis §1). Fail
+    // through init's own existing delegate-error pattern instead —
+    // the extension-creation failure just below does exactly this.
+    if(bundleId.length == 0 || dataUUID.length == 0) {
+        NSError *error = [NSError errorWithDomain:@"LiveProcess" code:4 userInfo:@{NSLocalizedDescriptionKey: @"Failed to start app. The guest launch was missing its app or container identifier"}];
+        [delegate appSceneVC:self didInitializeWithError:error];
+        return nil;
+    }
     [AppSceneViewController rsClearDeathCauseForBundleId:bundleId];
     self.scaleRatio = 1.0;
     self.isAppTerminationCleanUpCalled = false;
@@ -213,13 +257,26 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
     
     NSExtensionItem *item = [NSExtensionItem new];
     NSMutableArray* bookmarks = [NSMutableArray array];
-    NSMutableDictionary *userInfo = @{
-        @"hostUrlScheme": NSUserDefaults.lcAppUrlScheme,
-        @"selected": _bundleId,
-        @"selectedContainer": _dataUUID,
-        @"bookmarks": bookmarks,
-        @"lcHomePath": NSHomeDirectory(),
-    }.mutableCopy;
+    // RafiSign 2.5.1 (W1 ④, sites A1–A3): the extension-request
+    // userInfo is built with guarded setObject: calls, not a
+    // dictionary literal. The literal threw on the first nil
+    // per-guest value (objects[1], the transported bundle path —
+    // the 2.5.0 crash); the entry validation above already rejects
+    // nil identifiers, and this construction keeps every remaining
+    // value (the host scheme included) from ever re-arming a throw
+    // inside init.
+    NSMutableDictionary *userInfo = [NSMutableDictionary dictionary];
+    if(NSUserDefaults.lcAppUrlScheme) {
+        [userInfo setObject:NSUserDefaults.lcAppUrlScheme forKey:@"hostUrlScheme"];
+    }
+    if(_bundleId) {
+        [userInfo setObject:_bundleId forKey:@"selected"];
+    }
+    if(_dataUUID) {
+        [userInfo setObject:_dataUUID forKey:@"selectedContainer"];
+    }
+    [userInfo setObject:bookmarks forKey:@"bookmarks"];
+    [userInfo setObject:NSHomeDirectory() forKey:@"lcHomePath"];
     
     NSString* launchAppUrlScheme = [NSUserDefaults.standardUserDefaults stringForKey:@"launchAppUrlScheme"];
     [NSUserDefaults.lcUserDefaults removeObjectForKey:@"launchAppUrlScheme"];
@@ -230,7 +287,12 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
     NSURL *docURL = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].lastObject;
     if ([NSUserDefaults.standardUserDefaults boolForKey:@"LCSharePrivateDataWithLiveProcess"]) {
         NSData* bookmarkData = [docURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:0 relativeToURL:0 error:0];
-        [bookmarks addObject:bookmarkData];
+        // RafiSign 2.5.1 (W1 ④, site A4): a failed bookmark call
+        // returns nil, and addObject:nil throws inside init — the
+        // guarded container bookmark below is the template.
+        if(bookmarkData) {
+            [bookmarks addObject:bookmarkData];
+        }
     } else {
         bool isSharedApp = false;
         NSBundle* bundle = [LCSharedUtils findBundleWithBundleId:bundleId isSharedAppOut:&isSharedApp];
@@ -238,12 +300,23 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
         if (!isSharedApp) {
             NSURL *dataURL = [docURL URLByAppendingPathComponent:[NSString stringWithFormat:@"Data/Application/%@", dataUUID]];
             NSURL *tweaksURL = [docURL URLByAppendingPathComponent:@"Tweaks"];
-            [bookmarks addObject:[bundle.bundleURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:0 relativeToURL:0 error:0]];
+            // RafiSign 2.5.1 (W1 ④, sites A5/A6): both bookmark
+            // insertions were unguarded — an unfindable guest
+            // (findBundleWithBundleId: nil) or a bookmark error
+            // produced nil and threw inside init. Guarded exactly
+            // like the container bookmark between them.
+            NSData* bundleBookmark = [bundle.bundleURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:0 relativeToURL:0 error:0];
+            if(bundleBookmark) {
+                [bookmarks addObject:bundleBookmark];
+            }
             NSData* containerBookmark = [dataURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:0 relativeToURL:0 error:0];
             if(containerBookmark) {
                 [bookmarks addObject:containerBookmark];
             }
-            [bookmarks addObject:[tweaksURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:0 relativeToURL:0 error:0]];
+            NSData* tweaksBookmark = [tweaksURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:0 relativeToURL:0 error:0];
+            if(tweaksBookmark) {
+                [bookmarks addObject:tweaksBookmark];
+            }
         }
     }
     item.userInfo = userInfo;
@@ -788,12 +861,22 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
 }
 
 - (void)openURLScheme:(NSString *)urlString {
+    // RafiSign 2.5.1 (W1 ④, site D1): the payload literal below was
+    // fed the raw urlString — a nil one (a caller reading an unset
+    // launch-url default) threw at the literal, and a malformed one
+    // produced a nil NSURL for UIOpenURLAction. Drop the delivery
+    // instead; a running guest never dies over a deep link.
+    if(urlString.length == 0) {
+        return;
+    }
     [self.presenter.scene updateSettingsWithTransitionBlock:^(id settings) {
         // pull from UserDefaults.standard.setValue(launchURLStr, forKey: "launchAppUrlScheme")
         UIApplicationSceneTransitionContext *context = [UIApplicationSceneTransitionContext new];
         NSURL *url = [NSURL URLWithString:urlString];
-        context.payload = @{UIApplicationLaunchOptionsURLKey: urlString};
-        context.actions = [NSSet setWithObject:[[UIOpenURLAction alloc] initWithURL:url]];
+        if(url) {
+            context.payload = @{UIApplicationLaunchOptionsURLKey: urlString};
+            context.actions = [NSSet setWithObject:[[UIOpenURLAction alloc] initWithURL:url]];
+        }
         return context;
     }];
 }

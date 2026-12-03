@@ -54,6 +54,16 @@ API_AVAILABLE(ios(16.0))
 // same bundle-id string the launch chain passes to this class.
 + (void)rsRecordDeathCause:(NSString*)cause forBundleId:(NSString*)bundleId;
 + (NSString*)rsDeathCauseForBundleId:(NSString*)bundleId;
+// RafiSign 2.5.1 (W1 ⑤): contained construction for the native
+// shell (MultitaskAppWindow's makeUIViewController). On success it
+// is exactly initWithBundleId:; if construction raises an
+// NSException, the raise is converted into the recorded
+// launch-failure delivery — death-cause stamp + history record +
+// the delegate's didInitializeWithError (delivered with a bare
+// placeholder controller, so the callback's non-nil-vc contract
+// holds without re-entering the guest init) — and nil is
+// returned. The host never dies from a guest's bad data.
++ (nullable instancetype)rsCreateContainedWithBundleId:(NSString*)bundleId dataUUID:(NSString*)dataUUID delegate:(id<AppSceneViewControllerDelegate>)delegate;
 - (void)setBackgroundNotificationEnabled:(bool)enabled;
 - (void)updateFrameWithSettingsBlock:(void (^)(UIMutableApplicationSceneSettings *settings))block;
 - (void)updateSettingsWithBlock:(void(^)(UIMutableApplicationSceneSettings *settings))block;

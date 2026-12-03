@@ -66,6 +66,24 @@
         }
 
         _autoSaveDisabled = false;
+
+        // RafiSign 2.5.1 (W1 ②): derive the relative bundle path at
+        // construction. The launch chain transports this string as
+        // the guest's identity ("selected" -> AppSceneViewController's
+        // bundleId), and a model that reaches a launch without it
+        // kills the host (2.5.0 clone-launch crash,
+        // launch-crash-nil-diagnosis §1/§5.2). Every creation site
+        // builds its LCAppInfo from a bundle path whose last
+        // component IS the relative path (the value discovery and
+        // the install sheet assign explicitly right after init), so
+        // defaulting it here — only when unset — makes the nil
+        // structurally impossible for present and future creation
+        // sites without changing any existing site's behaviour:
+        // their explicit assignment overwrites this default with the
+        // identical string.
+        if(!_relativeBundlePath) {
+            _relativeBundlePath = [bundlePath lastPathComponent];
+        }
     }
     return self;
 }

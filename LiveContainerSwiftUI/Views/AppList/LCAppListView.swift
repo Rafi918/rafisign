@@ -49,6 +49,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State private var showHiddenApps = false
     // RafiSign batch 2 (pass 2c): the first-entry apps tour card.
     @State private var showAppsTour = false
+    // RafiSign 2.5.1 (W7): the first-run explainer pager — offered
+    // on the first plain entry BEFORE the tour (the two never
+    // stack; see maybeShowExplainer/maybeShowAppsTour).
+    @State private var showExplainer = false
     
     @State var webViewOpened = false
     @State var webViewURL : URL = URL(string: "about:blank")!
@@ -95,26 +99,43 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         // RafiSign batch 1 (F7): visual hiding filters the rendering
         // only - the models stay in sharedModel.apps untouched.
         let apps = sortedApps.filter { !RafiSignVisualHiding.isHidden(relativeBundlePath: $0.appInfo.relativeBundlePath ?? "") }
+        let filtered: [LCAppModel]
         if searchContext.debouncedQuery.isEmpty {
-            return apps
+            filtered = apps
         } else {
-            return apps.filter { app in
+            filtered = apps.filter { app in
                 app.appInfo.displayName().localizedCaseInsensitiveContains(searchContext.debouncedQuery) ||
                 app.appInfo.bundleIdentifier()!.localizedCaseInsensitiveContains(searchContext.debouncedQuery)
             }
         }
+        // RafiSign 2.5.1 (W5/A1): clones render grouped under
+        // their original, whatever the sort order.
+        return RafiSignClones.groupedForPresentation(filtered)
     }
-    
+
     var filteredHiddenApps: [LCAppModel] {
         let apps = sortedHiddenApps
+        let filtered: [LCAppModel]
         if searchContext.debouncedQuery.isEmpty || !sharedModel.isHiddenAppUnlocked {
-            return apps
+            filtered = apps
         } else {
-            return apps.filter { app in
+            filtered = apps.filter { app in
                 app.appInfo.displayName().localizedCaseInsensitiveContains(searchContext.debouncedQuery) ||
                 app.appInfo.bundleIdentifier()!.localizedCaseInsensitiveContains(searchContext.debouncedQuery)
             }
         }
+        return RafiSignClones.groupedForPresentation(filtered)
+    }
+
+    /// W5/A1: copies inside the counted set whose original is
+    /// also installed — the footer's «+N نسخة». The headline
+    /// counter counts originals only.
+    var presentationCloneCount: Int {
+        let counted = sharedModel.isHiddenAppUnlocked ? filteredApps + filteredHiddenApps : filteredApps
+        let siblings = sharedModel.apps + sharedModel.hiddenApps
+        return counted.filter {
+            RafiSignClones.isClone($0.appInfo) && RafiSignClones.original(of: $0.appInfo, among: siblings) != nil
+        }.count
     }
     
     var body: some View {
@@ -129,9 +150,30 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 .hidden()
                 
                 LazyVStack {
+                    // RafiSign 2.5.1 (W7): the guides section's
+                    // primary door — a quiet card at the very top of
+                    // the Apps tab, above everything else, so a
+                    // first-timer with a goal finds it without
+                    // hunting through Settings (design §3.1).
+                    RafiSignGuidesHeaderRow()
                     // RafiSign batch 1: status header (F0 slots, ladder,
                     // announcements, cap-gate card).
                     RafiSignStatusHeader()
+                    // W3: until the sort manager's first publish
+                    // lands, an empty render means "not yet", never
+                    // "you have no apps" — while the model already
+                    // holds guests the list hasn't republished, show
+                    // a loading placeholder instead of a bare list.
+                    if filteredApps.isEmpty, !sharedModel.apps.isEmpty,
+                       !sharedAppSortManager.hasLandedFirstPublish {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("جاري تحميل التطبيقات…")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 24)
+                    }
                     ForEach(filteredApps, id: \.self) { app in
                         LCAppBanner(appModel: app, delegate: self)
                     }
@@ -189,13 +231,21 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     }
 
                     let appCount = sharedModel.isHiddenAppUnlocked ? filteredApps.count + filteredHiddenApps.count : filteredApps.count
-                    Text(appCount > 0 || searchContext.debouncedQuery != "" ? "lc.appList.appCounter %lld".localizeWithFormat(appCount) : (sharedModel.multiLCStatus == 2 ? "lc.appList.convertToSharedToShowInLC2".loc : "lc.appList.installTip".loc))
+                    // W5/A1: the headline counts ORIGINALS; copies
+                    // are the «+N نسخة» line beneath it.
+                    let originalsCount = appCount - presentationCloneCount
+                    Text(appCount > 0 || searchContext.debouncedQuery != "" ? "lc.appList.appCounter %lld".localizeWithFormat(originalsCount) : (sharedModel.multiLCStatus == 2 ? "lc.appList.convertToSharedToShowInLC2".loc : "lc.appList.installTip".loc))
                         .padding(.horizontal)
                         .foregroundStyle(.gray)
                         .animation(searchContext.isTyping ? nil : .easeInOut, value: appCount)
                         .onTapGesture(count: 3) {
                             Task { await authenticateUser() }
                         }
+                    if presentationCloneCount > 0, appCount > 0 || searchContext.debouncedQuery != "" {
+                        Text("+\(presentationCloneCount) نسخة")
+                            .padding(.horizontal)
+                            .foregroundStyle(.gray)
+                    }
                 }.animation(searchContext.isTyping ? nil : .easeInOut, value: LCUtils.appGroupUserDefault.bool(forKey: "LCStrictHiding"))
 
                 if sharedModel.multiLCStatus == 2 {
@@ -449,11 +499,44 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
         }
         .animation(.easeInOut(duration: 0.25), value: showAppsTour)
+        // RafiSign 2.5.1 (W7): the explainer pager — full-screen
+        // over the list, offered once on the first plain entry,
+        // ahead of the tour. Its finish chains into the tour offer;
+        // its setup door opens the existing checklist through the
+        // same navigation seam the install sheet's repair door
+        // uses.
+        .overlay {
+            if showExplainer {
+                RafiSignExplainerView(
+                    onFinish: {
+                        showExplainer = false
+                        maybeShowAppsTour()
+                    },
+                    onStartSetup: {
+                        showExplainer = false
+                        openNavigationView(view: AnyView(RafiSignOnboardingView()))
+                    })
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: showExplainer)
+        // RafiSign 2.5.1 (W7): the JIT card host for this tab (J4 —
+        // the cert-expiring card is offered from the status
+        // header). Never stacked over the explainer or the tour.
+        .overlay {
+            if !showExplainer, !showAppsTour {
+                RafiSignJITCardOverlay()
+            }
+        }
         .onAppear {
+            maybeShowExplainer()
             maybeShowAppsTour()
         }
         .onReceive(NotificationCenter.default.publisher(for: RafiSignAppsTour.replayNotification)) { _ in
             maybeShowAppsTour()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: RafiSignExplainer.replayNotification)) { _ in
+            maybeShowExplainer()
         }
 
     }
@@ -632,10 +715,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         // Wave C: a typed URL is a link the user entered — the
         // context says so (kind manualSource keeps its source URL
         // for update checks; the source line reads «رابط نزلته انت»).
-        RafiSignPendingInstall.set(.init(kind: .manualSource, sourceURL: installUrlStr,
-                                         catalogEntryID: nil, accountBanFlag: false,
-                                         origin: .sharedLink))
-        await installFromUrl(urlStr: installUrlStr)
+        // W3: this call passes its own context's token, so it can
+        // never accidentally bind a deep-link-bound context that
+        // happens to be in flight (nor lose its own to one).
+        let context = RafiSignPendingInstall.Context(kind: .manualSource, sourceURL: installUrlStr,
+                                                     catalogEntryID: nil, accountBanFlag: false,
+                                                     origin: .sharedLink)
+        RafiSignPendingInstall.set(context)
+        await installFromUrl(urlStr: installUrlStr, contextToken: context.token)
     }
 
     func installFromPlist(urlStr: String) async {
@@ -712,7 +799,13 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     /// (catalog tap, update offer, typed URL) is consumed here —
     /// the single consume point; without one, the origin is how the
     /// link arrived (shared file / shared link).
-    func installFromUrl(urlStr: String) async {
+    ///
+    /// W3: deep-link producers embed their pending context's token
+    /// in the link (`ctx`); when a token arrives, ONLY that token's
+    /// context is consumed — an intervening token-less install can
+    /// neither steal it nor be bound to it, and this request can
+    /// never consume a context minted for a different link.
+    func installFromUrl(urlStr: String, contextToken: String? = nil) async {
         // ignore any install request if the sheet is already up
         if installPresenter.session != nil {
             return
@@ -730,7 +823,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             return
         }
 
-        let pending = RafiSignPendingInstall.consume()
+        let pending: RafiSignPendingInstall.Context?
+        if let contextToken {
+            pending = RafiSignPendingInstall.consume(matching: contextToken)
+        } else {
+            pending = RafiSignPendingInstall.consume()
+        }
         if installUrl.isFileURL {
             let fileExtension = installUrl.pathExtension.lowercased()
             if fileExtension != "ipa" && fileExtension != "tipa" {
@@ -995,9 +1093,25 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     /// done flag is only set when the tour is finished or skipped).
     func maybeShowAppsTour() {
         guard !showAppsTour, !RafiSignAppsTour.isDone else { return }
+        // RafiSign 2.5.1 (W7): the explainer precedes the tour —
+        // while it is up (or still owed), the tour waits; the
+        // explainer's finish offers the tour again.
+        guard !showExplainer, RafiSignExplainer.isDone else { return }
         guard sharedModel.deepLink == nil else { return }
         guard !RafiSignAppsTour.deepLinkHandledRecently else { return }
         showAppsTour = true
+    }
+
+    /// RafiSign 2.5.1 (W7): offer the first-run explainer on a
+    /// plain entry only — the same deep-link discipline as the
+    /// tour (a launch owns the screen; the explainer waits for
+    /// the next plain entry, because its done flag is only set
+    /// when it is finished or skipped).
+    func maybeShowExplainer() {
+        guard !showExplainer, !RafiSignExplainer.isDone else { return }
+        guard sharedModel.deepLink == nil else { return }
+        guard !RafiSignAppsTour.deepLinkHandledRecently else { return }
+        showExplainer = true
     }
 
     func handleURL(url : URL) {
@@ -1006,6 +1120,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         // handler defers) and drop the card if it happens to be up.
         RafiSignAppsTour.noteDeepLinkHandled()
         showAppsTour = false
+        // RafiSign 2.5.1 (W7): the launch wins over the explainer
+        // too — drop the pager unstamped, like the tour.
+        showExplainer = false
         if url.isFileURL {
             Task { await installFromUrl(urlStr: url.absoluteString) }
             return
@@ -1064,13 +1181,18 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         } else if url.host == "install" {
             if let components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
                 var installUrl : String? = nil
+                var contextToken : String? = nil
                 for queryItem in components.queryItems ?? [] {
                     if queryItem.name == "url", let installUrl1 = queryItem.value {
                         installUrl = installUrl1
+                    } else if queryItem.name == "ctx", let token = queryItem.value {
+                        // W3: the pending context's per-request token,
+                        // embedded by the catalog tap / update offer.
+                        contextToken = token
                     }
                 }
                 if let installUrl {
-                    Task { await installFromUrl(urlStr: installUrl) }
+                    Task { await installFromUrl(urlStr: installUrl, contextToken: contextToken) }
                 }
             }
         }

@@ -18,6 +18,13 @@ struct RafiSignGuestPanel: View {
     @EnvironmentObject var sharedModel: SharedModel
     @State private var refreshToken = 0
     @State private var launchError: String?
+    // W5/A1: the clone-rename field (the tree had no app-rename
+    // affordance — the settings rename is for data folders).
+    @StateObject private var cloneNameInput = InputHelper()
+    // A3-2: convert-to-standalone state.
+    @State private var convertConfirm = false
+    @State private var convertBusy = false
+    @State private var convertError: String?
 
     private var appInfo: LCAppInfo { model.appInfo }
     private var bundleID: String { appInfo.bundleIdentifier() ?? "" }
@@ -32,6 +39,8 @@ struct RafiSignGuestPanel: View {
             multitaskRow
             compatRow
             cloneRow
+            cloneRenameRow
+            convertRow
             snapshotsRow
             sourceRow
             updateRow
@@ -168,9 +177,137 @@ struct RafiSignGuestPanel: View {
                 Button {
                     launch(clone)
                 } label: {
-                    Label("شغّل النسخة: \(clone.appInfo.remark ?? clone.appInfo.relativeBundlePath ?? "")",
+                    // W5/A1: the derived presentation name — the
+                    // old fallback printed the folder path.
+                    Label("شغّل النسخة: \(RafiSignClones.presentationName(for: clone.appInfo, among: sharedModel.apps + sharedModel.hiddenApps))",
                           systemImage: "play.square")
                 }
+            }
+        }
+    }
+
+    // MARK: W5/A1 — rename a clone
+
+    /// Shown only when the viewed guest IS a clone: its list
+    /// name becomes the user's own words (stored per folder in
+    /// RafiSignClones). An empty entry changes nothing — the
+    /// tree's text-field convention.
+    private var cloneRenameRow: some View {
+        Group {
+            if RafiSignClones.isClone(appInfo) {
+                Button {
+                    Task {
+                        let current = RafiSignClones.presentationName(
+                            for: appInfo, among: sharedModel.apps + sharedModel.hiddenApps)
+                        if let newName = await cloneNameInput.open(initVal: current), !newName.isEmpty {
+                            RafiSignClones.setCustomName(newName, for: appInfo)
+                            refreshToken += 1
+                        }
+                    }
+                } label: {
+                    Label("غيّر اسم النسخة", systemImage: "pencil")
+                }
+            }
+        }
+        .textFieldAlert(
+            isPresented: $cloneNameInput.show,
+            title: "اسم النسخة",
+            text: $cloneNameInput.initVal,
+            placeholder: "",
+            action: { newText in
+                cloneNameInput.close(result: newText!)
+            },
+            actionCancel: { _ in
+                cloneNameInput.close(result: "")
+            }
+        )
+    }
+
+    // MARK: A3-2 — convert this guest to a standalone (real) app
+
+    /// The ID the standalone install will actually occupy on the
+    /// home screen: the bundle's own Info.plist CFBundleIdentifier —
+    /// the same value the install sheet records from a staged IPA.
+    /// (`appInfo.bundleIdentifier()` returns the ORIGINAL id when
+    /// LC rewrote the plist id, which is not what gets installed.)
+    private var standaloneBundleID: String {
+        if let path = appInfo.bundlePath(),
+           let id = RafiSignStandaloneConverter.plistBundleID(of: URL(fileURLWithPath: path)),
+           !id.isEmpty {
+            return id
+        }
+        return bundleID
+    }
+
+    private var alreadyStandalone: Bool {
+        RafiSignStandaloneLedger.contains(bundleID: standaloneBundleID)
+    }
+
+    /// The quota guard, in the sheet's own accounting: a fresh
+    /// conversion needs a free slot; re-converting an app that
+    /// already holds one is install-over and needs none.
+    private var convertBlockedByQuota: Bool {
+        RafiSignStandaloneLedger.isFull && !alreadyStandalone
+    }
+
+    private var convertRow: some View {
+        Group {
+            Button {
+                convertConfirm = true
+            } label: {
+                Label(alreadyStandalone ? "أعد تثبيت النسخة الحقيقية" : "حوّل إلى تطبيق مستقل",
+                      systemImage: "app.badge")
+            }
+            .disabled(convertBusy || convertBlockedByQuota)
+            // The sheet's quota line, verbatim accounting.
+            Text("التطبيقات الحقيقية: مستعمل \(RafiSignStandaloneLedger.usedSlots) من 3 — باقي \(RafiSignStandaloneLedger.remainingSlots)")
+                .font(.footnote).foregroundStyle(.secondary)
+            if convertBlockedByQuota {
+                // The sheet's full-quota note, verbatim.
+                Text("الحصّة مليانة — احذف تطبيق حقيقي أول، أو اختار داخل رافي ساين")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else if alreadyStandalone {
+                Text("هذا التطبيق مثبّت كتطبيق حقيقي على شاشتك الرئيسية — إعادة التحويل تثبّته من جديد فوق نفسه")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if convertBusy {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("جاري التحويل…")
+                }
+            }
+        }
+        .confirmationDialog("تحويل «\(appInfo.displayName() ?? "")» إلى تطبيق مستقل؟",
+                            isPresented: $convertConfirm, titleVisibility: .visible) {
+            Button("حوّل") { runConversion() }
+            Button("إلغاء", role: .cancel) {}
+        } message: {
+            // Stated BEFORE anything starts (A3-2): the standalone
+            // is a fresh install — its data does not travel.
+            Text("راح ينثبّت كتطبيق حقيقي على شاشتك الرئيسية وينحسب من حصّة التطبيقات الحقيقية. بياناته ما تنتقل — يبدي من الصفر، ونسخته داخل رافي ساين تبقى مثل ما هي.")
+        }
+        .alert("تعذّر التحويل", isPresented: Binding(
+            get: { convertError != nil },
+            set: { if !$0 { convertError = nil } }
+        )) {
+            Button("زين") { convertError = nil }
+        } message: {
+            Text(convertError ?? "")
+        }
+    }
+
+    private func runConversion() {
+        convertBusy = true
+        Task {
+            do {
+                try await RafiSignStandaloneConverter.convert(model)
+                convertBusy = false
+                refreshToken += 1
+            } catch {
+                convertBusy = false
+                RafiSignHistory.record(kind: "install", outcome: "failed",
+                                       detail: "\(standaloneBundleID): standalone conversion failed — \(error.localizedDescription)")
+                convertError = error.localizedDescription
             }
         }
     }
@@ -282,6 +419,116 @@ struct RafiSignGuestPanel: View {
             }
         ))
         .font(.subheadline)
+    }
+}
+
+// MARK: - A3-2 standalone conversion engine
+
+/// Converts an installed guest into a real (standalone) app by
+/// running the SAME handoff the canonical install sheet's real
+/// apply performs (RafiSignInstallSheet.swift, Stage 5 — the
+/// sheet file is not edited here; its session's presenter lives
+/// in the apps list and cannot be driven from this panel, so the
+/// handoff is mirrored step for step while the entry points
+/// themselves — the file-bookmark key, the standalone ledger,
+/// `LCUtils.openSideStore` — are the shared machinery):
+///
+///   1. package the guest's bundle into an .ipa,
+///   2. file bookmark into the app-group defaults
+///      (`LCLaunchExtensionFileBookmark`),
+///   3. `RafiSignStandaloneLedger.record` (the quota's truth),
+///   4. a history record, like every other install,
+///   5. the embedded installer launched with the file URL.
+///
+/// The guest is COPIED, never moved: its folder, its data
+/// containers and its list entry stay exactly as they are. The
+/// standalone starts with empty data — the panel's confirm dialog
+/// says so before anything runs. The guest bundle on disk carries
+/// no host binary patch (TweakLoader is dlopen'ed by the host
+/// bootstrap at runtime, LCBootstrap.m), and the installer's own
+/// signing replaces the guest signing, so the packaged bundle is
+/// installable as-is.
+enum RafiSignStandaloneConverter {
+    enum ConversionError: LocalizedError {
+        case noBundle
+        case archiverUnavailable
+        case repackageFailed
+
+        var errorDescription: String? {
+            switch self {
+            case .noBundle: return "ما لكينا ملفات التطبيق حتى نحوّله"
+            case .archiverUnavailable, .repackageFailed: return "تعذّر تجهيز ملف التثبيت"
+            }
+        }
+    }
+
+    /// The bundle's own Info.plist CFBundleIdentifier — the ID a
+    /// standalone install of this bundle will occupy.
+    static func plistBundleID(of appURL: URL) -> String? {
+        let plist = NSDictionary(contentsOfFile: appURL.appendingPathComponent("Info.plist").path)
+        return plist?["CFBundleIdentifier"] as? String
+    }
+
+    static func convert(_ model: LCAppModel) async throws {
+        let appInfo = model.appInfo
+        guard let bundlePath = appInfo.bundlePath() else {
+            throw ConversionError.noBundle
+        }
+        let appURL = URL(fileURLWithPath: bundlePath)
+        let installID = plistBundleID(of: appURL) ?? appInfo.bundleIdentifier() ?? ""
+        guard !installID.isEmpty else {
+            throw ConversionError.noBundle
+        }
+        let name = appInfo.displayName() ?? installID
+        let icon = appInfo.iconIsDarkIcon(false)
+
+        // The packaging copies a full app bundle — keep it off the
+        // main actor so the panel stays alive while it runs.
+        let ipaURL = try await Task.detached(priority: .userInitiated) {
+            try package(appURL: appURL)
+        }.value
+
+        let bookmark = try ipaURL.bookmarkData(
+            options: URL.BookmarkCreationOptions(rawValue: 1 << 11),
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil)
+        LCUtils.appGroupUserDefault.set(bookmark, forKey: "LCLaunchExtensionFileBookmark")
+        RafiSignStandaloneLedger.record(bundleID: installID, name: name, icon: icon)
+        RafiSignHistory.record(kind: "install", outcome: "ok",
+                               detail: "\(installID): real (standalone) install handed off, converted from the RafiSign guest")
+        LCUtils.openSideStore(urlStr: ipaURL.absoluteString)
+    }
+
+    /// The sheet's `repackageIPA`, mirrored: Payload/<App>.app
+    /// zipped by PKZipArchiver into an .ipa. One deliberate
+    /// difference in the staged copy: it omits `LCAppInfo.plist` —
+    /// RafiSign's own per-guest bookkeeping (containers,
+    /// hidden/locked state), meaningless inside a standalone app.
+    /// The guest's own folder is never touched. The .ipa lands in
+    /// the temp directory (the sheet's handoff files live there
+    /// too; the installer consumes the bookmark immediately).
+    private static func package(appURL: URL) throws -> URL {
+        let fm = FileManager.default
+        let work = fm.temporaryDirectory.appendingPathComponent("RafiSignConvert-\(UUID().uuidString)", isDirectory: true)
+        let payloadDir = work.appendingPathComponent("Payload", isDirectory: true)
+        try fm.createDirectory(at: payloadDir, withIntermediateDirectories: true)
+        let stagedApp = payloadDir.appendingPathComponent(appURL.lastPathComponent)
+        try fm.copyItem(at: appURL, to: stagedApp)
+        try? fm.removeItem(at: stagedApp.appendingPathComponent("LCAppInfo.plist"))
+
+        guard let archiverClass = NSClassFromString("PKZipArchiver") as? NSObject.Type else {
+            throw ConversionError.archiverUnavailable
+        }
+        let archiver = archiverClass.init()
+        let selector = NSSelectorFromString("zippedDataForURL:")
+        guard archiver.responds(to: selector),
+              let data = archiver.perform(selector, with: work)?.takeUnretainedValue() as? Data else {
+            throw ConversionError.repackageFailed
+        }
+        let ipaURL = fm.temporaryDirectory.appendingPathComponent("RafiSignStandalone-\(UUID().uuidString).ipa")
+        try data.write(to: ipaURL, options: .atomic)
+        try? fm.removeItem(at: work)
+        return ipaURL
     }
 }
 

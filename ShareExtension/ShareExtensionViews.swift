@@ -124,10 +124,18 @@ struct ShareExtensionRootView: View {
             // the guest as this site's remembered default; the next
             // share from the site launches it with no picker at all.
             if viewModel.payload.sharedURL != nil {
+                // A3-1: when the domain's association file names no
+                // installed guest there are no recommendations — the
+                // «دائماً» choice must still exist, or that domain
+                // can never gain a remembered default and every share
+                // from it asks again. Fall back to every regular
+                // guest; the stored default is validated the same
+                // way on the fast path either way.
                 let recommended = viewModel.recommendedApps()
-                if !recommended.isEmpty {
+                let toggleApps = recommended.isEmpty ? viewModel.regularApps() : recommended
+                if !toggleApps.isEmpty {
                     VStack(spacing: 6) {
-                        ForEach(recommended) { app in
+                        ForEach(toggleApps) { app in
                             Toggle(isOn: Binding(
                                 get: { viewModel.isAlwaysOpenSelected(app) },
                                 set: { viewModel.setAlwaysOpenSelected($0, for: app) }
@@ -136,6 +144,15 @@ struct ShareExtensionRootView: View {
                                     .font(.footnote)
                             }
                         }
+                        // Copy honesty (A3-1): links never open by
+                        // tapping them inside a chat — iOS gives a
+                        // domain's links to its owner's app only.
+                        // The share is the road, and this line says
+                        // exactly that where the feature explains
+                        // itself.
+                        Text("الروابط ما تنفتح بالضغط عليها من المحادثة مباشرة — تنفتح بالمشاركة إلى رافي ساين، وتدخل داخل التطبيق اللي تختاره هنا")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }

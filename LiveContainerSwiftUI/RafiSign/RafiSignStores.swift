@@ -218,6 +218,16 @@ enum RafiSignInstallType: String {
 /// before an install is routed into upstream's install path, consumed
 /// once by the install seam in LCAppListView. Anything not set here is
 /// treated as a manual file install (the honest default).
+///
+/// W3 hardening: this used to be ONE global slot — anything that
+/// routed an install between a catalog tap and its deep link's
+/// arrival (a share handoff, an update offer, a typed URL) consumed
+/// or overwrote the catalog context, and the sheet opened having
+/// forgotten where the file came from (origin, entry identity and
+/// the account-ban flag all lost). Contexts are now keyed by a
+/// per-request token; deep-link producers (catalog tap, update
+/// offer) embed their token INSIDE the deep link, and the seam
+/// consumes only the context whose token the link carries.
 enum RafiSignPendingInstall {
     struct Context {
         var kind: RafiSignGuestSourceKind
@@ -230,13 +240,62 @@ enum RafiSignPendingInstall {
         /// so the record can carry it.
         var origin: RafiSignInstallOrigin = .legacy
         var installType: RafiSignInstallType = .guest
+        /// W3: this request's identity. Minted fresh per context;
+        /// deep-link producers put it in the link's `ctx` query item.
+        var token: String = UUID().uuidString
+        /// W3: true when the context travels by deep link (catalog
+        /// tap, update offer). A token-less consume never takes a
+        /// deep-link-bound context — it belongs to a link still in
+        /// flight.
+        var deepLinkBound: Bool = false
     }
 
-    private static var current: Context?
+    private static var pending: [String: Context] = [:]
+    private static var pendingSince: [String: Date] = [:]
 
-    static func set(_ context: Context) { current = context }
+    /// A deep link that never arrives must not bind a consume
+    /// forever; a quarter hour is far beyond any real routing delay.
+    private static let maxAge: TimeInterval = 15 * 60
+
+    private static func prune() {
+        let cutoff = Date().addingTimeInterval(-maxAge)
+        for (token, since) in pendingSince where since < cutoff {
+            pending[token] = nil
+            pendingSince[token] = nil
+        }
+    }
+
+    static func set(_ context: Context) {
+        prune()
+        pending[context.token] = context
+        pendingSince[context.token] = Date()
+    }
+
+    /// The token-carrying consume: returns (and removes) ONLY the
+    /// context minted for this exact request. A mismatched or
+    /// already-consumed token yields nil and leaves every other
+    /// pending context untouched.
+    static func consume(matching token: String) -> Context? {
+        prune()
+        defer {
+            pending[token] = nil
+            pendingSince[token] = nil
+        }
+        return pending[token]
+    }
+
+    /// The legacy token-less consume (share handoffs, plist
+    /// resolution, file links — arrivals that carry no token): it
+    /// may take a pending context ONLY when exactly one
+    /// non-deep-link-bound context is outstanding. A deep-link-bound
+    /// context is never taken here, and an ambiguous pile-up takes
+    /// nothing rather than guessing.
     static func consume() -> Context? {
-        defer { current = nil }
-        return current
+        prune()
+        let candidates = pending.values.filter { !$0.deepLinkBound }
+        guard candidates.count == 1, let only = candidates.first else { return nil }
+        pending[only.token] = nil
+        pendingSince[only.token] = nil
+        return only
     }
 }

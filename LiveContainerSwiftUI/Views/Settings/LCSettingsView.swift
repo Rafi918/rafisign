@@ -101,10 +101,19 @@ struct LCSettingsView: View {
                         .foregroundColor(.secondary)
                 }
                 Section {
+                    // RafiSign 2.5.1 (W7): this door now lands on
+                    // the guides view — the old guide is its
+                    // «مرجع سريع» appendix, so the label's promise
+                    // still resolves, one tap through the picker.
                     NavigationLink {
-                        RafiSignGuideView()
+                        RafiSignGuidesView()
                     } label: {
                         Text("دليل البداية والإصلاح")
+                    }
+                    NavigationLink {
+                        RafiSignGuidesView()
+                    } label: {
+                        Text("شلون أسوي…؟ — شرح بالخطوات")
                     }
                     // RafiSign batch 1: repair screen (M6), onboarding
                     // (H6) and - Developer Mode only - profiles (F4).

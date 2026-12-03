@@ -32,6 +32,53 @@ import Foundation
 import SwiftUI
 import UIKit
 
+// MARK: - W5: sheet action contrast (the product palette)
+
+/// The product palette (deep palm green + fired clay on warm
+/// ivory — the same values the W7 explainer defines for its
+/// cards). 2.5.0's sheet primaries were bare List buttons: the
+/// system renders them as tinted TEXT, and on the device's dark
+/// sheet «كمّل»/«ثبّت» came out as faint green text on dark —
+/// Rafi: «اللون مال كمل خافت كلشي ما يبين». The primary action
+/// of every stage is now a FILLED button (palm fill, ivory
+/// text); secondary actions stay unfilled but render at full
+/// primary foreground so they never drop below the same
+/// legibility floor.
+private enum RafiSignSheetPalette {
+    static let palm = Color(red: 0.055, green: 0.302, blue: 0.180)  // #0E4D2E
+    static let ivory = Color(red: 1.0, green: 0.980, blue: 0.941)   // #FFFAF0
+}
+
+private struct RafiSignSheetPrimaryButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.headline)
+            .foregroundStyle(RafiSignSheetPalette.ivory)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+            .background(RafiSignSheetPalette.palm, in: RoundedRectangle(cornerRadius: 12))
+            .opacity(configuration.isPressed ? 0.85 : 1)
+    }
+}
+
+private extension View {
+    /// A primary-action row: the filled button spans the row —
+    /// the List's own row background/insets step aside so the
+    /// fill reads as one button, not a label in a cell.
+    func rafiSheetPrimaryRow() -> some View {
+        self.buttonStyle(RafiSignSheetPrimaryButtonStyle())
+            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+            .listRowBackground(Color.clear)
+    }
+
+    /// A secondary-action row: quiet (no fill) but legible —
+    /// full primary foreground, never the faint tinted text.
+    func rafiSheetSecondaryRow() -> some View {
+        self.font(.headline)
+            .foregroundStyle(.primary)
+    }
+}
+
 // MARK: - Request (design §5: one request for every entry)
 
 struct RafiSignInstallRequest {
@@ -94,6 +141,10 @@ struct RafiSignInstallErrorState: Identifiable {
 
     var canRetry: Bool { kind == .signingFailed || kind == .downloadFailed }
     var showsRepairAction: Bool { kind == .certExpired }
+    /// The tunnel error's way forward is a re-probe, not a retry:
+    /// «افحص مرة ثانية» re-runs the deciding probe and, on
+    /// success, continues this same session into applying.
+    var showsRecheckAction: Bool { kind == .tunnelDown }
 }
 
 // MARK: - Progress lines
@@ -107,10 +158,32 @@ struct RafiSignInstallProgressLine: Identifiable {
 
 // MARK: - Tunnel readiness (real installs' precheck)
 
-/// LocalDevVPN's tunnel lives in the 10.7.0.0/24 neighbourhood
-/// (the same endpoint RafiBoot's route check probes). Presence of
-/// a 10.7.0.x address on a live interface is the in-app signal
-/// that the tunnel is up — no traffic is sent for the check.
+/// The ONE tunnel probe every surface shares (install gate,
+/// renewal start/resume, pairing-card hint, self-check) — two
+/// legs, mirroring the engine's proven semantics exactly:
+///
+/// 1. Interface leg (`isTunnelUp`, synchronous): LocalDevVPN is a
+///    point-to-point tunnel — on its utun the OWN address
+///    (ifa_addr) is 10.7.1.1 and 10.7.0.1 is the PEER
+///    (ifa_dstaddr). Either field, on any live interface, with
+///    ANY 10.7.x address counts — the engine's
+///    `netinfo._is_vpn` rule. (2.5.0 read only ifa_addr and
+///    demanded the `10.7.0.` prefix: the one combination this
+///    addressing never produces, so every surface reported the
+///    tunnel down while it was Connected.)
+/// 2. Echo leg (`verifyTunnel`, the hard gates' decider): the
+///    engine's UDP echo, transcribed from
+///    `siboot/device/session.py` — a random word sent to 10.7.0.1
+///    on a self-chosen port comes back only while LocalDevVPN's
+///    PacketTunnelProvider is alive, because the provider itself
+///    hands the packet back with source/destination swapped.
+///    Interface OR echo → up; down only when both fail. This
+///    tests the route the work will actually travel and survives
+///    any future LocalDevVPN re-addressing.
+///
+/// Soft surfaces (pairing hint, self-check) use leg 1 alone and
+/// never send traffic; leg 2 sends nothing when leg 1 already
+/// proves the tunnel up.
 enum RafiSignTunnelCheck {
     static func isTunnelUp() -> Bool {
         var head: UnsafeMutablePointer<ifaddrs>? = nil
@@ -119,14 +192,107 @@ enum RafiSignTunnelCheck {
         var current: UnsafeMutablePointer<ifaddrs>? = first
         while let iface = current {
             defer { current = iface.pointee.ifa_next }
-            guard iface.pointee.ifa_flags & UInt32(IFF_UP) != 0,
-                  let addr = iface.pointee.ifa_addr,
-                  addr.pointee.sa_family == sa_family_t(AF_INET) else { continue }
-            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-            getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST)
-            if String(cString: host).hasPrefix("10.7.0.") { return true }
+            guard iface.pointee.ifa_flags & UInt32(IFF_UP) != 0 else { continue }
+            if numericAddress(iface.pointee.ifa_addr).hasPrefix("10.7.") { return true }
+            if numericAddress(iface.pointee.ifa_dstaddr).hasPrefix("10.7.") { return true }
         }
         return false
+    }
+
+    private static func numericAddress(_ addr: UnsafeMutablePointer<sockaddr>?) -> String {
+        guard let addr, addr.pointee.sa_family == sa_family_t(AF_INET) else { return "" }
+        var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+        getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST)
+        return String(cString: host)
+    }
+
+    /// The hard gates' verdict (real-install gate, renewal
+    /// start/resume): evaluated at the moment of use, never a
+    /// cached verdict. The completion is delivered on the main
+    /// queue (synchronously when the interface leg already proves
+    /// the tunnel up). Worst case when the tunnel is genuinely
+    /// down: the echo's bounded 0.6 s × 2 tries + 0.3 s gap.
+    static func verifyTunnel(completion: @escaping (Bool) -> Void) {
+        if isTunnelUp() {
+            completion(true)
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let up = udpEcho()
+            DispatchQueue.main.async { completion(up) }
+        }
+    }
+
+    /// session.py's `route()`: two tries with a 0.3 s gap — the
+    /// first can go nowhere while LocalDevVPN comes back in the
+    /// foreground.
+    private static func udpEcho() -> Bool {
+        for attempt in 0..<2 {
+            if attempt > 0 { Thread.sleep(forTimeInterval: 0.3) }
+            if echoOnce() { return true }
+        }
+        return false
+    }
+
+    /// session.py's `udp_echo(LOOPBACK, word, 0.6)`, faithfully:
+    /// bind a random ephemeral port P (49152 + rand % 16383,
+    /// skipping 62078, up to 8 bind tries), connect to 10.7.0.1:P
+    /// (connected, so only what comes from that endpoint is
+    /// received), send a random word, and wait 0.6 s for the same
+    /// word to come back. Nothing comes back without the tunnel.
+    private static func echoOnce() -> Bool {
+        let word = "siboot " + (0..<8).map { _ in UInt8.random(in: UInt8.min...UInt8.max) }
+            .map { String(format: "%02x", $0) }.joined()
+        let payload = [UInt8](word.utf8)
+        let fd = socket(AF_INET, SOCK_DGRAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+
+        var chosenPort: UInt16 = 0
+        for _ in 0..<8 {
+            let port = UInt16(49152 + Int.random(in: 0..<16383))
+            if port == 62078 { continue }
+            var local = sockaddr_in()
+            local.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            local.sin_family = sa_family_t(AF_INET)
+            local.sin_port = port.bigEndian
+            local.sin_addr = in_addr(s_addr: 0)
+            let rc = withUnsafePointer(to: &local) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            if rc == 0 { chosenPort = port; break }
+        }
+        guard chosenPort != 0 else { return false }
+
+        var remote = sockaddr_in()
+        remote.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        remote.sin_family = sa_family_t(AF_INET)
+        remote.sin_port = chosenPort.bigEndian
+        remote.sin_addr = in_addr(s_addr: inet_addr("10.7.0.1"))
+        let crc = withUnsafePointer(to: &remote) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard crc == 0 else { return false }
+        guard send(fd, payload, payload.count, 0) == payload.count else { return false }
+
+        let deadline = Date().addingTimeInterval(0.6)
+        var received: [UInt8] = []
+        var buffer = [UInt8](repeating: 0, count: 256)
+        while true {
+            let remaining = deadline.timeIntervalSinceNow
+            if remaining <= 0 { return false }
+            var tv = timeval(tv_sec: Int(remaining),
+                             tv_usec: Int32((remaining - Double(Int(remaining))) * 1_000_000))
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            let n = recv(fd, &buffer, buffer.count, 0)
+            if n <= 0 { return false }
+            received.append(contentsOf: buffer[0..<n])
+            if String(decoding: received, as: UTF8.self).contains(word) { return true }
+        }
     }
 }
 
@@ -184,6 +350,13 @@ final class RafiSignInstallSession: ObservableObject, Identifiable {
     @Published var selectedType: RafiSignInstallType = .guest
     @Published var duplicateUpdateChosen: Bool = true
     @Published var banArmed: Bool = false
+    /// W9: the verdict stage's «شيل الإعلانات» control. The
+    /// strip is no longer silent-automatic: the user sees the
+    /// control at the verdict stage and may decline. Default ON
+    /// preserves 2.5.0's shipped behaviour (the stripped build
+    /// is what gets signed); OFF installs unstripped and the
+    /// install record says `strip declined`.
+    @Published var stripAdsEnabled: Bool = true
     @Published var progressLines: [RafiSignInstallProgressLine] = []
     @Published var errorState: RafiSignInstallErrorState?
     @Published var signingStarted: Bool = false
@@ -251,6 +424,16 @@ final class RafiSignInstallSession: ObservableObject, Identifiable {
 
     var secondCopyOffered: Bool {
         !isUpdateFlow && selectedType == .guest
+    }
+
+    /// W9: the strip state as the install records state it —
+    /// declined by the user, failed (installed unstripped), or
+    /// nothing to say (stripped cleanly, or no strip applied).
+    var stripRecordSuffix: String {
+        guard let scan, scan.stripApplies else { return "" }
+        if !stripAdsEnabled { return ", strip declined" }
+        if stripSucceeded == false { return ", strip FAILED (installed unstripped)" }
+        return ""
     }
 
     var quotaUsed: Int { RafiSignStandaloneLedger.usedSlots }
@@ -370,7 +553,14 @@ final class RafiSignInstallSession: ObservableObject, Identifiable {
             executableName = infoPlist["CFBundleExecutable"] as? String
         }
 
-        let builtReport = RafiSignInstallReport.build(appInfo: finalInfo, context: context)
+        // W5: «الحجم» is the IPA FILE's size — read it here, from
+        // the local file this session resolved (payload file or
+        // the completed download), while its access is held. The
+        // report's directory-size figure becomes the separate
+        // «بعد الفك» line instead of impersonating the file size.
+        let ipaFileSize = (try? fm.attributesOfItem(atPath: sourceURL.path)[.size] as? NSNumber)?.int64Value
+        let builtReport = RafiSignInstallReport.build(appInfo: finalInfo, context: context,
+                                                      ipaFileSizeBytes: ipaFileSize)
         let scanResult = await Task.detached(priority: .userInitiated) {
             RafiSignInstallScanner.scan(bundleURL: stagedCopy)
         }.value
@@ -441,12 +631,40 @@ final class RafiSignInstallSession: ObservableObject, Identifiable {
                 fail(with: .certExpired)
                 return
             }
-            if !RafiSignTunnelCheck.isTunnelUp() {
-                fail(with: .tunnelDown)
-                return
+            // The tunnel gate is a HARD gate, so it rests on the
+            // deciding probe (interface OR live echo), evaluated
+            // now, at the tap — never a cached verdict.
+            RafiSignTunnelCheck.verifyTunnel { [weak self] up in
+                guard let self else { return }
+                if up {
+                    self.beginApply()
+                } else {
+                    self.fail(with: .tunnelDown)
+                }
             }
+            return
         }
-        stage = .applying
+        beginApply()
+    }
+
+    /// «افحص مرة ثانية» on the tunnel error state: a real
+    /// re-probe (the deciding probe again). On success the SAME
+    /// session continues into applying — the prepared work is
+    /// untouched, the sheet does not restart; on failure the
+    /// error state simply stands.
+    func recheckTunnel() {
+        guard errorState?.kind == .tunnelDown else { return }
+        RafiSignTunnelCheck.verifyTunnel { [weak self] up in
+            guard let self, up else { return }
+            self.errorState = nil
+            self.beginApply()
+        }
+    }
+
+    /// Past every gate: the apply step proper. Also the landing
+    /// point of a passed tunnel re-probe.
+    private func beginApply() {
+        onMain { self.stage = .applying }
         Task {
             // The old seam's safety, kept: replacing a HIDDEN guest
             // requires unlocking first (the duplicate's existence is
@@ -522,8 +740,11 @@ final class RafiSignInstallSession: ObservableObject, Identifiable {
         let prepIndex = lines.count - 3
         setLineState(index: prepIndex, state: .active)
 
-        // Strip (B3-2): the stripped build is what gets signed.
-        if let scan, scan.stripApplies {
+        // Strip (B3-2, gated by W9's verdict-stage control):
+        // the stripped build is what gets signed — unless the
+        // user declined the strip, in which case the bundle is
+        // signed exactly as it arrived.
+        if let scan, scan.stripApplies, stripAdsEnabled {
             stripSucceeded = RafiSignInstallScanner.strip(scan, bundleURL: stagedAppURL, executableName: executableName)
         }
 
@@ -621,7 +842,7 @@ final class RafiSignInstallSession: ObservableObject, Identifiable {
             for: bundleID)
         if let scan {
             RafiSignHistory.record(kind: "install", outcome: "ok",
-                                   detail: "\(bundleID): guest install, scan=\(scan.verdictToken)\(stripSucceeded == false ? ", strip FAILED (installed unstripped)" : "")")
+                                   detail: "\(bundleID): guest install, scan=\(scan.verdictToken)\(stripRecordSuffix)")
         }
 
         let newModel = LCAppModel(appInfo: finalInfo, delegate: appDelegate)
@@ -662,8 +883,12 @@ final class RafiSignInstallSession: ObservableObject, Identifiable {
         setProgress(lines)
         setLineState(index: lines.count - 3, state: .active)
 
-        // Strip first: the stripped build is what gets installed.
-        if let scan, scan.stripApplies {
+        // Strip first (B3-2, gated by W9's verdict-stage
+        // control): the stripped build is what gets installed —
+        // unless the user declined, in which case stripSucceeded
+        // stays nil and the handoff below falls back to the
+        // original file (or an unstripped repackage).
+        if let scan, scan.stripApplies, stripAdsEnabled {
             stripSucceeded = RafiSignInstallScanner.strip(scan, bundleURL: stagedAppURL, executableName: executableName)
         }
 
@@ -713,7 +938,7 @@ final class RafiSignInstallSession: ObservableObject, Identifiable {
                 for: bundleID)
         }
         RafiSignHistory.record(kind: "install", outcome: "ok",
-                               detail: "\(bundleID): real (standalone) install handed off, scan=\(scan?.verdictToken ?? "none")")
+                               detail: "\(bundleID): real (standalone) install handed off, scan=\(scan?.verdictToken ?? "none")\(stripRecordSuffix)")
         setLineState(index: lines.count - 1, state: .done)
 
         LCUtils.openSideStore(urlStr: handoffURL.absoluteString)
@@ -797,6 +1022,22 @@ struct RafiSignInstallSheetView: View {
         }
         .task { session.startIfNeeded() }
         .interactiveDismissDisabled(session.dismissLocked)
+        // RafiSign 2.5.1 (W7): the JIT card host for the sheet
+        // (J2/J3 are offered from inside it). An overlay only —
+        // the sheet's stages run beneath it untouched.
+        .overlay {
+            RafiSignJITCardOverlay()
+        }
+        // W7 hook J2: the first time the sheet is entered from
+        // the share inbox (a shared file or a shared IPA link),
+        // the share-import card is offered as the sheet appears,
+        // before its stages move. One-time; later share installs
+        // offer nothing.
+        .onAppear {
+            if session.request.origin == .sharedFile || session.request.origin == .sharedLink {
+                RafiSignJITPresenter.shared.offer(.j2ShareImport)
+            }
+        }
     }
 
     private var navigationTitle: String {
@@ -873,8 +1114,18 @@ struct RafiSignInstallSheetView: View {
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         Text(report.name).font(.headline)
+                        // W5: «الحجم» is the IPA FILE size — the
+                        // number the user knows. The extracted
+                        // size, when it differs, is its own
+                        // labelled line («بعد الفك»), never the
+                        // headline figure (2.5.0 showed 69.5 MB
+                        // extracted for a 22.9 MB file).
                         Text("الإصدار \(report.version) · الحجم \(report.sizeText)")
                             .font(.subheadline)
+                        if report.showsExtractedSize {
+                            Text("بعد الفك: \(report.extractedSizeText)")
+                                .font(.subheadline)
+                        }
                         Text("المصدر: \(report.sourceLabel)").font(.subheadline)
                     }
                 }
@@ -889,6 +1140,25 @@ struct RafiSignInstallSheetView: View {
                 Section {
                     Label("تحذير: هذا التطبيق ممكن يعرّض حسابك للحظر", systemImage: "exclamationmark.octagon.fill")
                         .foregroundStyle(.red)
+                }
+            }
+            // W3: the catalog row's untested label, repeated at the
+            // identity stage — the verdict that let this install
+            // proceed is "untested by us", and the sheet says so
+            // before the user commits.
+            if report.untestedVerdict {
+                Section {
+                    Label("ما جرّبناه عندنا — التثبيت على مسؤوليتك", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                }
+            }
+            // W3: a catalog install whose entry id is no longer in
+            // the catalog data on this device says so here, instead
+            // of proceeding anonymously.
+            if report.catalogEntryMissing {
+                Section {
+                    Label("مدخل الكتالوج لهذا التطبيق ما لكيناه بنسخة الكتالوج الحالية على جهازك", systemImage: "questionmark.circle.fill")
+                        .foregroundStyle(.orange)
                 }
             }
             Section(header: Text("شنو يطلب التطبيق")) {
@@ -909,7 +1179,7 @@ struct RafiSignInstallSheetView: View {
             }
             Section {
                 Button("كمّل") { session.proceedFromIdentity() }
-                    .font(.headline)
+                    .rafiSheetPrimaryRow()
             }
         }
     }
@@ -917,7 +1187,28 @@ struct RafiSignInstallSheetView: View {
     // MARK: stage 2 — the verdict
 
     private func verdictView(report: RafiSignPreInstallReport, scan: RafiSignScanResult) -> some View {
-        List {
+        // W9: findings split by what can be done about them.
+        // Strippable promo dylibs (the scanner's strippable set,
+        // matched back to their finding lines by file name) sit
+        // under the «شيل الإعلانات» control; a mod's own
+        // libraries are integral — labelled, never offered for
+        // stripping. A dangerous verdict keeps 2.5.0's flat
+        // rendering: the install is blocked, so no control is
+        // offered at all.
+        let grouped = scan.state != .dangerous
+        let strippableNames = Set(scan.strippableDylibFiles.map(\.lastPathComponent))
+        let findingPrefix = "ملف تعديل مضاف: "
+        var strippableLines: [String] = []
+        var integralLines: [String] = []
+        for line in scan.findingLines {
+            if line.hasPrefix(findingPrefix),
+               strippableNames.contains(String(line.dropFirst(findingPrefix.count))) {
+                strippableLines.append(line)
+            } else if line != "إعلانات مضافة من المصدر" {
+                integralLines.append(line)
+            }
+        }
+        return List {
             Section {
                 switch scan.state {
                 case .clean:
@@ -932,15 +1223,50 @@ struct RafiSignInstallSheetView: View {
                     Label("الفحص: خطر — التثبيت موقوف", systemImage: "xmark.shield.fill")
                         .foregroundStyle(.red).font(.headline)
                 }
-                ForEach(scan.findingLines, id: \.self) { line in
-                    Text(line).font(.subheadline)
+                if !grouped {
+                    ForEach(scan.findingLines, id: \.self) { line in
+                        Text(line).font(.subheadline)
+                    }
                 }
                 if let reason = scan.dangerousReason {
                     Text(reason).font(.subheadline).foregroundStyle(.red)
                 }
-                if scan.stripApplies {
-                    Text("الإضافات الترويجية تنشال قبل التثبيت — النسخة اللي تنثبّت هي النظيفة")
+            }
+            if grouped, scan.stripApplies {
+                // The ads finding + its control (W9): ON by
+                // default — 2.5.0's automatic strip, now visible
+                // and declinable.
+                Section {
+                    if scan.promoFound {
+                        Text("إعلانات مضافة من المصدر").font(.subheadline)
+                    }
+                    ForEach(strippableLines, id: \.self) { line in
+                        Text(line).font(.subheadline)
+                    }
+                    Toggle("شيل الإعلانات", isOn: $session.stripAdsEnabled)
+                        .font(.subheadline.weight(.semibold))
+                    Text(session.stripAdsEnabled
+                         ? "الإضافات الترويجية تنشال قبل التثبيت — النسخة اللي تنثبّت هي النظيفة"
+                         : "راح تنثبّت النسخة مثل ما هي — ويا إعلاناتها")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            } else if grouped, scan.promoFound {
+                // Promo markers found but the strippable set is
+                // empty — nothing separates from the app safely.
+                // The stage says exactly that; no control.
+                Section {
+                    Text("إعلانات مضافة من المصدر").font(.subheadline)
+                    Text("ماكو ملف إعلانات ينفصل عن التطبيق وينشال بأمان — فتبقى مثل ما هي")
                         .font(.subheadline)
+                }
+            }
+            if grouped, !integralLines.isEmpty {
+                Section {
+                    ForEach(integralLines, id: \.self) { line in
+                        Text(line).font(.subheadline)
+                    }
+                    Text("جزء من التعديل نفسه — شيلها يخرب التطبيق")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
             }
             Section {
@@ -949,11 +1275,13 @@ struct RafiSignInstallSheetView: View {
             }
             Section {
                 if scan.state == .dangerous {
+                    // Cancel here is the stage's way forward,
+                    // kept quiet but at full legibility (W5).
                     Button("إلغاء") { session.cancel() }
-                        .font(.headline)
+                        .rafiSheetSecondaryRow()
                 } else {
                     Button("كمّل") { session.proceedFromVerdict() }
-                        .font(.headline)
+                        .rafiSheetPrimaryRow()
                 }
             }
         }
@@ -1017,7 +1345,7 @@ struct RafiSignInstallSheetView: View {
 
             Section {
                 Button(session.banArmed ? "ثبّت — تأكيد" : "ثبّت") { session.tapInstall() }
-                    .font(.headline)
+                    .rafiSheetPrimaryRow()
             }
         }
     }
@@ -1025,7 +1353,21 @@ struct RafiSignInstallSheetView: View {
     private func typeRow(type: RafiSignInstallType, title: String, lines: [String],
                          disabled: Bool, disabledNote: String?) -> some View {
         Button {
-            if !disabled { session.selectedType = type }
+            if !disabled {
+                // RafiSign 2.5.1 (W7) hook J3: the FIRST tap of
+                // the real-app row offers its card and does NOT
+                // complete the selection — dismissing the card
+                // returns the user to an un-chosen choice, and he
+                // taps the row again to confirm (design §4.1).
+                // Once the card is seen (or the offer is dropped
+                // because another card is up), the tap selects
+                // exactly as before.
+                if type == .real, session.selectedType != .real,
+                   RafiSignJITPresenter.shared.offer(.j3RealChoice) {
+                    return
+                }
+                session.selectedType = type
+            }
         } label: {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: session.selectedType == type && !disabled
@@ -1081,9 +1423,13 @@ struct RafiSignInstallSheetView: View {
             Section {
                 if session.selectedType == .guest {
                     Button("افتح التطبيق") { session.openInstalledApp() }
-                        .font(.headline)
+                        .rafiSheetPrimaryRow()
+                    Button("تم") { session.finish() }
+                        .rafiSheetSecondaryRow()
+                } else {
+                    Button("تم") { session.finish() }
+                        .rafiSheetPrimaryRow()
                 }
-                Button("تم") { session.finish() }
             }
         }
     }
@@ -1102,13 +1448,18 @@ struct RafiSignInstallSheetView: View {
             Section {
                 if error.showsRepairAction {
                     Button("روح لشاشة الإصلاح") { session.openRepair() }
-                        .font(.headline)
+                        .rafiSheetPrimaryRow()
+                }
+                if error.showsRecheckAction {
+                    Button("افحص مرة ثانية") { session.recheckTunnel() }
+                        .rafiSheetPrimaryRow()
                 }
                 if error.canRetry {
                     Button("حاول مرة ثانية") { session.retry() }
-                        .font(.headline)
+                        .rafiSheetPrimaryRow()
                 }
                 Button("إلغاء") { session.cancel() }
+                    .rafiSheetSecondaryRow()
             }
         }
     }
