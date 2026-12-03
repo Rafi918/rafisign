@@ -129,11 +129,15 @@ enum RafiSignUpdates {
     @discardableResult
     static func installOffer(_ offer: RafiSignUpdateOffer, apps: [LCAppModel]) -> Bool {
         if let app = apps.first(where: { $0.appInfo.bundleIdentifier() == offer.bundleID }) {
-            guard RafiSignSnapshots.createSnapshot(of: app) != nil else {
+            guard let snapshot = RafiSignSnapshots.createSnapshot(of: app) else {
                 RafiSignHistory.record(kind: "update", outcome: "refused",
                                        detail: "\(offer.bundleID): snapshot failed, update aborted")
                 return false
             }
+            // Wave E (B3-3): the bundle backup + pending first-
+            // launch verification that make a failed update
+            // recoverable in one tap (RafiSignUpdateRollback).
+            RafiSignUpdateRollback.beginTracking(app: app, offer: offer, snapshot: snapshot)
         }
         RafiSignPendingInstall.set(.init(kind: offer.kind,
                                          sourceURL: nil,

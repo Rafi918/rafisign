@@ -69,7 +69,20 @@ struct LCSettingsView: View {
     @AppStorage("BKNoWatchdogs") var disableLiveProcessWatchdog = false
     
     @EnvironmentObject private var sharedModel : SharedModel
-    
+
+    // RafiSign 2.5.0 (Wave E, B3-1): the danger-settings lock.
+    // `advancedUnlocked` mirrors RafiSignAdvancedMode's in-memory
+    // static (the view is recreated across tab visits; the static
+    // is the session's truth, and a cold start resets it — the
+    // spec's auto-relock). In Friends Mode nothing setup-breaking
+    // renders until the reveal row at the bottom is confirmed.
+    @State private var advancedUnlocked = RafiSignAdvancedMode.isUnlocked
+    @State private var advancedConfirmShow = false
+
+    private var advancedVisible: Bool {
+        !RafiSignMode.friendsModeEnabled || advancedUnlocked
+    }
+
     @State private var isViewAppeared = false
     
     let storeName = LCUtils.getStoreName()
@@ -118,7 +131,10 @@ struct LCSettingsView: View {
                         }
                     }
                 }
-                if sharedModel.multiLCStatus != 2 {
+                // B3-1: certificate import/remove (and the JIT-less
+                // diagnose door) are danger surfaces — hidden in
+                // Friends Mode while Advanced Mode is locked.
+                if sharedModel.multiLCStatus != 2 && advancedVisible {
                     Section{
                         if !certificateDataFound {
                             Button {
@@ -157,7 +173,8 @@ struct LCSettingsView: View {
                         Text("lc.settings.jitLessDesc".loc)
                     }
                 }
-                if (store != .Unknown && store != .ADP) || LCUtils.isAppGroupAltStoreLike() {
+                // B3-1: the multi-LC screen is a danger surface.
+                if ((store != .Unknown && store != .ADP) || LCUtils.isAppGroupAltStoreLike()) && advancedVisible {
                     Section{
                         NavigationLink {
                             LCMultiLCManagementView()
@@ -184,17 +201,25 @@ struct LCSettingsView: View {
                 }
                 
                 if #available(iOS 16.1, *) {
-                    Section {
-                        NavigationLink {
-                            LCMultitaskSettingView()
-                        } label: {
-                            Text("lc.appBanner.multitask".loc)
+                    // B3-1: the multitask mode picker and its dock /
+                    // scale expert sliders live behind this door —
+                    // a danger surface while locked.
+                    if advancedVisible {
+                        Section {
+                            NavigationLink {
+                                LCMultitaskSettingView()
+                            } label: {
+                                Text("lc.appBanner.multitask".loc)
+                            }
+                        } footer: {
+                            Text("lc.settings.multitaskDesc".loc)
                         }
-                    } footer: {
-                        Text("lc.settings.multitaskDesc".loc)
                     }
                 }
                 
+                // B3-1: the JIT enabler picker and its server
+                // address / UDID fields are danger surfaces.
+                if advancedVisible {
                 Section {
                     if JITEnabler == .SideJITServer || JITEnabler == .JITStreamerEBLegacy {
                         HStack {
@@ -224,6 +249,7 @@ struct LCSettingsView: View {
                     Text("JIT")
                 } footer: {
                     Text("lc.settings.JitDesc".loc)
+                }
                 }
                 
                 Section {
@@ -288,12 +314,16 @@ struct LCSettingsView: View {
                     }
                 }
                 
-                Section {
-                    Toggle(isOn: $dontSignApp) {
-                        Text("lc.settings.dontSign".loc)
+                // B3-1: "don't sign apps" breaks every install —
+                // a danger surface while locked.
+                if advancedVisible {
+                    Section {
+                        Toggle(isOn: $dontSignApp) {
+                            Text("lc.settings.dontSign".loc)
+                        }
+                    } footer: {
+                        Text("lc.settings.dontSignDesc".loc)
                     }
-                } footer: {
-                    Text("lc.settings.dontSignDesc".loc)
                 }
 
                 Section {
@@ -354,7 +384,38 @@ struct LCSettingsView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                     .background(Color(UIColor.systemGroupedBackground))
                     .listRowInsets(EdgeInsets())
-                
+
+                // RafiSign 2.5.0 (Wave E, B3-1): the reveal — a
+                // small grey row at the very BOTTOM of Settings,
+                // under the credits, in Rafi's exact words. While
+                // locked it is the only trace of the danger
+                // surfaces; tapping it asks for a risk confirmation
+                // first. While unlocked, the same row switches
+                // Advanced Mode off in place (a cold start also
+                // relocks — the state is in-memory only).
+                Section {
+                    if advancedUnlocked {
+                        Button("إيقاف الوضع المتقدم") {
+                            RafiSignAdvancedMode.lock()
+                            advancedUnlocked = false
+                        }
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    } else if RafiSignMode.friendsModeEnabled {
+                        Button {
+                            advancedConfirmShow = true
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("تفعيل الوضع المتقدم (خطر)")
+                                Text("للمبرمجين فقط")
+                                    .font(.caption)
+                            }
+                        }
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+
                 if sharedModel.developerMode {
                     Section {
                         Toggle(isOn: $injectToLCItelf) {
@@ -414,6 +475,15 @@ struct LCSettingsView: View {
                 }
             }
             .navigationBarTitle("lc.tabView.settings".loc)
+            .alert("تفعيل الوضع المتقدم (خطر)", isPresented: $advancedConfirmShow) {
+                Button("تفعيل", role: .destructive) {
+                    RafiSignAdvancedMode.unlock()
+                    advancedUnlocked = true
+                }
+                Button("إلغاء", role: .cancel) {}
+            } message: {
+                Text("هذا الوضع يفتح إعدادات تكدر تخرب التثبيت والتجديد. لا تفعّله إلا إذا تعرف شنو تسوي — وهو ينقفل وحده من ينقفل التطبيق.")
+            }
             .alert("lc.common.error".loc, isPresented: $errorShow){
             } message: {
                 Text(errorInfo)
@@ -481,6 +551,12 @@ struct LCSettingsView: View {
         }
         .navigationViewStyle(StackNavigationViewStyle())
         .onAppear() {
+            // Wave E (B3-8, sweep S5): the certificate-presence
+            // state was an init-only snapshot; the launch
+            // auto-repair and the repair screen's reimport both
+            // write the same record without touching this view.
+            // Re-read it on every appearance.
+            certificateDataFound = LCSharedUtils.certificatePassword() != nil
             if !isViewAppeared {
                 guard sharedModel.selectedTab == .settings, let link = sharedModel.deepLink else { return }
                 sharedModel.deepLink = nil
@@ -732,6 +808,11 @@ struct LCSettingsView: View {
     
     func handleURL(url: URL) {
         if url.host == "certificate" {
+            // B3-1: nothing dangerous is reachable while locked,
+            // including via deep links — the certificate callback
+            // only legitimately follows an import the user started
+            // from the (gated) Settings row above.
+            guard advancedVisible else { return }
             if let components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
                 let queryItems = components.queryItems?.reduce(into: [String: String]()) { $0[$1.name.lowercased()] = $1.value } ?? [:]
                 guard let encodedCert = queryItems["cert"]?.removingPercentEncoding,

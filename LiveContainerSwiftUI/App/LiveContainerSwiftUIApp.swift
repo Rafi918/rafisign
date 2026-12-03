@@ -98,11 +98,25 @@ struct LiveContainerSwiftUIApp : SwiftUI.App {
             RafiSignSettingsGuard.verifyAndRepair()
             RafiSignMultitaskCaps.beginGeneration()
             RafiSignCatalog.applyCapsTable()
+            // Wave E (B3-7): the renewal round-trip's foreground
+            // observer (the app may also have been KILLED while the
+            // student was in LocalDevVPN — the launch pass below
+            // covers that return; the observer covers the warm one).
+            RafiSignRenewalController.installForegroundObserver()
             Task {
                 await RafiSignHealth.launchRefreshPass(apps: tempApps + tempHiddenApps)
                 await RafiSignUpdates.runAutoUpdates(apps: tempApps + tempHiddenApps)
                 // V2-7: rebuild host quick actions from last-used guests.
                 RafiSignQuickActions.refresh(apps: tempApps + tempHiddenApps)
+                // Wave E: B3-7's cold-return continuation, the
+                // first-launch self-check (once per version), the
+                // B3-3 post-update verification sweep, and B3-4's
+                // pre-warm — in that order, after every self-healing
+                // layer above has run.
+                RafiSignRenewalController.resumePendingIfNeeded()
+                RafiSignSelfCheck.runIfNeeded(apps: tempApps + tempHiddenApps)
+                RafiSignUpdateRollback.evaluate(apps: tempApps + tempHiddenApps)
+                RafiSignPrewarm.warmUp()
             }
         }
         if let tempURLSchemes {

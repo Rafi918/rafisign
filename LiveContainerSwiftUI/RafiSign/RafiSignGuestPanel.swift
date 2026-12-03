@@ -34,6 +34,7 @@ struct RafiSignGuestPanel: View {
             cloneRow
             snapshotsRow
             sourceRow
+            updateRow
             if isErosionGuest {
                 erosionCard
             }
@@ -204,6 +205,41 @@ struct RafiSignGuestPanel: View {
             } else {
                 Text("ما كو سجل مصدر — التطبيق يدار يدوياً")
                     .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    // MARK: Wave E (B3-3): this guest's update state
+
+    /// The guest's own page carries its update state too: a stored
+    /// offer becomes a one-tap «حدّث» (the same installOffer as
+    /// everywhere — snapshot + rollback tracking included), and a
+    /// tracked update that failed its first launch offers its
+    /// rollback here as well as in the apps-list header.
+    private var updateRow: some View {
+        Group {
+            if let offer = RafiSignUpdates.storedOffers().first(where: { $0.bundleID == bundleID }) {
+                HStack {
+                    Label("يوجد إصدار أحدث: \(offer.toVersion)", systemImage: "arrow.up.circle")
+                    Spacer()
+                    Button("حدّث") {
+                        if RafiSignUpdates.installOffer(offer, apps: sharedModel.apps + sharedModel.hiddenApps) {
+                            refreshToken += 1
+                        }
+                    }
+                }
+            }
+            if let failure = RafiSignUpdateRollback.failure(for: bundleID) {
+                HStack {
+                    Label("النسخة الجديدة (\(failure.toVersion)) ما اشتغلت", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                    Spacer()
+                    Button("ارجع للنسخة القديمة") {
+                        if RafiSignUpdateRollback.rollback(bundleID: bundleID, apps: sharedModel.apps + sharedModel.hiddenApps) {
+                            refreshToken += 1
+                        }
+                    }
+                }
             }
         }
     }

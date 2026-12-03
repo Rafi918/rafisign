@@ -82,13 +82,42 @@ struct RafiSignCatalogView: View {
                 Label("يشتغل على إصدارات نظام محددة بس", systemImage: "lock")
                     .font(.caption).foregroundStyle(.orange)
             }
+            // Wave E (B3-3): an installed catalog guest whose
+            // catalog version has moved says so on its own row.
+            if updateOffer(for: entry) != nil {
+                Label("يوجد إصدار أحدث", systemImage: "arrow.up.circle")
+                    .font(.caption).foregroundStyle(.orange)
+            }
             actionRow(entry)
         }
     }
 
+    /// Wave E (B3-3): the update offer for an installed catalog
+    /// guest, built exactly as RafiSignUpdates.checkForOffers
+    /// builds it (same record, same version comparison) so the
+    /// catalog row and the offers engine can never disagree.
+    private func updateOffer(for entry: RafiSignCatalogEntry) -> RafiSignUpdateOffer? {
+        guard let bundleID = entry.bundleID, entry.isDirectlyInstallable,
+              let record = RafiSignGuestSources.record(for: bundleID), record.kind == .catalog,
+              RafiSignUpdates.version(entry.version, isNewerThan: record.installedVersion),
+              let urlString = entry.ipaURL, let url = URL(string: urlString) else { return nil }
+        return RafiSignUpdateOffer(bundleID: bundleID, name: entry.nameAr,
+                                   fromVersion: record.installedVersion, toVersion: entry.version,
+                                   downloadURL: url, kind: .catalog, catalogEntryID: entry.id)
+    }
+
     @ViewBuilder
     private func actionRow(_ entry: RafiSignCatalogEntry) -> some View {
-        if entry.isDirectlyInstallable, let urlString = entry.ipaURL, let url = URL(string: urlString) {
+        // Wave E (B3-3): one tap updates in place — the same
+        // installOffer the repair screen's offers use (snapshot +
+        // rollback tracking + the Wave C sheet seam), never a
+        // second flow.
+        if let offer = updateOffer(for: entry) {
+            Button("حدّث") {
+                RafiSignUpdates.installOffer(offer, apps: sharedModel.apps + sharedModel.hiddenApps)
+            }
+            .font(.subheadline)
+        } else if entry.isDirectlyInstallable, let urlString = entry.ipaURL, let url = URL(string: urlString) {
             Button("تثبيت") {
                 RafiSignPendingInstall.set(.init(kind: .catalog, sourceURL: entry.sourceURL,
                                                  catalogEntryID: entry.id,

@@ -117,6 +117,14 @@ struct LCTabView: View {
                 }
             }
         }
+        // RafiSign 2.5.0 (Wave E, B3-4): returning to the Apps tab
+        // re-warms the LiveProcess discovery path (throttled and
+        // conditional inside RafiSignPrewarm — this hook is free).
+        .onChange(of: sharedModel.selectedTab) { tab in
+            if tab == .apps {
+                RafiSignPrewarm.warmUp()
+            }
+        }
         .onOpenURL { url in
             dispatchURL(url: url)
         }

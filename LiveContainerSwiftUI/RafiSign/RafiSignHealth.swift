@@ -16,6 +16,17 @@ import UserNotifications
 import SideStoreSupport
 #endif
 
+/// Wave E (B3-8 sweep cure 1): the health writers in this file —
+/// the refresh engine and the guest-cert record — write
+/// UserDefaults/files silently, so any screen holding a snapshot
+/// of their values goes stale the moment they land (sweep S3/S4).
+/// This notification is the one change signal they post; screens
+/// that snapshot health state observe it and re-run the evaluation
+/// they already do on appear.
+extension Notification.Name {
+    static let rafiSignHealthDidChange = Notification.Name("RafiSignHealthDidChange")
+}
+
 // MARK: - H4: true expiry, read from the profile itself
 
 enum RafiSignProfileExpiry {
@@ -309,6 +320,10 @@ enum RafiSignHealth {
                 RafiSignHistory.record(kind: "manual-refresh", outcome: "failed", errorClass: cls, detail: "\(source): \(error.localizedDescription)")
             }
         }
+        // Wave E (B3-8): success or failure, the attempt may have
+        // moved the true expiry / verified stamp — screens holding
+        // a health snapshot re-evaluate now (sweep S3/S4).
+        NotificationCenter.default.post(name: .rafiSignHealthDidChange, object: nil)
     }
 
     // MARK: §2.8.7 — repair-screen multitask checks (report-only)
@@ -501,6 +516,10 @@ enum RafiSignGuestCert {
             let verdict = error != nil ? 2 : Int(status)
             UserDefaults.standard.set(["status": verdict, "at": Date().timeIntervalSince1970],
                                       forKey: validationKey)
+            // Wave E (B3-8): a validation write is a health-state
+            // write — screens snapshotting the guest-cert status
+            // re-read it (sweep S4).
+            NotificationCenter.default.post(name: .rafiSignHealthDidChange, object: nil)
             DispatchQueue.main.async { completion?() }
         }
     }

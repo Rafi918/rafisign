@@ -12,7 +12,13 @@ import SwiftUI
 struct RafiSignStatusHeader: View {
     @EnvironmentObject var sharedModel: SharedModel
     @ObservedObject private var capGate = RafiSignCapGate.shared
+    @ObservedObject private var renewal = RafiSignRenewalController.shared
     @State private var report: RafiSignHealthReport?
+    // Wave E: the post-update rollback offer (B3-3) and the
+    // first-launch self-check card (Muse's addition b), both
+    // refreshed on appear and whenever health state moves.
+    @State private var rollbackFailure: RafiSignUpdateRollback.Pending?
+    @State private var selfCheck: RafiSignSelfCheck.Stored?
 
     private var apps: [LCAppModel] { sharedModel.apps + sharedModel.hiddenApps }
 
@@ -30,15 +36,43 @@ struct RafiSignStatusHeader: View {
             Text("تطبيقات مربوطة بخانات التوجيه: \(used)")
                 .font(.caption).foregroundStyle(.secondary)
 
-            if let report, let days = report.daysRemaining {
-                HStack {
-                    Image(systemName: report.tier.isUrgent ? "exclamationmark.triangle.fill" : "checkmark.shield.fill")
-                        .foregroundStyle(report.tier.isUrgent ? .orange : .green)
-                    Text("الشهادة: باقي \(String(format: "%.1f", days)) يوم")
-                        .font(.subheadline)
-                    Spacer()
-                    NavigationLink("إصلاح") { RafiSignRepairView() }
-                        .font(.subheadline)
+            // Wave E (B3-5): the health pill — cert days (true
+            // expiry) + last verified renewal outcome + guest-cert
+            // state, colours from the watchdog ladder, data ONLY
+            // from RafiSignHealth's report (no new source of
+            // truth). B3-7's renewal button rides directly under
+            // it, by the cert-days line as specified.
+            if let report {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Image(systemName: report.tier.isUrgent ? "exclamationmark.triangle.fill" : "checkmark.shield.fill")
+                            .foregroundStyle(pillColor(report.tier))
+                        if let days = report.daysRemaining {
+                            Text("الشهادة: باقي \(String(format: "%.1f", days)) يوم")
+                                .font(.subheadline)
+                        } else {
+                            Text("الشهادة: ما انقرأت")
+                                .font(.subheadline)
+                        }
+                        Spacer()
+                        NavigationLink("إصلاح") { RafiSignRepairView() }
+                            .font(.subheadline)
+                    }
+                    if let last = report.lastVerifiedRefresh {
+                        Text("آخر تجديد مؤكد: \(last.formatted(date: .abbreviated, time: .shortened))")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("بعد ما صار تجديد مؤكد")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let issue = report.guestCertIssue {
+                        Label(issue, systemImage: "exclamationmark.triangle")
+                            .font(.caption).foregroundStyle(.orange)
+                    } else {
+                        Label("شهادة توقيع الضيوف: سليمة", systemImage: "checkmark.circle")
+                            .font(.caption).foregroundStyle(.green)
+                    }
+                    renewalRow
                 }
             }
 
@@ -75,6 +109,58 @@ struct RafiSignStatusHeader: View {
                 .cornerRadius(8)
             }
 
+            // Wave E (Muse's addition b): the first-launch
+            // self-check result, shown once until acknowledged.
+            if let check = selfCheck, !check.acknowledged {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(check.passed ? "فحص أول تشغيل: كلشي سليم" : "فحص أول تشغيل: أكو شي يحتاج انتباه",
+                          systemImage: check.passed ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(check.passed ? .green : .orange)
+                    ForEach(check.lines, id: \.self) { line in
+                        Text(line).font(.caption).foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        if !check.passed {
+                            NavigationLink("إصلاح") { RafiSignRepairView() }
+                                .font(.caption)
+                        }
+                        Button("زين") {
+                            RafiSignSelfCheck.acknowledge()
+                            selfCheck = RafiSignSelfCheck.stored()
+                        }
+                        .font(.caption)
+                    }
+                }
+                .padding(8)
+                .background(Color.secondary.opacity(0.08))
+                .cornerRadius(8)
+            }
+
+            // Wave E (B3-3): a tracked update whose new build died
+            // on its first launch offers its one-tap rollback here.
+            if let failure = rollbackFailure {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("النسخة الجديدة من \(rollbackName(failure)) ما اشتغلت من أول تشغيل")
+                        .font(.subheadline)
+                    HStack {
+                        Button("ارجع للنسخة القديمة") {
+                            if RafiSignUpdateRollback.rollback(bundleID: failure.bundleID, apps: apps) {
+                                rollbackFailure = nil
+                            }
+                        }
+                        Button("تجاهل", role: .cancel) {
+                            RafiSignUpdateRollback.dismiss(bundleID: failure.bundleID)
+                            rollbackFailure = nil
+                        }
+                    }
+                    .font(.subheadline)
+                }
+                .padding(8)
+                .background(Color.orange.opacity(0.12))
+                .cornerRadius(8)
+            }
+
             // RafiSign 2.5.0 (Wave B): the host-restart
             // restoration offer (P3) and the host-UI door to the
             // guest switcher (§5.2 Option 1).
@@ -84,7 +170,86 @@ struct RafiSignStatusHeader: View {
             }
         }
         .padding(.horizontal)
-        .onAppear { report = RafiSignHealth.evaluate(apps: apps) }
+        .onAppear {
+            report = RafiSignHealth.evaluate(apps: apps)
+            RafiSignUpdateRollback.evaluate(apps: apps)
+            refreshWaveECards()
+        }
+        // Wave E (B3-8, sweep S3): the launch refresh pass lands
+        // seconds after this header first appears and moves the
+        // very numbers it shows; the health writers now post, and
+        // the header re-evaluates in place instead of showing the
+        // pre-refresh snapshot until the tab is re-entered.
+        .onReceive(NotificationCenter.default.publisher(for: .rafiSignHealthDidChange)) { _ in
+            report = RafiSignHealth.evaluate(apps: apps)
+            RafiSignUpdateRollback.evaluate(apps: apps)
+            refreshWaveECards()
+        }
+    }
+
+    private func refreshWaveECards() {
+        selfCheck = RafiSignSelfCheck.stored()
+        rollbackFailure = RafiSignUpdateRollback.firstFailure()
+    }
+
+    private func rollbackName(_ failure: RafiSignUpdateRollback.Pending) -> String {
+        apps.first(where: { $0.appInfo.bundleIdentifier() == failure.bundleID })?
+            .appInfo.displayName() ?? failure.bundleID
+    }
+
+    /// The watchdog ladder's colours for the B3-5 pill: calm/watch
+    /// green, warn orange, urge/critical/expired red.
+    private func pillColor(_ tier: RafiSignLadderTier) -> Color {
+        switch tier {
+        case .calm, .watch: return .green
+        case .warn: return .orange
+        case .urge, .critical, .expired: return .red
+        case .unknown: return .secondary
+        }
+    }
+
+    // MARK: B3-7 — renewal from the main interface
+
+    /// The «جدّد الشهادة هسه» button and its states. The flow
+    /// itself (tunnel check, one attempt, the pending round-trip)
+    /// lives in RafiSignRenewalController; this row only renders
+    /// its phase.
+    @ViewBuilder
+    private var renewalRow: some View {
+        switch renewal.phase {
+        case .idle:
+            Button("جدّد الشهادة هسه") {
+                renewal.startRenewal(apps: apps)
+            }
+            .font(.subheadline)
+        case .working:
+            HStack(spacing: 6) {
+                ProgressView()
+                Text("جاري التجديد…")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        case .tunnelDown:
+            VStack(alignment: .leading, spacing: 4) {
+                Text(RafiSignWordings.w2TunnelDown)
+                    .font(.caption).foregroundStyle(.orange)
+                Button("زين") { renewal.dismissResult() }
+                    .font(.caption)
+            }
+        case .done(let message):
+            HStack(spacing: 6) {
+                Label(message, systemImage: "checkmark.circle.fill")
+                    .font(.caption).foregroundStyle(.green)
+                Button("زين") { renewal.dismissResult() }
+                    .font(.caption)
+            }
+        case .failed(let message):
+            HStack(spacing: 6) {
+                Label(message, systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
+                Button("زين") { renewal.dismissResult() }
+                    .font(.caption)
+            }
+        }
     }
 }
 

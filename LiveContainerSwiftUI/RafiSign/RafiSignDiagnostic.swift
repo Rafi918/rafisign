@@ -25,6 +25,39 @@ enum RafiSignDiagnostic {
     static func buildText(apps: [LCAppModel]) -> String {
         let report = RafiSignHealth.evaluate(apps: apps)
         var lines: [String] = []
+        // Wave E (Muse's addition a): a plain-Arabic summary
+        // header at the very top — the state a student (and Rafi,
+        // triaging a student's export) reads first, in words, with
+        // no raw keys. Everything in it comes from the same
+        // evaluated values the machine block below reports; it
+        // adds no new data and nothing secret (the §6.3 allowlist
+        // discipline is unchanged).
+        lines.append("ملخص الحالة:")
+        if let days = report.daysRemaining, let expiry = report.expiry {
+            lines.append("الشهادة: باقي \(String(format: "%.1f", days)) يوم (تنتهي \(expiry.formatted(date: .abbreviated, time: .shortened)))")
+        } else {
+            lines.append("الشهادة: ما انقرأت من الملف الشخصي")
+        }
+        if let last = report.lastVerifiedRefresh {
+            lines.append("آخر تجديد مؤكد: \(last.formatted(date: .abbreviated, time: .shortened))")
+        } else {
+            lines.append("آخر تجديد مؤكد: بعد ما صار")
+        }
+        switch RafiSignPairing.recordState() {
+        case .remoteRP(let ageDays):
+            lines.append("الاقتران: ملف الاقتران موجود (عمره \(ageDays) يوم)")
+        case .lockdownOnly:
+            lines.append("الاقتران: الملف من النوع القديم")
+        case .unreadable:
+            lines.append("الاقتران: ملف الاقتران ما ينقرأ")
+        case .missing:
+            lines.append("الاقتران: ما كو ملف اقتران")
+        }
+        lines.append("التطبيقات الضيوف: \(apps.count)")
+        if let lastEntry = RafiSignHistory.all().last {
+            lines.append("آخر حدث: \(lastEntry.kind) — \(lastEntry.outcome)")
+        }
+        lines.append("")
         lines.append("RafiSign diagnostic")
         lines.append("app: \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"))")
         lines.append("ios: \(RafiSignIOSLine.versionString) line=\(report.line.stampToken) model=\(deviceModel)")
@@ -35,6 +68,10 @@ enum RafiSignDiagnostic {
         // B2-1: the guest-signing record's state — date + issue token
         // only, never certificate contents.
         lines.append("guest-cert: updated=\(report.guestCertUpdatedAt?.ISO8601Format() ?? "none") issue=\(RafiSignGuestCert.status().diagnosticToken)")
+        // Wave E (pairing design §3.4): the one pairing line —
+        // tier, route, record age, last failure code. Outcome
+        // codes and timestamps only, never record contents.
+        lines.append(RafiSignPairing.exportLine())
         if let expiry = report.expiry {
             lines.append("cert-expiry: \(expiry.ISO8601Format()) days=\(String(format: "%.2f", report.daysRemaining ?? -1)) tier=\(report.tier.rawValue)")
         } else {

@@ -24,6 +24,11 @@ struct RafiSignRepairView: View {
     @State private var linkDefaults: [LinkDefaultRow] = []
     @State private var selfUpdateOffer: RafiSignSelfUpdate.Offer?
     @State private var selfUpdateChecked = false
+    // Wave E (B3-8): S1's @State mirror for the cap stepper and
+    // S2's @State offers — the view owns the display state of the
+    // controls it owns (sweep cure 2).
+    @State private var capOverride: Int = RafiSignMultitaskCaps.userOverride ?? RafiSignMultitaskCaps.effectiveCap
+    @State private var offers: [RafiSignUpdateOffer] = []
 
     /// One row of the link-defaults management list (§4.5.6).
     private struct LinkDefaultRow: Identifiable {
@@ -38,6 +43,7 @@ struct RafiSignRepairView: View {
         List {
             statusSection
             guestCertSection
+            RafiSignPairingCard()
             handoverSection
             guardSection
             failureSection
@@ -55,11 +61,23 @@ struct RafiSignRepairView: View {
             report = RafiSignHealth.evaluate(apps: apps)
             diagnosticText = RafiSignDiagnostic.buildText(apps: apps)
             reloadLinkDefaults()
+            offers = RafiSignUpdates.storedOffers()
             guestCertStatus = RafiSignGuestCert.status()
             guidanceNeeded = RafiSignGuestCert.guidanceNeeded
             RafiSignGuestCert.refreshValidation {
                 guestCertStatus = RafiSignGuestCert.status()
             }
+        }
+        // Wave E (B3-8, sweep S4 + X1): the launch pass (and any
+        // other health writer) posts when health state moves; the
+        // snapshots this screen holds re-evaluate in place instead
+        // of waiting for a re-entry. X1's «آخر عطل» section reads
+        // history in body, so this same re-render refreshes it.
+        .onReceive(NotificationCenter.default.publisher(for: .rafiSignHealthDidChange)) { _ in
+            report = RafiSignHealth.evaluate(apps: apps)
+            guestCertStatus = RafiSignGuestCert.status()
+            guidanceNeeded = RafiSignGuestCert.guidanceNeeded
+            diagnosticText = RafiSignDiagnostic.buildText(apps: apps)
         }
     }
 
@@ -292,12 +310,18 @@ struct RafiSignRepairView: View {
                   ? "صلاحية الذاكرة الموسعة موجودة بالمضيف والامتداد"
                   : "صلاحية الذاكرة الموسعة ناقصة — تعدد المهام يطفي أبكر. تنحل بإعادة توقيع ترجعها، مو من داخل التطبيق",
                   systemImage: checks.hostMemoryLimit && checks.liveProcessMemoryLimit ? "checkmark.circle" : "exclamationmark.triangle")
-            Text(RafiSignMultitaskCaps.dockHeaderText).font(.subheadline)
-            Stepper("حد التعدد: \(RafiSignMultitaskCaps.effectiveCap)",
-                    value: Binding(
-                        get: { RafiSignMultitaskCaps.userOverride ?? RafiSignMultitaskCaps.effectiveCap },
-                        set: { RafiSignMultitaskCaps.userOverride = $0 }
-                    ), in: 0...4)
+            // Wave E (B3-8, sweep S1 — the reported bug): both
+            // texts render from the @State mirror, and the Stepper
+            // binds it directly; the store is written through in
+            // onChange. The old wiring interpolated a UserDefaults
+            // static into the label while the control's own setter
+            // wrote that same store and invalidated nothing, so the
+            // number only updated after leaving and re-entering.
+            Text("لحد \(capOverride) على جهازك").font(.subheadline)
+            Stepper("حد التعدد: \(capOverride)", value: $capOverride, in: 0...4)
+                .onChange(of: capOverride) { newValue in
+                    RafiSignMultitaskCaps.userOverride = newValue
+                }
             Text("الحد التلقائي لجهازك: \(RafiSignMultitaskCaps.tierCap) (الطبقة \(RafiSignMultitaskCaps.tier.rawValue))")
                 .font(.footnote).foregroundStyle(.secondary)
         }
@@ -307,7 +331,11 @@ struct RafiSignRepairView: View {
 
     private var updatesSection: some View {
         Section(header: Text("تحديثات التطبيقات")) {
-            let offers = RafiSignUpdates.storedOffers()
+            // Wave E (B3-8, sweep S2): the list renders the @State
+            // offers — seeded from the store on appear and REPLACED
+            // by the check's return value. The old wiring read the
+            // store in body and discarded the check's result, so
+            // freshly found offers stayed invisible until re-entry.
             if offers.isEmpty {
                 Text("ما كو تحديثات معروضة هسه").foregroundStyle(.secondary)
             }
@@ -324,7 +352,7 @@ struct RafiSignRepairView: View {
                 }
             }
             Button("دوّر تحديثات") {
-                Task { _ = await RafiSignUpdates.checkForOffers(apps: apps) }
+                Task { offers = await RafiSignUpdates.checkForOffers(apps: apps) }
             }
         }
     }
@@ -424,6 +452,12 @@ struct RafiSignRepairView: View {
             Text("التقرير بيه حالة الجهاز والإعدادات بس — ما بيه حسابك ولا كلمات السر ولا أي بيانات من تطبيقاتك")
                 .font(.footnote).foregroundStyle(.secondary)
             Button {
+                // Wave E (B3-8, sweep S6): the export is built at
+                // share time, not held from onAppear — actions taken
+                // on this very screen (server switch, guard repair,
+                // the cap stepper) are in the report the student
+                // sends, not the pre-fix state.
+                diagnosticText = RafiSignDiagnostic.buildText(apps: apps)
                 sharingDiagnostic = true
             } label: {
                 Label("إرسال تقرير لرافي", systemImage: "paperplane")

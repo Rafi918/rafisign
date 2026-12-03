@@ -7,7 +7,7 @@
 	<key>MusicHapticsSupported</key>
 	<true/>
 	<key>CFBundleDisplayName</key>
-	<string>RafiSign</string>
+	<string>Rafisign</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
