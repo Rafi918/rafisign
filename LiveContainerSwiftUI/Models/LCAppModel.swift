@@ -371,7 +371,11 @@ class LCAppModel: ObservableObject, Hashable {
             }}
         }
         try await signApp(force: false)
-        
+        // RafiSign playkill round-3 fix (item 1): launch-stage
+        // beacon — signing is done; every later stage of this
+        // launch overwrites the stamp (see RafiSignLaunchBeacon).
+        RafiSignLaunchBeacon.mark("signed")
+
         if let bundleIdOverride {
             UserDefaults.standard.set(bundleIdOverride, forKey: "selected")
         } else {

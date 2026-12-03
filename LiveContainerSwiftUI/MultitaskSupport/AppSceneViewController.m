@@ -13,6 +13,7 @@
 #import "LCSharedUtils.h"
 #import "utils.h"
 #import "UIKitPrivate+MultitaskSupport.h"
+#include <signal.h> // kill(2), for the round-3 presenter guard below
 
 @interface AppSceneViewController()
 @property int resizeDebounceToken;
@@ -266,6 +267,9 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
             [MultitaskManager registerMultitaskContainerWithContainer:self.dataUUID];
             self.identifier = identifier;
             self.pid = [self.extension pidForRequestIdentifier:self.identifier];
+            // RafiSign playkill round-3 fix (item 1): launch-stage
+            // beacon — the extension request returned a pid.
+            [RafiSignLaunchBeaconRecorder markWithStage:@"pid"];
             if(self.isLaunchCancelled) {
                 // RafiSign batch 2 (B2-10): the window was closed
                 // while the extension was still starting. Kill the
@@ -313,6 +317,26 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
     FBProcessManager *manager = [PrivClass(FBProcessManager) sharedInstance];
     // At this point, the process is spawned and we're ready to create a scene to render in our app
     RBSProcessHandle* processHandle = [PrivClass(RBSProcessHandle) handleForPredicate:predicate error:nil];
+    // RafiSign playkill round-3 fix (item 2): never build a scene on
+    // a dead process identity. The extension delivered a pid, but the
+    // guest can exit in the window before this main-queue dispatch
+    // runs; the handle lookup then fails (or the pid is already
+    // gone) and proceeding would hand FrontBoard a stale identity.
+    // Route the failure through the launch-failure path instead —
+    // the same cause stamp + history record + delegate delivery as
+    // the nil-identifier branch in init, and the Coordinator's
+    // cause==nil gate keeps it to exactly one record. Scope note:
+    // this covers the dead-pid road only. The 2026-12-03 15:07 host
+    // crash happens with the guest ALIVE (activation begins and
+    // FrontBoard traps inside it) — that is the presenter-path
+    // change further below, not this check.
+    if(processHandle == nil || self.pid <= 0 || kill(self.pid, 0) != 0) {
+        NSError* error = [NSError errorWithDomain:@"LiveProcess" code:3 userInfo:@{NSLocalizedDescriptionKey: @"Failed to start app. Child process exited before its scene could be created"}];
+        [AppSceneViewController rsRecordDeathCause:@"launch-failed" forBundleId:self.bundleId];
+        [RafiSignHistoryRecorder recordWithKind:@"guest-launch" outcome:@"failed" detail:[NSString stringWithFormat:@"%@: guest process %d was not alive at scene setup (%@ %ld: %@)", self.bundleId, self.pid, error.domain, (long)error.code, error.localizedDescription]];
+        [self.delegate appSceneVC:self didInitializeWithError:error];
+        return;
+    }
     [manager registerProcessForAuditToken:processHandle.auditToken];
     UIApplicationSceneSpecification *specification = [UIApplicationSceneSpecification specification];
     
@@ -344,7 +368,35 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
         clientSettings.statusBarStyle = 0;
     };
 
+    // RafiSign playkill round-3 fix (item 3): on iOS 27+ the
+    // _UISceneHostingController presenter path is a proven trap.
+    // Device crash log 2026-12-03 15:07:35 (+0300): EXC_BREAKPOINT
+    // inside -[FBSceneWorkspace scene:didPrepareUpdate:], reached
+    // from -[FBScene activate:] during the settings update the
+    // hosting machinery drives SYNCHRONOUSLY when _contentView is
+    // added at the end of this method (trap frames: _UISceneHosting
+    // ActivationStateHostComponent _activate: <= _scene: isMovingTo
+    // Parent: <= _UISceneRelationshipManagementHostComponent
+    // _scenePresenterIsMovingToWindow: <= _UIScenePresentationView
+    // didMoveToWindow <= addSubview). FrontBoard asserts on the
+    // scene the hosting controller built from our process identity
+    // and settings, and the host dies with the guest still alive.
+    // The legacy FBSceneManager path below shares none of that
+    // machinery: the scene is created explicitly under a fixed
+    // identity (sceneID:LiveProcess-<dataUUID>) and the presenter
+    // is activated by our own call BEFORE the content view is
+    // attached, so no activation rides the addSubview. Route iOS
+    // 27+ through it; iOS 18–26 keep the modern path byte-identical
+    // and iOS 16–17 already use the legacy path. Both branch bodies
+    // below are unchanged.
+    BOOL rsUseHostingPresenter = NO;
     if (@available(iOS 18.0, *)) {
+        rsUseHostingPresenter = YES;
+        if (@available(iOS 27.0, *)) {
+            rsUseHostingPresenter = NO;
+        }
+    }
+    if (rsUseHostingPresenter) {
         // Use new API for iOS 18+. While some of these APIs are available since 17.0, we're only interested in fixing event deferring issue
         _UISceneHostingControllerAdvancedConfiguration *config = [[_UISceneHostingControllerAdvancedConfiguration alloc] initWithProcessIdentity:processHandle.identity];
         config.sceneSpecification = specification;
@@ -434,6 +486,9 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
     self.contentView.layer.position = CGPointMake(0, 0);
     
     [self.view.window.windowScene _registerSettingsDiffActionArray:@[self] forKey:self.sceneID];
+    // RafiSign playkill round-3 fix (item 1): launch-stage beacon —
+    // presenter setup completed; the launch sequence is done.
+    [RafiSignLaunchBeaconRecorder markWithStage:@"presenter-done"];
 }
 
 - (void)terminate {

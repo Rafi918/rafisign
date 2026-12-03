@@ -280,6 +280,48 @@ enum RafiSignHistory {
     }
 }
 
+// MARK: - Launch-stage beacon (playkill round-3 fix, item 1)
+
+/// The round-2 recorders all live in the process that dies and fire
+/// on events a host death pre-empts — three investigation rounds
+/// ended at `cause=-` for exactly that reason (round-3 report §1/§5).
+/// The beacon is the opposite shape: the launch sequence stamps a
+/// stage marker into the app-group defaults SYNCHRONOUSLY at each
+/// stage, and defaults writes are mediated by cfprefsd, so the stamp
+/// survives the host process dying mid-launch. The diagnostic export
+/// prints the last stage reached, so the next silent death — from
+/// any cause — names its own stage instead of nothing. Minimal by
+/// design: stage string + timestamp, no bundle id, no payload. A
+/// successful launch leaves the beacon at "presenter-done"; the
+/// next launch overwrites it starting from "signed".
+enum RafiSignLaunchBeacon {
+    static let stageKey = "RafiSignLaunchStage"
+    static let stageAtKey = "RafiSignLaunchStageAt"
+
+    static func mark(_ stage: String) {
+        let defaults = LCUtils.appGroupUserDefault
+        defaults.set(stage, forKey: stageKey)
+        defaults.set(Date().timeIntervalSince1970, forKey: stageAtKey)
+        _ = defaults.synchronize()
+    }
+
+    static var last: (stage: String, at: Date?)? {
+        let defaults = LCUtils.appGroupUserDefault
+        guard let stage = defaults.string(forKey: stageKey) else { return nil }
+        let t = defaults.double(forKey: stageAtKey)
+        return (stage, t > 0 ? Date(timeIntervalSince1970: t) : nil)
+    }
+}
+
+/// ObjC bridge, same pattern as RafiSignHistoryRecorder above: the
+/// launch stages inside LCUtils and AppSceneViewController stamp
+/// through here so there is exactly one writer implementation.
+@objc final class RafiSignLaunchBeaconRecorder: NSObject {
+    @objc static func mark(stage: String) {
+        RafiSignLaunchBeacon.mark(stage)
+    }
+}
+
 // MARK: - Stats counters (refresh-hardening §5.2 / H7 footer)
 
 enum RafiSignStats {

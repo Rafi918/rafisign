@@ -55,6 +55,15 @@ enum RafiSignDiagnostic {
         lines.append("overrides: \(RafiSignOverrides.all().keys.sorted().joined(separator: ","))")
         lines.append("friends-mode: \(RafiSignMode.friendsModeEnabled) developer-marker: \(RafiSignMode.hasDeveloperMarker)")
         lines.append("multitask: \(RafiSignMultitaskCaps.summary())")
+        // Playkill round-3 fix (item 1): the launch-stage beacon —
+        // the last stage the most recent launch reached before it
+        // either completed or the host died trying (see
+        // RafiSignLaunchBeacon in RafiSignCore.swift).
+        if let beacon = RafiSignLaunchBeacon.last {
+            lines.append("launch-stage: \(beacon.stage) at=\(beacon.at?.ISO8601Format() ?? "-")")
+        } else {
+            lines.append("launch-stage: none")
+        }
         if let stamp = UserDefaults.standard.string(forKey: "RafiSignCatalogStamp") {
             lines.append("catalog-stamp: \(stamp)")
         }
