@@ -37,8 +37,10 @@ struct RafiSignCatalogView: View {
                 if let offer = selfUpdate {
                     Section(header: Text("تحديث RafiSign")) {
                         Text("أكو نسخة أحدث: \(offer.version) (انت على \(RafiSignSelfUpdate.currentVersion))")
-                        Text("التحديث يصير من RafiBoot أو من النسخة الاحتياطية — التطبيق ما يكدر يعيد تثبيت نفسه من داخله")
+                        Text("افتح a-Shell واكتب:")
                             .font(.footnote).foregroundStyle(.secondary)
+                        Text("rafiboot update")
+                            .font(.system(.body, design: .monospaced))
                         Button("أجّل") { RafiSignSelfUpdate.snoozeCurrentOffer(); selfUpdate = nil }
                     }
                 }

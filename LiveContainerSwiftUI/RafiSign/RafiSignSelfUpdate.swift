@@ -1,14 +1,17 @@
 //
 //  RafiSignSelfUpdate.swift
 //  RafiSign batch 1 — features-v1 F1: RafiSign self-update DETECTION.
+//  Wave D (2.5.0) — update-path phase 1: the detector fixed to match
+//  the per-build release discipline (one version number for the app,
+//  the engine and the release tag; a new tag per build; the asset
+//  name frozen as `RafiSign.ipa`).
 //
 //  Honest scope: an app cannot re-sign and reinstall itself from
-//  inside — that is RafiBoot's job, driven by the release pins in
-//  boot/components.conf (RAFISIGN_VERSION / RAFISIGN_IPA_URL /
-//  RAFISIGN_IPA_SHA256). What lives here is the in-app half: watch the
-//  project's GitHub Releases, and when a newer RafiSign exists, offer
-//  it with the handoff (standalone copy / RafiBoot line). No release
-//  pin published = no offer, ever (F1 rule).
+//  inside — that is `rafiboot update`'s job (RafiBoot 2.5's app
+//  half, driven by the engine's release pin). What lives here is the
+//  in-app half: watch the project's GitHub Releases, and when a newer
+//  RafiSign exists, offer it with the one command. No release = no
+//  offer, ever (F1 rule).
 //
 //  PUBLISH-TIME PINS: `releaseAssetName` must match the asset the
 //  publish step uploads; the expected SHA-256 for the offered release
@@ -23,7 +26,7 @@ import CryptoKit
 enum RafiSignSelfUpdate {
     static let stateKey = "RafiSignSelfUpdateState"
     static let releasesURL = URL(string: "https://api.github.com/repos/Rafi918/rafisign/releases/latest")!
-    static let releaseAssetName = "LiveContainer+SideStore.ipa" // matches boot/components.conf RAFISIGN_IPA_NAME
+    static let releaseAssetName = "RafiSign.ipa" // the frozen asset name of every per-build release
     static let checkThrottle: TimeInterval = 6 * 3600
 
     struct Offer {
@@ -91,6 +94,13 @@ enum RafiSignSelfUpdate {
         } catch {
             return storedOffer()
         }
+    }
+
+    /// The repair page's manual «فحص تحديث»: the same check with the
+    /// 6h throttle lifted — an explicit tap always asks the feed.
+    static func checkNow() async -> Offer? {
+        setState { $0["lastCheck"] = 0 }
+        return await check()
     }
 
     static func storedOffer() -> Offer? {

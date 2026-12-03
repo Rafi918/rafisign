@@ -22,6 +22,8 @@ struct RafiSignRepairView: View {
     @State private var guestCertBusy = false
     @State private var guidanceNeeded = false
     @State private var linkDefaults: [LinkDefaultRow] = []
+    @State private var selfUpdateOffer: RafiSignSelfUpdate.Offer?
+    @State private var selfUpdateChecked = false
 
     /// One row of the link-defaults management list (§4.5.6).
     private struct LinkDefaultRow: Identifiable {
@@ -43,6 +45,7 @@ struct RafiSignRepairView: View {
             compatSuggestionSection
             multitaskSection
             updatesSection
+            selfUpdateSection
             tourSection
             linkDefaultsSection
             exportSection
@@ -322,6 +325,35 @@ struct RafiSignRepairView: View {
             }
             Button("دوّر تحديثات") {
                 Task { _ = await RafiSignUpdates.checkForOffers(apps: apps) }
+            }
+        }
+    }
+
+    // MARK: RafiSign self-update (Wave D — update-path phase 1)
+
+    /// The manual check the design puts on this page: «فحص تحديث»
+    /// asks the releases feed now (no 6h throttle). An offer shows
+    /// the one road that applies it — the same card the catalog tab
+    /// shows — never a fake in-app apply (that's phase 2, spike-gated).
+    private var selfUpdateSection: some View {
+        Section(header: Text("تحديث رافي ساين")) {
+            if let offer = selfUpdateOffer {
+                Text("أكو نسخة أحدث: \(offer.version) (انت على \(RafiSignSelfUpdate.currentVersion))")
+                Text("افتح a-Shell واكتب:")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Text("rafiboot update")
+                    .font(.system(.body, design: .monospaced))
+                Button("أجّل") { RafiSignSelfUpdate.snoozeCurrentOffer(); selfUpdateOffer = nil }
+            } else {
+                if selfUpdateChecked {
+                    Text("انت على أحدث نسخة").foregroundStyle(.secondary)
+                }
+                Button("فحص تحديث") {
+                    Task {
+                        selfUpdateOffer = await RafiSignSelfUpdate.checkNow()
+                        selfUpdateChecked = true
+                    }
+                }
             }
         }
     }
