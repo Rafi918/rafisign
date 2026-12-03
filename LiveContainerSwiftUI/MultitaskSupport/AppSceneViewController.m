@@ -394,15 +394,7 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
         settings.cornerRadiusConfiguration = [[PrivClass(BSCornerRadiusConfiguration) alloc] initWithTopLeft:self.view.layer.cornerRadius bottomLeft:self.view.layer.cornerRadius bottomRight:self.view.layer.cornerRadius topRight:self.view.layer.cornerRadius];
         settings.displayConfiguration = UIScreen.mainScreen.displayConfiguration;
         settings.foreground = YES;
-        if(self.isNativeWindow) {
-            // RafiSign fix wave (F1.2): native scenes use the
-            // reconnect interruption policy, so a system
-            // interruption of the guest scene reconnects it instead
-            // of terminating it outright. Virtual windows keep the
-            // historic policy (their minimize path is already a
-            // true resume).
-            settings.interruptionPolicy = 2; // reconnect
-        }
+        //settings.interruptionPolicy = 2; // reconnect
         settings.level = 1;
         settings.persistenceIdentifier = self.dataUUID;
         settings.statusBarDisabled = !self.isNativeWindow;
@@ -410,6 +402,27 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
         //settings.deviceOrientationEventsEnabled = YES;
         if(!self.usesHostingControllerAPI) {
             settings.safeAreaInsetsPortrait = self.view.safeAreaInsets;
+            // RafiSign playkill round-7 cure (C3): on the legacy
+            // road, let the scene be born fully specified, as the
+            // legacy-era code created it — frame, device
+            // orientation, interface orientation and periphery
+            // insets carried in the initial settings instead of
+            // deferred to the F-5 willActivate push (which still
+            // runs afterwards and re-pushes the same values, so
+            // this thins the synchronous post-creation traffic on
+            // a seconds-old scene). The four values are computed
+            // exactly as the legacy era computed them, and as the
+            // Coordinator's willActivate still computes them. The
+            // hosting branch never enters this gate, so its
+            // creation payload is untouched.
+            settings.deviceOrientation = UIDevice.currentDevice.orientation;
+            settings.interfaceOrientation = UIApplication.sharedApplication.statusBarOrientation;
+            if(UIInterfaceOrientationIsLandscape(settings.interfaceOrientation)) {
+                settings.frame = CGRectMake(0, 0, self.view.frame.size.height, self.view.frame.size.width);
+            } else {
+                settings.frame = CGRectMake(0, 0, self.view.frame.size.width, self.view.frame.size.height);
+            }
+            settings.peripheryInsets = self.view.window.safeAreaInsets;
         }
     };
     void (^updateSceneClientSettings)(id) = ^void(UIMutableApplicationSceneClientSettings *clientSettings) {
@@ -510,6 +523,28 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
         [parameters updateClientSettingsWithBlock:updateSceneClientSettings];
         FBScene *scene = [[PrivClass(FBSceneManager) sharedInstance] createSceneWithDefinition:definition initialParameters:parameters];
         self.presenter = [scene.uiPresentationManager createPresenterWithIdentifier:self.sceneID];
+        if(!scene || !self.presenter) {
+            // RafiSign playkill round-7 hardening (nil-defence,
+            // round-6 §5.2 item 6 — kept by round-7 §5.6 as
+            // hardening, NOT the trap fix): if scene or presenter
+            // creation came back nil, marching on would end at
+            // [self.contentView addSubview:
+            // self.presenter.presentationView] with a nil view
+            // and raise. Route through the launch-failure path
+            // instead — cause stamp + exactly one history record
+            // naming the nil piece + delegate error delivery, the
+            // same shape as the dead-pid guard above. No
+            // destroy-then-retry (round-7 §5.6): a retry cannot
+            // run if creation itself is the trap site, and the
+            // identity-collision variant it targeted remains
+            // hypothetical.
+            NSString* rsNilPiece = !scene ? @"scene" : @"presenter";
+            NSError* error = [NSError errorWithDomain:@"LiveProcess" code:4 userInfo:@{NSLocalizedDescriptionKey: @"Failed to start app. Scene could not be created"}];
+            [AppSceneViewController rsRecordDeathCause:@"launch-failed" forBundleId:self.bundleId];
+            [RafiSignHistoryRecorder recordWithKind:@"guest-launch" outcome:@"failed" detail:[NSString stringWithFormat:@"%@: %@ creation returned nil at scene setup (%@ %ld: %@)", self.bundleId, rsNilPiece, error.domain, (long)error.code, error.localizedDescription]];
+            [self.delegate appSceneVC:self didInitializeWithError:error];
+            return;
+        }
         [self.presenter modifyPresentationContext:^(UIMutableScenePresentationContext *context) {
             context.appearanceStyle = 2;
         }];

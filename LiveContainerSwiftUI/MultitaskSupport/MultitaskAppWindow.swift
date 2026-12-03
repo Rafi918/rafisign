@@ -145,11 +145,7 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
         }
 
         func appSceneVC(_ vc: AppSceneViewController!, didUpdateFrom settings: UIMutableApplicationSceneSettings!, transitionContext context: Any!, lifecycleActionType actionType: UInt32) {
-            // RafiSign fix wave (F1.2): keep the reconnect
-            // interruption policy that setUpAppPresenter installs
-            // for native scenes — forwarding a settings diff must
-            // not stomp it back to terminate-on-interruption.
-            settings.interruptionPolicy = 2
+            settings.interruptionPolicy = 0
             //settings.peripheryInsets = vc.view.window?.safeAreaInsets ?? .zero
             vc.presenter.scene.updateSettings(settings, withTransitionContext: context, completion: nil)
             // Not sure what actionType 2 is, but it's only set when this scene enters foreground, so we can pass URL scheme here
