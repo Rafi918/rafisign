@@ -1,3 +1,4 @@
+#pragma once
 //
 //  VirtualWindowsHostView.h
 //  LiveContainer

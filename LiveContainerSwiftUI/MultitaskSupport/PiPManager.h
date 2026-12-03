@@ -1,3 +1,4 @@
+#pragma once
 //
 //  PiPManager.h
 //  LiveContainer

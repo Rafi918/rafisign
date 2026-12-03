@@ -1,3 +1,4 @@
+#pragma once
 #import <Foundation/Foundation.h>
 #import "LCMachOUtils.h"
 #import "utils.h"

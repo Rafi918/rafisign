@@ -1,3 +1,4 @@
+#pragma once
 //
 //  LCStatusBarManager.h
 //  LiveContainer

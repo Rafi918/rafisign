@@ -1,3 +1,4 @@
+#pragma once
 #include <Foundation/Foundation.h>
 
 @interface NSBundle(private)
