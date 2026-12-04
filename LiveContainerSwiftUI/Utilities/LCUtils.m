@@ -71,6 +71,13 @@
     // later launch.
     BOOL launchFullscreen = [lcUserDefaults boolForKey:@"LCLaunchFullscreenOnce"];
     [lcUserDefaults removeObjectForKey:@"LCLaunchFullscreenOnce"];
+    // RafiSign 2.5.2: one-shot launch-mode choice from the
+    // apps-list chooser (LCLaunchNativeSceneOnce, written by
+    // LCAppModel.runApp like the fullscreen one-shot above);
+    // consumed here so it can never leak into a later launch.
+    BOOL hasLaunchNativeSceneChoice = [lcUserDefaults objectForKey:@"LCLaunchNativeSceneOnce"] != nil;
+    BOOL launchNativeSceneChoice = [lcUserDefaults boolForKey:@"LCLaunchNativeSceneOnce"];
+    [lcUserDefaults removeObjectForKey:@"LCLaunchNativeSceneOnce"];
 
     [lcUserDefaults removeObjectForKey:@"selected"];
     [lcUserDefaults removeObjectForKey:@"selectedContainer"];
@@ -103,8 +110,21 @@
         // the native road the Coordinator — the launch keeps
         // exactly one record.
         @try {
+            // RafiSign 2.5.2: record the chooser's one-shot mode in
+            // MultitaskManager's per-container registry BEFORE
+            // branching. The branch below and
+            // AppSceneViewController's init both read the effective
+            // mode from the registry, falling back to the global
+            // LCMultitaskMode when no choice was recorded — the
+            // global (and the Settings picker behind it) is never
+            // written from a launch.
+            if (hasLaunchNativeSceneChoice) {
+                [MultitaskManager setLaunchNativeSceneChoiceWithNativeScene:launchNativeSceneChoice container:dataUUID];
+            }
+            NSNumber *nativeSceneChoice = [MultitaskManager launchNativeSceneChoiceWithContainer:dataUUID];
+            BOOL useNativeWindow = nativeSceneChoice ? nativeSceneChoice.boolValue : ([NSUserDefaults.lcSharedDefaults integerForKey:@"LCMultitaskMode"] == 1);
             if (@available(iOS 16.1, *)) {
-                if(UIApplication.sharedApplication.supportsMultipleScenes && [NSUserDefaults.lcSharedDefaults integerForKey:@"LCMultitaskMode"] == 1) {
+                if(UIApplication.sharedApplication.supportsMultipleScenes && useNativeWindow) {
                     [MultitaskWindowManager openAppWindowWithDisplayName:displayName dataUUID:dataUUID bundleId:bundleId pidCallback:completionHandler];
                     // RafiSign playkill round-3 fix (item 1): launch-stage beacon.
                     [RafiSignLaunchBeaconRecorder markWithStage:@"window-open"];
@@ -123,6 +143,12 @@
             // RafiSign playkill round-3 fix (item 1): launch-stage beacon.
             [RafiSignLaunchBeaconRecorder markWithStage:@"window-open"];
         } @catch (NSException *exception) {
+            // RafiSign 2.5.2: construction failed, so no guest owns
+            // the registry entry written above and no
+            // appTerminationCleanUp will ever clear it — drop it
+            // here, or the next launch of this container would
+            // inherit a choice it never made.
+            [MultitaskManager clearLaunchNativeSceneChoiceWithContainer:dataUUID];
             NSError *error = [NSError errorWithDomain:@"LiveProcess" code:4 userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"Failed to start app. Window construction raised an exception (%@: %@)", exception.name, exception.reason ?: @"unknown"]}];
             // RafiSign 2.5.1 (giant-audit F-2): stamp + record
             // only when nothing has recorded this failure yet.

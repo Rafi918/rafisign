@@ -235,7 +235,7 @@ class LCAppModel: ObservableObject, Hashable {
     }
     
     // You should let LCAppModel.runApp to decide whether to run in multitask mode, but you may override the multitask parameter if necessary
-    func runApp(multitask: Bool? = nil, containerFolderName : String? = nil, bundleIdOverride : String? = nil, urlStr : String? = nil, forceJIT: Bool? = nil, fullscreen: Bool? = nil, isAutoRelaunch: Bool = false) async throws{
+    func runApp(multitask: Bool? = nil, containerFolderName : String? = nil, bundleIdOverride : String? = nil, urlStr : String? = nil, forceJIT: Bool? = nil, fullscreen: Bool? = nil, nativeScene: Bool? = nil, isAutoRelaunch: Bool = false) async throws{
         // RafiSign batch 2 (pass 2b): a launch the user asked for
         // clears this app's auto-relaunch ledger — the bound in
         // MultitaskRelaunchManager limits AUTOMATIC relaunches
@@ -454,6 +454,24 @@ class LCAppModel: ObservableObject, Hashable {
             UserDefaults.standard.set(true, forKey: "LCLaunchFullscreenOnce")
         } else {
             UserDefaults.standard.removeObject(forKey: "LCLaunchFullscreenOnce")
+        }
+        // RafiSign 2.5.2: one-shot launch-mode choice from the
+        // apps-list chooser (شاشة كاملة / النوافذ), transported like
+        // LCLaunchFullscreenOnce above and consumed (read + removed)
+        // by LCUtils.launchMultitaskGuestApp, which records it in
+        // MultitaskManager's per-container registry before
+        // branching. Written on every launch — set only when this
+        // launch really goes multitask AND a choice was made (true
+        // = native scene, false = virtual windows), cleared
+        // otherwise — so a launch without a choice can never
+        // inherit one. Every other entry point (caps-gate relaunch,
+        // JIT branch, auto-relaunch, URL/shortcut launches, the
+        // context-menu toggle) passes nil and keeps the behaviour
+        // it has today.
+        if let nativeScene, multitask {
+            UserDefaults.standard.set(nativeScene, forKey: "LCLaunchNativeSceneOnce")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "LCLaunchNativeSceneOnce")
         }
         UserDefaults.standard.set(uiSelectedContainer?.folderName, forKey: "selectedContainer")
         

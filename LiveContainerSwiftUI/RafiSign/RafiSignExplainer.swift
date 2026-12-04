@@ -113,6 +113,7 @@ struct RafiSignExplainerView: View {
             .padding(.horizontal, 24)
             .padding(.vertical, 32)
         }
+        .environment(\.colorScheme, .light)
     }
 
     private func cardView(_ card: Card) -> some View {

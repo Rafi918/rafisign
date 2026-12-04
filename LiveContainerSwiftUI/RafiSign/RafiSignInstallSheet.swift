@@ -892,10 +892,31 @@ final class RafiSignInstallSession: ObservableObject, Identifiable {
             stripSucceeded = RafiSignInstallScanner.strip(scan, bundleURL: stagedAppURL, executableName: executableName)
         }
 
+        // 2.5.2 standalone sanitizer gate (fix252-standalone.md
+        // §3.3): if the staged bundle's entitlement set carries
+        // keys a free team cannot register, rewrite it to the
+        // whitelist — and then always hand off a repackaged build
+        // of the sanitized bundle (the untouched-original shortcut
+        // below is skipped). A clean set keeps today's behaviour
+        // exactly; a sanitizer failure falls back to today's
+        // handoff and is recorded (§3.4). The check + re-signing
+        // run off the main actor, like the converter's packaging.
+        let sanitizeResult = await Task.detached(priority: .userInitiated) { () -> (suffix: String, sanitized: Bool) in
+            guard RafiSignStandaloneSanitizer.needsSanitizing(appURL: stagedAppURL) else {
+                return ("", false)
+            }
+            do {
+                let dropped = try RafiSignStandaloneSanitizer.sanitizeAppBundle(at: stagedAppURL)
+                return (", sanitize=ok(dropped \(dropped) keys)", true)
+            } catch {
+                return (", sanitize=failed-fallback", false)
+            }
+        }.value
+
         // The handoff file: the original IPA when nothing changed,
         // otherwise a repackaged build of the staged bundle.
         let handoffURL: URL
-        if stripSucceeded == nil, case .file(let original) = request.payload {
+        if stripSucceeded == nil, !sanitizeResult.sanitized, case .file(let original) = request.payload {
             handoffURL = original
         } else {
             do {
@@ -938,7 +959,7 @@ final class RafiSignInstallSession: ObservableObject, Identifiable {
                 for: bundleID)
         }
         RafiSignHistory.record(kind: "install", outcome: "ok",
-                               detail: "\(bundleID): real (standalone) install handed off, scan=\(scan?.verdictToken ?? "none")\(stripRecordSuffix)")
+                               detail: "\(bundleID): real (standalone) install handed off, scan=\(scan?.verdictToken ?? "none")\(stripRecordSuffix)\(sanitizeResult.suffix)")
         setLineState(index: lines.count - 1, state: .done)
 
         LCUtils.openSideStore(urlStr: handoffURL.absoluteString)

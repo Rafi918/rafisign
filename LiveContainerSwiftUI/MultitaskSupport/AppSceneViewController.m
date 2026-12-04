@@ -16,12 +16,15 @@
 #include <signal.h> // SIGTERM/SIGKILL for -terminate below
 #include <errno.h> // errno, for the round-3 presenter guard's probe diagnosis below
 
-@interface AppSceneViewController()
+@interface AppSceneViewController() <FBSceneObserver>
 @property int resizeDebounceToken;
 @property CFTimeInterval lastResizeRequestTime;
 @property CGPoint normalizedOrigin;
 @property bool isNativeWindow;
 @property NSUUID* identifier;
+// RafiSign 2.5.2: YES while registered as an FBScene observer for
+// guest client-settings updates (see rsObserveGuestClientSettings).
+@property(nonatomic) bool rsObservingGuestClientSettings;
 @end
 
 @interface AppSceneViewController()
@@ -239,7 +242,14 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
     [AppSceneViewController rsClearDeathCauseForBundleId:bundleId];
     self.scaleRatio = 1.0;
     self.isAppTerminationCleanUpCalled = false;
-    self.isNativeWindow = [NSUserDefaults.lcSharedDefaults integerForKey:@"LCMultitaskMode" ] == 1;
+    // RafiSign 2.5.2: a one-shot launch-mode choice from the
+    // apps-list chooser — recorded in MultitaskManager's registry
+    // by LCUtils before it branched — wins over the global
+    // default for this launch only. The global is never written
+    // from a launch, and the registry entry is cleared by
+    // appTerminationCleanUp.
+    NSNumber *rsLaunchNativeSceneChoice = [MultitaskManager launchNativeSceneChoiceWithContainer:dataUUID];
+    self.isNativeWindow = rsLaunchNativeSceneChoice ? rsLaunchNativeSceneChoice.boolValue : ([NSUserDefaults.lcSharedDefaults integerForKey:@"LCMultitaskMode"] == 1);
     
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -661,11 +671,57 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
     self.contentView.layer.position = CGPointMake(0, 0);
     
     [self.view.window.windowScene _registerSettingsDiffActionArray:@[self] forKey:self.sceneID];
+    // RafiSign 2.5.2: start consuming the guest's own orientation
+    // requests (its client settings) — both roads have a live
+    // presenter and scene here.
+    [self rsObserveGuestClientSettings];
     // RafiSign playkill round-3 fix (item 1): launch-stage beacon —
     // presenter setup completed; the launch sequence is done.
     // Round-5 step 1: carries the attempt's dataUUID, like the
     // "pid" and "presenter-entry" stamps above.
     [RafiSignLaunchBeaconRecorder markWithStage:@"presenter-done" dataUUID:self.dataUUID];
+}
+
+// RafiSign 2.5.2: guest-initiated orientation requests. A guest's
+// player asking for landscape (its fullscreen button) writes the
+// request into the scene's CLIENT settings; until now nothing
+// consumed them after creation — the creation seed in
+// setUpAppPresenter was the only client-settings write in this
+// file, so the request died there (2.5.2 investigation §2.2).
+// Observe the scene's client settings and hand the requested
+// orientation to the delegate, which owns orientation policy
+// (the native-road Coordinator). Registration is guarded: on a
+// system whose FBScene has no addObserver:, observation silently
+// never happens and device-orientation forwarding is unaffected.
+- (void)rsObserveGuestClientSettings {
+    if(self.rsObservingGuestClientSettings) {
+        return;
+    }
+    FBScene *scene = self.presenter.scene;
+    if(!scene || ![scene respondsToSelector:@selector(addObserver:)]) {
+        return;
+    }
+    [scene addObserver:self];
+    self.rsObservingGuestClientSettings = YES;
+}
+
+- (void)scene:(FBScene *)scene didUpdateClientSettings:(FBSSceneClientSettingsDiff *)diff {
+    if(!self.isNativeWindow) {
+        return;
+    }
+    // Read the request synchronously (client settings are
+    // immutable snapshots); observer delivery is not documented
+    // as main-queue, and the delegate drives UIKit, so hop before
+    // handing it over.
+    UIInterfaceOrientation requested = scene.clientSettings.interfaceOrientation;
+    if(requested == UIInterfaceOrientationUnknown) {
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if(self.isAppRunning && [self.delegate respondsToSelector:@selector(appSceneVC:guestDidRequestInterfaceOrientation:)]) {
+            [self.delegate appSceneVC:self guestDidRequestInterfaceOrientation:requested];
+        }
+    });
 }
 
 - (void)terminate {
@@ -789,6 +845,15 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
         return;
     }
     _sceneResourcesDestroyed = true;
+    // RafiSign 2.5.2: stop observing the guest's client settings
+    // before the scene and presenter are torn down below.
+    if(self.rsObservingGuestClientSettings) {
+        self.rsObservingGuestClientSettings = NO;
+        FBScene *rsScene = self.presenter.scene;
+        if(rsScene && [rsScene respondsToSelector:@selector(removeObserver:)]) {
+            [rsScene removeObserver:self];
+        }
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
         if(self.sceneID) {
             [[PrivClass(FBSceneManager) sharedInstance] destroyScene:self.sceneID withTransitionContext:nil];
@@ -824,6 +889,12 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
         return;
     }
     _isAppTerminationCleanUpCalled = true;
+    // RafiSign 2.5.2: the launch-mode choice that selected this
+    // guest's road (MultitaskManager's registry, read in init)
+    // dies with the guest — a later launch of the same container
+    // starts from the global default unless the chooser speaks
+    // again.
+    [MultitaskManager clearLaunchNativeSceneChoiceWithContainer:self.dataUUID];
     [self rsDestroySceneResources];
     [self rsFireExitDelegateIfNeeded];
 }

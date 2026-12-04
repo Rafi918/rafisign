@@ -152,6 +152,30 @@ extern const UIApplication *UIApp;
 - (UIApplicationSceneSettings*)settings;
 @end
 
+// RafiSign 2.5.2: guest client-settings observation. FBScene
+// notifies registered observers when the CLIENT (the guest)
+// updates its client settings — the channel a guest's own
+// orientation request (e.g. its player's fullscreen button) takes:
+// the requested orientation lands in the scene's client settings.
+// UIApplicationSceneClientSettings is declared minimally here (the
+// full class lives in the other target's private header); only the
+// orientation read is needed.
+@class FBSSceneClientSettingsDiff;
+@interface UIApplicationSceneClientSettings (RafiSignClientSettings)
+- (UIInterfaceOrientation)interfaceOrientation;
+@end
+
+@protocol FBSceneObserver <NSObject>
+@optional
+- (void)scene:(FBScene *)scene didUpdateClientSettings:(FBSSceneClientSettingsDiff *)diff;
+@end
+
+@interface FBScene (RafiSignClientSettings)
+- (UIApplicationSceneClientSettings *)clientSettings;
+- (void)addObserver:(id<FBSceneObserver>)observer;
+- (void)removeObserver:(id<FBSceneObserver>)observer;
+@end
+
 @interface UIMutableApplicationSceneSettings(Multitask)
 @property(nonatomic, assign, readwrite) BOOL canShowAlerts;
 @property(nonatomic, assign, readwrite) NSUInteger deactivationReasons;

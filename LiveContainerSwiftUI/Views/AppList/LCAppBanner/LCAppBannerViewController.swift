@@ -107,12 +107,47 @@ final class LCAppBannerViewController: UIViewController, UIContextMenuInteractio
             }
         }
 
+        // RafiSign 2.5.2: launch-mode chooser. A plain ▶ tap on an
+        // app that would launch in multitask mode asks HOW first —
+        // native scene (شاشة كاملة) or virtual windows (النوافذ) —
+        // and the choice rides this one launch as a one-shot (see
+        // LCAppModel.runApp's nativeScene); it never rewrites the
+        // global multitask-mode setting. Classic-only apps keep the
+        // direct launch below, and an already-running guest never
+        // reaches here — the bring-forward above returns first.
+        // (shouldLaunchInMultitaskMode is itself false before
+        // iOS 16, so the multitask road is gated by construction.)
+        if configuration.model.appInfo.defaultClassicMode == 0,
+           configuration.model.shouldLaunchInMultitaskMode {
+            presentLaunchModeChooser()
+            return
+        }
+
         Task { [weak self] in
             await self?.runApp()
         }
     }
 
-    private func runApp(multitask: Bool? = nil) async {
+    private func presentLaunchModeChooser() {
+        let alert = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
+        alert.addAction(UIAlertAction(title: "شاشة كاملة", style: .default) { [weak self] _ in
+            Task { [weak self] in
+                await self?.runApp(nativeScene: true)
+            }
+        })
+        alert.addAction(UIAlertAction(title: "النوافذ", style: .default) { [weak self] _ in
+            Task { [weak self] in
+                await self?.runApp(nativeScene: false)
+            }
+        })
+        if let popover = alert.popoverPresentationController {
+            popover.sourceView = bannerView.runControl
+            popover.sourceRect = bannerView.runControl.bounds
+        }
+        present(alert, animated: true)
+    }
+
+    private func runApp(multitask: Bool? = nil, nativeScene: Bool? = nil) async {
         if configuration.model.appInfo.isLocked && !DataManager.shared.model.isHiddenAppUnlocked {
             do {
                 if !(try await LCUtils.authenticateUser()) {
@@ -125,7 +160,7 @@ final class LCAppBannerViewController: UIViewController, UIContextMenuInteractio
         }
 
         do {
-            try await configuration.model.runApp(multitask: multitask)
+            try await configuration.model.runApp(multitask: multitask, nativeScene: nativeScene)
         } catch {
             showError(error.localizedDescription)
         }

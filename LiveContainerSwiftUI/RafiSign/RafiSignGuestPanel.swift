@@ -484,9 +484,10 @@ enum RafiSignStandaloneConverter {
 
         // The packaging copies a full app bundle — keep it off the
         // main actor so the panel stays alive while it runs.
-        let ipaURL = try await Task.detached(priority: .userInitiated) {
+        let packaged = try await Task.detached(priority: .userInitiated) {
             try package(appURL: appURL)
         }.value
+        let ipaURL = packaged.ipaURL
 
         let bookmark = try ipaURL.bookmarkData(
             options: URL.BookmarkCreationOptions(rawValue: 1 << 11),
@@ -495,7 +496,7 @@ enum RafiSignStandaloneConverter {
         LCUtils.appGroupUserDefault.set(bookmark, forKey: "LCLaunchExtensionFileBookmark")
         RafiSignStandaloneLedger.record(bundleID: installID, name: name, icon: icon)
         RafiSignHistory.record(kind: "install", outcome: "ok",
-                               detail: "\(installID): real (standalone) install handed off, converted from the RafiSign guest")
+                               detail: "\(installID): real (standalone) install handed off, converted from the RafiSign guest\(packaged.sanitizeSuffix)")
         LCUtils.openSideStore(urlStr: ipaURL.absoluteString)
     }
 
@@ -507,7 +508,7 @@ enum RafiSignStandaloneConverter {
     /// The guest's own folder is never touched. The .ipa lands in
     /// the temp directory (the sheet's handoff files live there
     /// too; the installer consumes the bookmark immediately).
-    private static func package(appURL: URL) throws -> URL {
+    private static func package(appURL: URL) throws -> (ipaURL: URL, sanitizeSuffix: String) {
         let fm = FileManager.default
         let work = fm.temporaryDirectory.appendingPathComponent("RafiSignConvert-\(UUID().uuidString)", isDirectory: true)
         let payloadDir = work.appendingPathComponent("Payload", isDirectory: true)
@@ -515,6 +516,24 @@ enum RafiSignStandaloneConverter {
         let stagedApp = payloadDir.appendingPathComponent(appURL.lastPathComponent)
         try fm.copyItem(at: appURL, to: stagedApp)
         try? fm.removeItem(at: stagedApp.appendingPathComponent("LCAppInfo.plist"))
+
+        // 2.5.2 standalone sanitizer (fix252-standalone.md §3.3):
+        // the staged copy is what the installer will register with
+        // Apple, so a garbage entitlement set is rewritten to the
+        // free-team whitelist before archiving. The guest's own
+        // folder is never touched — this runs on the staged copy
+        // only. A clean set keeps the byte-identical handoff; a
+        // sanitizer failure falls back to the untouched copy and
+        // says so in the history record (§3.4).
+        var sanitizeSuffix = ""
+        if RafiSignStandaloneSanitizer.needsSanitizing(appURL: stagedApp) {
+            do {
+                let dropped = try RafiSignStandaloneSanitizer.sanitizeAppBundle(at: stagedApp)
+                sanitizeSuffix = ", sanitize=ok(dropped \(dropped) keys)"
+            } catch {
+                sanitizeSuffix = ", sanitize=failed-fallback"
+            }
+        }
 
         guard let archiverClass = NSClassFromString("PKZipArchiver") as? NSObject.Type else {
             throw ConversionError.archiverUnavailable
@@ -528,7 +547,7 @@ enum RafiSignStandaloneConverter {
         let ipaURL = fm.temporaryDirectory.appendingPathComponent("RafiSignStandalone-\(UUID().uuidString).ipa")
         try data.write(to: ipaURL, options: .atomic)
         try? fm.removeItem(at: work)
-        return ipaURL
+        return (ipaURL, sanitizeSuffix)
     }
 }
 

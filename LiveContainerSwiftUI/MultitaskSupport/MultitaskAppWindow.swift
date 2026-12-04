@@ -192,34 +192,105 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
             forwardOrientation()
         }
 
-        /// Asks this guest's own window scene to rotate, then re-sends
-        /// the frame through the existing swap logic in
-        /// updateFrameWithSettingsBlock. The per-app orientation lock
-        /// (LCOrientationLock, previously dead in multitask mode
-        /// because the guest-side hooks skip LiveProcess) is honoured
-        /// here, host-side: Landscape forces landscape, Portrait
-        /// never rotates, Disabled follows the device.
+        /// RafiSign 2.5.2: the guest itself asked for an orientation
+        /// — its own fullscreen button, arriving through the
+        /// scene's client settings (see AppSceneViewController's
+        /// FBScene observer). The request becomes the target of the
+        /// same push forwardOrientation() makes, still bounded by
+        /// the per-app orientation lock.
+        func appSceneVC(_ vc: AppSceneViewController!, guestDidRequestInterfaceOrientation orientation: UIInterfaceOrientation) {
+            forwardOrientation(guestRequested: orientation)
+        }
+
+        /// Forwards an orientation to this guest. The per-app
+        /// orientation lock (LCOrientationLock, previously dead in
+        /// multitask mode because the guest-side hooks skip
+        /// LiveProcess) is honoured here, host-side: Landscape
+        /// forces landscape, Portrait never rotates, Disabled
+        /// follows the device — or, for a guest-initiated request,
+        /// the guest.
         func forwardOrientation() {
+            forwardOrientation(guestRequested: nil)
+        }
+
+        private func forwardOrientation(guestRequested: UIInterfaceOrientation?) {
             guard let vc = appSceneVC, vc.isAppRunning, !vc.isDetached,
                   let windowScene = vc.view.window?.windowScene else { return }
             let lock = MultitaskRelaunchManager.lookupAppModelOnMainThread(bundleId: bundleId)?.appInfo.orientationLock ?? .Disabled
             let target: UIInterfaceOrientationMask
-            switch lock {
-            case .Landscape:
-                target = .landscape
-            case .Portrait:
-                target = .portrait
-            default:
-                let device = UIDevice.current.orientation
-                guard device.isLandscape || device.isPortrait else { return }
-                target = device.isLandscape ? .landscape : .portrait
-            }
-            if windowScene.interfaceOrientation.isLandscape != (target == .landscape) {
-                windowScene.requestGeometryUpdate(UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: target)) { error in
-                    print("[RafiSign] geometry update failed: \(error)")
+            let targetOrientation: UIInterfaceOrientation
+            if let guestRequested, guestRequested != .unknown {
+                switch lock {
+                case .Landscape:
+                    target = .landscape
+                    targetOrientation = .landscapeRight
+                case .Portrait:
+                    target = .portrait
+                    targetOrientation = .portrait
+                default:
+                    target = guestRequested.isLandscape ? .landscape : .portrait
+                    targetOrientation = guestRequested
+                }
+            } else {
+                switch lock {
+                case .Landscape:
+                    target = .landscape
+                case .Portrait:
+                    target = .portrait
+                default:
+                    let device = UIDevice.current.orientation
+                    guard device.isLandscape || device.isPortrait else { return }
+                    target = device.isLandscape ? .landscape : .portrait
+                }
+                if target == .landscape {
+                    // UIDeviceOrientation.landscapeLeft is the
+                    // interface's landscapeRight (the device turns
+                    // one way, the interface the other); with the
+                    // device flat or portrait (a lock-forced
+                    // landscape) the fallback is landscapeLeft.
+                    targetOrientation = UIDevice.current.orientation == .landscapeLeft ? .landscapeRight : .landscapeLeft
+                } else {
+                    targetOrientation = .portrait
                 }
             }
-            vc.updateFrame { _ in }
+            // RafiSign 2.5.2: the driver is now a DIRECT push of the
+            // target into the guest's FBScene settings — the same
+            // updateSettings push appSceneVCWillActivateScene makes
+            // — because the geometry request below does not rotate
+            // a SwiftUI WindowGroup scene on iPhone (investigation
+            // §2.1: the request was issued for two releases while
+            // the scene stayed portrait, and its failure was
+            // print-only). The frame is normalized from the view's
+            // size, so the push is right whether or not the host
+            // scene has already rotated. The old trailing
+            // updateFrame re-send is gone: it re-derives
+            // interfaceOrientation from the host scene — still
+            // portrait exactly when it matters — and would have
+            // undone this push.
+            vc.updateSettings { settings in
+                guard let settings else { return }
+                settings.deviceOrientation = UIDevice.current.orientation
+                settings.setInterfaceOrientation(targetOrientation)
+                let viewSize = vc.view.frame.size
+                let longSide = max(viewSize.width, viewSize.height)
+                let shortSide = min(viewSize.width, viewSize.height)
+                if targetOrientation.isLandscape {
+                    settings.setFrame(CGRect(x: 0, y: 0, width: longSide, height: shortSide))
+                } else {
+                    settings.setFrame(CGRect(x: 0, y: 0, width: shortSide, height: longSide))
+                }
+            }
+            // The geometry request stays on as an accelerator only:
+            // when it works, the host scene itself rotates and
+            // everything downstream (status bar, host chrome)
+            // follows. Its failures are recorded now, not printed —
+            // a diagnostic export can finally show them.
+            if windowScene.interfaceOrientation.isLandscape != (target == .landscape) {
+                windowScene.requestGeometryUpdate(UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: target)) { error in
+                    RafiSignHistory.record(kind: "guest-orientation", outcome: "geometry-request-failed",
+                                           detail: "\(self.bundleId): geometry update to \(target == .landscape ? "landscape" : "portrait") failed: \(error.localizedDescription)")
+                }
+            }
         }
     }
 
