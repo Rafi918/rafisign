@@ -8,6 +8,20 @@
 #import "../../LiveContainer/Localization.h"
 #import "utils.h"
 
+// RafiSign 2.5.4 (audit-254 D1): orientation names for the
+// guest-orientation history lines (twin of the helper in
+// AppSceneViewController.m; file-local in both, like the
+// recorders they feed).
+static NSString *rsOrientationName(UIInterfaceOrientation orientation) {
+    switch(orientation) {
+        case UIInterfaceOrientationPortrait: return @"portrait";
+        case UIInterfaceOrientationPortraitUpsideDown: return @"portraitUpsideDown";
+        case UIInterfaceOrientationLandscapeLeft: return @"landscapeLeft";
+        case UIInterfaceOrientationLandscapeRight: return @"landscapeRight";
+        default: return @"unknown";
+    }
+}
+
 @interface DecoratedAppSceneViewController() <UIGestureRecognizerDelegate>
 @property(nonatomic) NSArray* activatedVerticalConstraints;
 @property(nonatomic) NSString* dataUUID;
@@ -274,9 +288,6 @@
 // host's own chrome/status bar, and its failures are recorded
 // in RafiSignHistory (kind: guest-orientation).
 - (void)rsDeviceOrientationDidChange:(NSNotification *)note {
-    if(!self.appSceneVC.isAppRunning || ![self rsIsFrontmostWindow]) {
-        return;
-    }
     UIDeviceOrientation orientation = UIDevice.currentDevice.orientation;
     if(!UIDeviceOrientationIsLandscape(orientation) && !UIDeviceOrientationIsPortrait(orientation)) {
         return;
@@ -292,7 +303,34 @@
     } else {
         target = UIInterfaceOrientationPortrait;
     }
-    [self rsPushOrientationToGuest:target];
+    if(!self.appSceneVC.isAppRunning || ![self rsIsFrontmostWindow]) {
+        // RafiSign 2.5.4 (audit-254 D1): every guard outcome past
+        // the validity check above is recorded — the 2.5.3 export
+        // could not distinguish "never fired" from "fired and
+        // reverted". (The validity check itself stays silent: it
+        // also fires for face-up/face-down, which are not
+        // orientations and would flood the history.)
+        [RafiSignHistoryRecorder recordWithKind:@"guest-orientation" outcome:@"skipped" detail:[NSString stringWithFormat:@"%@: device rotation to %@ not pushed (%@)", self.appSceneVC.bundleId, rsOrientationName(target), self.appSceneVC.isAppRunning ? @"window is not frontmost" : @"guest is not running"]];
+        return;
+    }
+    // RafiSign 2.5.4 (audit-254 F2): the direct push fires ONLY
+    // for maximized windows — the substituted-fullscreen case is
+    // born maximized, and a maximized guest owns the whole
+    // screen, so a pushed landscape is its real geometry. A
+    // windowed («النوافذ») window stays a portrait floating
+    // rectangle on the host; pushing a landscape interface
+    // orientation and a transposed frame into its guest
+    // rendered landscape content clipped inside that portrait
+    // box. The guest-request trigger was already scoped to the
+    // substituted case (the FBScene observer forwards only for
+    // native-intent launches); the two triggers now agree.
+    // Windowed windows fall through to the accelerator alone —
+    // exactly their pre-2.5.3 behaviour.
+    if(self.isMaximized) {
+        [self rsPushOrientationToGuest:target];
+    } else {
+        [RafiSignHistoryRecorder recordWithKind:@"guest-orientation" outcome:@"skipped" detail:[NSString stringWithFormat:@"%@: device rotation to %@ not pushed (windowed window — accelerator only, as before 2.5.3)", self.appSceneVC.bundleId, rsOrientationName(target)]];
+    }
     // Accelerator only (see the 2.5.3 note above): when it
     // works, the host scene itself rotates and the status bar /
     // host chrome follow. The push no longer depends on it.
@@ -307,8 +345,12 @@
     UIInterfaceOrientationMask mask = wantsLandscape ? UIInterfaceOrientationMaskLandscape : UIInterfaceOrientationMaskPortrait;
     UIWindowSceneGeometryPreferencesIOS *prefs = [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:mask];
     NSString *bundleId = self.appSceneVC.bundleId;
+    // RafiSign 2.5.4 (audit-254 F2): the failure record's tail
+    // must not claim a direct push that the maximized gate
+    // withheld — the note now follows the gate.
+    NSString *rsPushNote = self.isMaximized ? @"the direct settings push already delivered the orientation" : @"windowed window: no direct push (accelerator only)";
     [windowScene requestGeometryUpdateWithPreferences:prefs errorHandler:^(NSError * _Nonnull error) {
-        [RafiSignHistoryRecorder recordWithKind:@"guest-orientation" outcome:@"failed" detail:[NSString stringWithFormat:@"%@: host-scene geometry request failed (%@ %ld: %@); the direct settings push already delivered the orientation", bundleId, error.domain, (long)error.code, error.localizedDescription]];
+        [RafiSignHistoryRecorder recordWithKind:@"guest-orientation" outcome:@"failed" detail:[NSString stringWithFormat:@"%@: host-scene geometry request failed (%@ %ld: %@); %@", bundleId, error.domain, (long)error.code, error.localizedDescription, rsPushNote]];
         NSLog(@"[RafiSign] virtual-window geometry update failed: %@", error);
     }];
 }
@@ -325,11 +367,20 @@
 // this device class. Rides updateSettingsWithBlock, so the PiP
 // suspension of scene updates is inherited unchanged.
 - (void)rsPushOrientationToGuest:(UIInterfaceOrientation)target {
+    NSString *bundleId = self.appSceneVC.bundleId;
     if(!self.appSceneVC.isAppRunning) {
+        // RafiSign 2.5.4 (audit-254 D1): record the refusal — a
+        // push that never happened must not be indistinguishable
+        // from one that landed.
+        [RafiSignHistoryRecorder recordWithKind:@"guest-orientation" outcome:@"skipped" detail:[NSString stringWithFormat:@"%@: orientation push to %@ skipped (guest not running)", bundleId, rsOrientationName(target)]];
         return;
     }
     UIMutableApplicationSceneSettings *currentSettings = [self.appSceneVC.presenter.scene.settings mutableCopy];
     if(currentSettings && currentSettings.interfaceOrientation == target) {
+        // RafiSign 2.5.4 (audit-254 D1): the de-dup decision is
+        // recorded too — on the next device test, "already there"
+        // and "never attempted" must read differently.
+        [RafiSignHistoryRecorder recordWithKind:@"guest-orientation" outcome:@"deduped" detail:[NSString stringWithFormat:@"%@: orientation push to %@ skipped (scene already reports it)", bundleId, rsOrientationName(target)]];
         return;
     }
     [self.appSceneVC updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
@@ -348,6 +399,14 @@
             settings.frame = CGRectMake(0, 0, newFrame.size.width, newFrame.size.height);
         }
     }];
+    // RafiSign 2.5.4 (audit-254 D1): the committed read-back —
+    // what the scene reports AFTER the block. Target and
+    // read-back disagreeing in an export is the signature of a
+    // dropped push (e.g. the PiP suspension inside
+    // updateSettingsWithBlock, which swallows the block whole);
+    // agreeing is the proof of delivery the 2.5.3 export lacked.
+    UIInterfaceOrientation committed = self.appSceneVC.presenter.scene.settings.interfaceOrientation;
+    [RafiSignHistoryRecorder recordWithKind:@"guest-orientation" outcome:@"pushed" detail:[NSString stringWithFormat:@"%@: pushed %@; scene read-back %@", bundleId, rsOrientationName(target), rsOrientationName(committed)]];
 }
 
 - (void)setupDecoratedView {

@@ -26,9 +26,14 @@
 //                                     whose install never landed —
 //                                     the 2.5.1 phantom-YouTube case)
 //    confirmed + no longer installed → pruned (deleted outside)
-//  Only CONFIRMED entries count against the quota or may be
-//  presented as «مثبّت كتطبيق حقيقي»; pending entries are shown
-//  as handed-off-awaiting-install and hold no slot.
+//  Only CONFIRMED entries may be presented as «مثبّت كتطبيق
+//  حقيقي». Against the quota, confirmed entries count — and,
+//  since 2.5.4 (audit-254 F3), so do pending entries handed off
+//  during the CURRENT session: their installs may still land, so
+//  the room they will take is already spoken for. Pending
+//  entries from earlier sessions hold no slot (their installs
+//  had a full session to land; until reconcile confirms one it
+//  is not counted — the phantom case is unchanged).
 //
 //  Migration: entries written before 2.5.3 carry no state field
 //  and load as PENDING, so the first reconcile after the update
@@ -104,10 +109,26 @@ enum RafiSignStandaloneLedger {
 
     /// Slots used against Apple's quota: RafiSign itself always
     /// holds the first one (F0's hard pin states the same fact for
-    /// routing; this is the quota side of it). Only CONFIRMED
-    /// installs hold a slot — a pending handoff has installed
-    /// nothing yet and must not eat the user's quota.
-    static var usedSlots: Int { 1 + confirmedEntries().count }
+    /// routing; this is the quota side of it). CONFIRMED installs
+    /// hold a slot. So do PENDING handoffs made during THIS
+    /// session (2.5.4, audit-254 F3): a this-session handoff may
+    /// still land, so while it is in flight the room it will take
+    /// is already spoken for. Counting it is what stops two or
+    /// three same-session conversions from sailing past the quota
+    /// gate together and failing silently inside the installer —
+    /// the counter must never promise room Apple will refuse.
+    /// The same term covers the install-over case: re-recording a
+    /// confirmed app returns it to pending with a refreshed
+    /// (this-session) date, so its still-installed copy keeps
+    /// holding its slot while the new install is in flight
+    /// instead of freeing a phantom slot for a different app.
+    /// A pending entry from an EARLIER session still holds no
+    /// slot: its install had a full session to land, so until
+    /// reconcile confirms it, it is not counted.
+    static var usedSlots: Int {
+        1 + confirmedEntries().count
+            + pendingEntries().filter { $0.installedAt >= sessionStart }.count
+    }
     static var remainingSlots: Int { max(0, quota - usedSlots) }
     static var isFull: Bool { remainingSlots == 0 }
 
@@ -216,56 +237,109 @@ enum RafiSignStandaloneLedger {
     /// cannot see even that, its answers are not trusted this run
     /// and the ledger is left exactly as it was. Likewise, a
     /// channel failure mid-pass aborts the pass with nothing
-    /// persisted and nothing recorded.
+    /// persisted. Since 2.5.4 (audit-254 F4) every pass — full,
+    /// no-op, or aborted — records ONE `reconcile-checked` line
+    /// carrying the canary result and the per-entry verdicts (or
+    /// the early-exit reason): the 2.5.3 device evidence showed a
+    /// first-launch pass that no-oped silently, and a verification
+    /// pass that cannot be seen doing nothing is indistinguishable
+    /// from one that never ran.
     @discardableResult
     static func reconcile() -> Bool {
         let sessionStart = Self.sessionStart
         let all = entries()
-        guard !all.isEmpty else { return false }
-        guard let selfID = Bundle.main.bundleIdentifier,
-              let selfInstalled = systemReportsInstalled(selfID),
-              selfInstalled else { return false }
+        guard !all.isEmpty else {
+            RafiSignHistory.record(kind: "standalone-ledger", outcome: "reconcile-checked",
+                                   detail: "canary=skipped (ledger empty); no entries to verify")
+            return false
+        }
+        guard let selfID = Bundle.main.bundleIdentifier else {
+            RafiSignHistory.record(kind: "standalone-ledger", outcome: "reconcile-checked",
+                                   detail: "canary=unknown (host bundle id unavailable); ledger left unchanged")
+            return false
+        }
+        let canary = systemReportsInstalled(selfID)
+        guard let selfInstalled = canary, selfInstalled else {
+            RafiSignHistory.record(kind: "standalone-ledger", outcome: "reconcile-checked",
+                                   detail: canary == nil
+                                       ? "canary=unknown (workspace channel unavailable) for \(selfID); ledger left unchanged"
+                                       : "canary=failed (workspace reports the host itself not installed) for \(selfID); ledger left unchanged")
+            return false
+        }
 
         var kept: [Entry] = []
         var prunedIDs: [String] = []
         var events: [(outcome: String, bundleID: String)] = []
+        var verdicts: [String] = []
         var changed = false
 
         for entry in all {
-            guard let installed = systemReportsInstalled(entry.bundleID) else { return false }
+            guard let installed = systemReportsInstalled(entry.bundleID) else {
+                // Mid-pass channel failure: abort with nothing
+                // persisted (the safety shape above) — but the
+                // pass, and the verdicts reached before it, are
+                // on the record (2.5.4, F4).
+                RafiSignHistory.record(kind: "standalone-ledger", outcome: "reconcile-checked",
+                                       detail: "canary=ok; aborted at \(entry.bundleID) (channel unknown mid-pass); nothing persisted; verdicts so far: \(verdicts.isEmpty ? "none" : verdicts.joined(separator: "; "))")
+                return false
+            }
             switch entry.state {
             case .pending where installed:
                 var confirmed = entry
                 confirmed.state = .confirmed
                 kept.append(confirmed)
                 events.append((outcome: "confirmed", bundleID: entry.bundleID))
+                verdicts.append("\(entry.bundleID): confirmed")
                 changed = true
             case .pending where entry.installedAt < sessionStart:
                 // Handed off in an earlier session and still not
                 // installed: the install never landed. Prune.
                 prunedIDs.append(entry.bundleID)
                 events.append((outcome: "pruned", bundleID: entry.bundleID))
+                verdicts.append("\(entry.bundleID): pruned (pending, not installed, earlier session)")
                 changed = true
             case .confirmed where !installed:
                 // Was verified installed, now gone: deleted
                 // outside RafiSign. Prune.
                 prunedIDs.append(entry.bundleID)
                 events.append((outcome: "pruned", bundleID: entry.bundleID))
+                verdicts.append("\(entry.bundleID): pruned (confirmed, no longer installed)")
                 changed = true
             default:
                 kept.append(entry)
+                verdicts.append(entry.state == .pending
+                    ? "\(entry.bundleID): skipped (pending, not installed yet, handed off this session)"
+                    : "\(entry.bundleID): skipped (confirmed, still installed)")
             }
         }
 
-        guard changed else { return false }
-        save(kept)
-        for bundleID in prunedIDs {
-            try? FileManager.default.removeItem(at: iconURL(for: bundleID))
+        if changed {
+            save(kept)
+            for bundleID in prunedIDs {
+                try? FileManager.default.removeItem(at: iconURL(for: bundleID))
+            }
+            for event in events {
+                RafiSignHistory.record(kind: "standalone-ledger", outcome: event.outcome,
+                                       detail: event.bundleID)
+            }
         }
-        for event in events {
-            RafiSignHistory.record(kind: "standalone-ledger", outcome: event.outcome,
-                                   detail: event.bundleID)
+        RafiSignHistory.record(kind: "standalone-ledger", outcome: "reconcile-checked",
+                               detail: "canary=ok; \(verdicts.joined(separator: "; "))")
+        return changed
+    }
+
+    /// 2.5.4 (audit-254 F4): the ledger as the diagnostic export
+    /// prints it — bundleID, state and installedAt per entry —
+    /// so an export shows what the ledger held even when a
+    /// reconcile pass no-ops, the gap the 2.5.3 export had (it
+    /// printed no standalone state at all).
+    static func exportLines() -> [String] {
+        let all = entries()
+        guard !all.isEmpty else { return ["standalone-ledger: none"] }
+        var lines = ["standalone-ledger: \(all.count) entries, used \(usedSlots) of \(quota)"]
+        for entry in all {
+            lines.append("  standalone \(entry.bundleID): state=\(entry.state.rawValue) installedAt=\(entry.installedAt.ISO8601Format())")
         }
-        return true
+        return lines
     }
 }

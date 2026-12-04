@@ -16,6 +16,20 @@
 #include <signal.h> // SIGTERM/SIGKILL for -terminate below
 #include <errno.h> // errno, for the round-3 presenter guard's probe diagnosis below
 
+// RafiSign 2.5.4 (audit-254 D1): orientation names for the
+// guest-orientation history lines — the export must say which
+// orientation a push or re-push carried, in words a reader can
+// compare across lines, not bare enum numbers.
+static NSString *rsOrientationName(UIInterfaceOrientation orientation) {
+    switch(orientation) {
+        case UIInterfaceOrientationPortrait: return @"portrait";
+        case UIInterfaceOrientationPortraitUpsideDown: return @"portraitUpsideDown";
+        case UIInterfaceOrientationLandscapeLeft: return @"landscapeLeft";
+        case UIInterfaceOrientationLandscapeRight: return @"landscapeRight";
+        default: return @"unknown";
+    }
+}
+
 @interface AppSceneViewController() <FBSceneObserver>
 @property int resizeDebounceToken;
 @property CFTimeInterval lastResizeRequestTime;
@@ -699,10 +713,17 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
     }
     FBScene *scene = self.presenter.scene;
     if(!scene || ![scene respondsToSelector:@selector(addObserver:)]) {
+        // RafiSign 2.5.4 (audit-254 D1): this failure used to be
+        // silent, which made the guest-request trigger unprovable
+        // on device — the export could not distinguish "the guest
+        // never asked" from "the observer never registered".
+        // Record which half failed.
+        [RafiSignHistoryRecorder recordWithKind:@"guest-orientation" outcome:@"observer-unavailable" detail:[NSString stringWithFormat:@"%@: guest client-settings observer NOT registered (%@); the guest's own orientation requests will not be forwarded", self.bundleId, scene ? @"FBScene has no addObserver:" : @"no scene"]];
         return;
     }
     [scene addObserver:self];
     self.rsObservingGuestClientSettings = YES;
+    [RafiSignHistoryRecorder recordWithKind:@"guest-orientation" outcome:@"observer-registered" detail:[NSString stringWithFormat:@"%@: guest client-settings observer registered; the guest's own orientation requests will be forwarded", self.bundleId]];
 }
 
 - (void)scene:(FBScene *)scene didUpdateClientSettings:(FBSSceneClientSettingsDiff *)diff {
@@ -719,6 +740,12 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
     }
     dispatch_async(dispatch_get_main_queue(), ^{
         if(self.isAppRunning && [self.delegate respondsToSelector:@selector(appSceneVC:guestDidRequestInterfaceOrientation:)]) {
+            // RafiSign 2.5.4 (audit-254 D1): record each forwarded
+            // guest request — paired with the push line the
+            // delegate's push records, the export can now show
+            // the whole chain (request -> push -> read-back)
+            // instead of none of it.
+            [RafiSignHistoryRecorder recordWithKind:@"guest-orientation" outcome:@"guest-request" detail:[NSString stringWithFormat:@"%@: guest requested %@; forwarding to the window delegate", self.bundleId, rsOrientationName(requested)]];
             [self.delegate appSceneVC:self guestDidRequestInterfaceOrientation:requested];
         }
     });
@@ -768,7 +795,41 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
         }
         [self updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
             settings.deviceOrientation = UIDevice.currentDevice.orientation;
-            settings.interfaceOrientation = self.view.window.windowScene.interfaceOrientation;
+            // RafiSign 2.5.4 (audit-254 F1): the orientation term
+            // comes from the SCENE's own current settings, never
+            // from the host window scene. The host scene on iPhone
+            // is permanently portrait, so the old term reverted
+            // every landscape the 2.5.3 direct push delivered on
+            // the very next layout pass — and the born-maximized
+            // window guarantees one within seconds (the chrome
+            // auto-hide at ~3 s, and every tap that reveals the
+            // chrome). The native road disarmed this same trap in
+            // 2.5.2 by REMOVING the re-send from the Coordinator's
+            // forwardOrientation (MultitaskAppWindow.swift: "would
+            // have undone this push"); the re-send cannot be
+            // removed here — the decorated road's live resize
+            // rides this method's frame term — so it re-sends
+            // the guest's OWN orientation instead: a pushed
+            // landscape survives, and a guest that never rotated
+            // keeps the orientation it already has. The host
+            // value survives only as the no-scene fallback: before
+            // a presenter exists there is no push to protect and
+            // the old behaviour is the only one available. The
+            // frame transposition below reads the same term, so
+            // frame and orientation now agree.
+            UIInterfaceOrientation rsSceneOrientation = self.presenter.scene.settings.interfaceOrientation;
+            UIInterfaceOrientation rsNewOrientation = rsSceneOrientation != UIInterfaceOrientationUnknown
+                ? rsSceneOrientation
+                : self.view.window.windowScene.interfaceOrientation;
+            if(rsNewOrientation != settings.interfaceOrientation) {
+                // RafiSign 2.5.4 (audit-254 D1): an orientation
+                // CHANGE through this re-push is recorded as it
+                // happens, so an overwrite is visible in the
+                // export instead of inferred. Same-value re-sends
+                // — the steady state after F1 — stay silent.
+                [RafiSignHistoryRecorder recordWithKind:@"guest-orientation" outcome:@"repush" detail:[NSString stringWithFormat:@"%@: layout re-push changes orientation %@ -> %@", self.bundleId, rsOrientationName(settings.interfaceOrientation), rsOrientationName(rsNewOrientation)]];
+            }
+            settings.interfaceOrientation = rsNewOrientation;
             CGRect frame = self.view.frame;
             if(!self.usesHostingControllerAPI) {
                 frame.size.width /= self.scaleRatio;

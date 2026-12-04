@@ -122,6 +122,12 @@ enum RafiSignDiagnostic {
         // restoration list — which guests the last generation
         // ended with, unrestored (session shape only).
         lines.append("restoration: \(RafiSignMultitaskCaps.restorationSummary())")
+        // RafiSign 2.5.4 (audit-254 F4): the standalone ledger,
+        // dumped beside the restoration line — bundleID, state
+        // and handoff date per entry. The 2.5.3 export printed
+        // no standalone state at all, so it could not show
+        // whether an entry existed, let alone its verdict.
+        lines.append(contentsOf: RafiSignStandaloneLedger.exportLines())
         // Playkill round-3 fix (item 1): the launch-stage beacon —
         // the last stage the most recent launch reached before it
         // either completed or the host died trying (see

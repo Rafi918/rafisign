@@ -339,6 +339,27 @@ enum RafiSignMultitaskCaps {
                                    detail: "generation start: \(alive.count) guest(s) provably alive; kept on stage, no death recorded")
         }
         restorationList = dead
+        if !dead.isEmpty {
+            // RafiSign 2.5.4 (audit-254 D2): name the guests the
+            // restoration list now holds, on BOTH death paths
+            // (charged and app-change). The 2.5.3 export showed a
+            // restoration record in its header but no line saying
+            // restoration was ever armed, so "offered" and "never
+            // armed" were indistinguishable. Restoration stays
+            // MANUAL (the apps-list card) in 2.5.4: auto-consuming
+            // the list at launch would have to run LCAppModel
+            // .runApp from the launch pass — before the SwiftUI
+            // scene and the dock's window-hosting view exist for
+            // the guest windows to attach to — and would consume
+            // the list in the same launch that writes it,
+            // removing the user's «تجاهل» choice; the card's
+            // relaunch path also bypasses the auto-relaunch bound
+            // (2 per 10 min per app, MultitaskRelaunchManager)
+            // that any automatic relaunch must answer to. See
+            // fix254-impl.md §D2.
+            RafiSignHistory.record(kind: "multitask", outcome: "info",
+                                   detail: "restoration armed: \(dead.map(\.bundleID).joined(separator: ",")) await the apps-list card (manual relaunch)")
+        }
         guard !dead.isEmpty else {
             let streak = UserDefaults.standard.integer(forKey: cleanStreakKey) + 1
             if streak >= cleanStreakForStepUp && adjustment < 0 {

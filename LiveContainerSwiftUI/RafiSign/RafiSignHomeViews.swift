@@ -314,6 +314,9 @@ struct RafiSignStatusHeader: View {
 /// death (round-5 §6.5).
 struct RafiSignRestorationCard: View {
     @State private var entries: [RafiSignMultitaskCaps.StageEntry] = []
+    // RafiSign 2.5.4 (audit-254 D2): the "card shown" record
+    // fires once per card lifetime, not on every appearance.
+    @State private var loggedShown = false
 
     var body: some View {
         Group {
@@ -328,6 +331,13 @@ struct RafiSignRestorationCard: View {
                     HStack {
                         Button("افتحهم") { relaunch() }
                         Button("تجاهل", role: .cancel) {
+                            // RafiSign 2.5.4 (audit-254 D2): a
+                            // dismissal consumes the offer too —
+                            // record it, so the export separates
+                            // "offered and declined" from "never
+                            // offered".
+                            RafiSignHistory.record(kind: "multitask", outcome: "info",
+                                                   detail: "restoration dismissed: \(entries.map(\.bundleID).joined(separator: ",")) left unrestored")
                             RafiSignMultitaskCaps.clearRestorationList()
                             entries = []
                         }
@@ -339,7 +349,20 @@ struct RafiSignRestorationCard: View {
                 .cornerRadius(8)
             }
         }
-        .onAppear { entries = RafiSignMultitaskCaps.restorationList }
+        .onAppear {
+            entries = RafiSignMultitaskCaps.restorationList
+            // RafiSign 2.5.4 (audit-254 D2): record the offer
+            // itself — paired with beginGeneration's "restoration
+            // armed" line and the consumption records in
+            // relaunch()/the dismiss action, the next export can
+            // follow an offer from armed to shown to consumed (or
+            // stranded at any step).
+            if !entries.isEmpty && !loggedShown {
+                loggedShown = true
+                RafiSignHistory.record(kind: "multitask", outcome: "info",
+                                       detail: "restoration card shown: \(entries.map(\.bundleID).joined(separator: ","))")
+            }
+        }
     }
 
     private func displayName(for entry: RafiSignMultitaskCaps.StageEntry) -> String {
@@ -348,6 +371,12 @@ struct RafiSignRestorationCard: View {
 
     private func relaunch() {
         let toRelaunch = entries
+        // RafiSign 2.5.4 (audit-254 D2): record the consumption
+        // before the list is cleared — after this line the offer
+        // no longer exists anywhere, and the record is the only
+        // proof it was taken.
+        RafiSignHistory.record(kind: "multitask", outcome: "info",
+                               detail: "restoration consumed: relaunching \(toRelaunch.map(\.bundleID).joined(separator: ",")) from the apps-list card")
         RafiSignMultitaskCaps.clearRestorationList()
         entries = []
         for entry in toRelaunch {
