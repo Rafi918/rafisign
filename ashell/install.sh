@@ -17,8 +17,8 @@
 # the same file comes from jsDelivr; every copy is checked against SHA256 by
 # the Python below, before anything in it runs. SIBOOT_NO_START=1 installs
 # without starting it.
-SHA256=d4152b81f78e0cff14fdbcb1bee399291847cc513e3cc50d74ed232806e89f10
-VERSION=2.5.3
+SHA256=e0bfe9cc0e4540eca3cd4613e02c8931cb4b0b1dc1b5133cf55d62b0b854f11c
+VERSION=2.5.4
 BRANCH=main
 FILE=ashell/bin/siboot.zip
 BASES="${SIBOOT_BASE:-https://raw.githubusercontent.com/Rafi918/rafisign/$BRANCH https://cdn.jsdelivr.net/gh/Rafi918/rafisign@$BRANCH https://fastly.jsdelivr.net/gh/Rafi918/rafisign@$BRANCH https://gcore.jsdelivr.net/gh/Rafi918/rafisign@$BRANCH}"
