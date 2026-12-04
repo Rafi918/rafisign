@@ -198,7 +198,7 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
         /// FBScene observer). The request becomes the target of the
         /// same push forwardOrientation() makes, still bounded by
         /// the per-app orientation lock.
-        func appSceneVC(_ vc: AppSceneViewController!, guestDidRequestInterfaceOrientation orientation: UIInterfaceOrientation) {
+        func appSceneVC(_ vc: AppSceneViewController!, guestDidRequest orientation: UIInterfaceOrientation) {
             forwardOrientation(guestRequested: orientation)
         }
 
