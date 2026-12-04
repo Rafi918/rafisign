@@ -139,10 +139,18 @@ struct RafiSignHistoryEntry {
     var outcome: String       // ok, failed, refused, info
     var errorClass: String?   // RafiSignErrorClass raw value when outcome == failed
     var detail: String        // short, credential-free
+    /// 2.5.5 (audit-255 C2): how many consecutive identical records
+    /// this entry stands for. record() folds a repeat of the newest
+    /// entry into it instead of appending, so one repeating source
+    /// can no longer evict every other fact from the store (or from
+    /// the export's latest-40 window). Pre-2.5.5 entries carry no
+    /// "repeat" key and read as 1.
+    var repeatCount: Int = 1
 
     var dict: [String: Any] {
         var d: [String: Any] = ["ts": ts.timeIntervalSince1970, "kind": kind, "outcome": outcome, "detail": detail]
         if let errorClass { d["errorClass"] = errorClass }
+        if repeatCount > 1 { d["repeat"] = repeatCount }
         return d
     }
 
@@ -156,6 +164,7 @@ struct RafiSignHistoryEntry {
         self.ts = Date(timeIntervalSince1970: ts)
         self.kind = kind; self.outcome = outcome; self.detail = detail
         self.errorClass = dict["errorClass"] as? String
+        self.repeatCount = dict["repeat"] as? Int ?? 1
     }
 }
 
@@ -172,10 +181,39 @@ enum RafiSignHistory {
         return raw.compactMap(RafiSignHistoryEntry.init(dict:))
     }
 
+    /// 2.5.5 (audit-255 C2): kinds a counter reads are NEVER
+    /// folded. The refresh budget counts individual refresh-attempt
+    /// entries (automatedAttemptsToday / classIsStopped below) —
+    /// merging two failed attempts into one entry would silently
+    /// halve the counted attempts and weaken the account-lock stop
+    /// rules. Coalescing is for diagnostic kinds only; this set is
+    /// the explicit opt-out.
+    private static let coalescingExcludedKinds: Set<String> = ["refresh-attempt"]
+
     static func record(kind: String, outcome: String, errorClass: RafiSignErrorClass? = nil, detail: String) {
         recordLock.lock()
         defer { recordLock.unlock() }
         var entries = UserDefaults.standard.array(forKey: key) as? [[String: Any]] ?? []
+        // 2.5.5 (audit-255 C2): fold a consecutive identical record
+        // into the newest entry (repeat count + fresh timestamp)
+        // instead of appending. On the 2.5.4 device test, ~15
+        // identical guest-request/deduped pairs plus five identical
+        // canary lines evicted every other fact from the export's
+        // latest-40 window; a run of duplicates now costs exactly
+        // one entry, however long it runs.
+        if !coalescingExcludedKinds.contains(kind),
+           let last = entries.last,
+           (last["kind"] as? String) == kind,
+           (last["outcome"] as? String) == outcome,
+           (last["errorClass"] as? String) == errorClass?.rawValue,
+           (last["detail"] as? String) == detail {
+            var folded = last
+            folded["ts"] = Date().timeIntervalSince1970
+            folded["repeat"] = (last["repeat"] as? Int ?? 1) + 1
+            entries[entries.count - 1] = folded
+            UserDefaults.standard.set(entries, forKey: key)
+            return
+        }
         let entry = RafiSignHistoryEntry(kind: kind, outcome: outcome, errorClass: errorClass?.rawValue, detail: detail)
         entries.append(entry.dict)
         if entries.count > maxEntries { entries.removeFirst(entries.count - maxEntries) }

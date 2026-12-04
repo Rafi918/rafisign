@@ -352,6 +352,14 @@ struct LCAppSettingsView: View {
                     } label: {
                         Text("lc.apppSettings.orientationLock".loc)
                     }
+                } footer: {
+                    // RafiSign 2.5.5 (audit-255 C3): the lock is
+                    // the lever that makes a video guest fill the
+                    // screen inside windows — say so where the
+                    // choice is made, only while it is off.
+                    if model.uiOrientationLock == .Disabled {
+                        Text("إذا تريد فيديو هذا التطبيق يملأ الشاشة داخل النوافذ، اختر «أفقي» هنا")
+                    }
                 }
             }
             

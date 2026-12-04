@@ -290,8 +290,20 @@ struct RafiSignGuestPanel: View {
             } else if pendingStandalone {
                 // 2.5.3: a handoff is not an install — the pending
                 // entry claims nothing and holds no slot.
-                Text("انسلّم للمثبّت — بانتظار إتمام التثبيت")
+                // 2.5.5 (audit-255 A): while the verification
+                // channel is unavailable, the caption stops
+                // promising an automatic confirmation and the
+                // manual confirm is offered right here.
+                Text(RafiSignStandaloneLedger.channelHealth == .unavailable
+                     ? "انسلّم للمثبّت — التحقق التلقائي متعذّر على هذا الجهاز؛ إذا تثبّت عندك على الشاشة الرئيسية، أكّده"
+                     : "انسلّم للمثبّت — بانتظار إتمام التثبيت")
                     .font(.footnote).foregroundStyle(.secondary)
+                if RafiSignStandaloneLedger.channelHealth == .unavailable {
+                    Button("أكّد التثبيت") {
+                        RafiSignStandaloneLedger.confirmManually(bundleID: standaloneBundleID)
+                        refreshToken += 1
+                    }
+                }
             }
             if convertBusy {
                 HStack(spacing: 8) {
@@ -307,7 +319,9 @@ struct RafiSignGuestPanel: View {
         } message: {
             // Stated BEFORE anything starts (A3-2): the standalone
             // is a fresh install — its data does not travel.
-            Text("راح ينثبّت كتطبيق حقيقي على شاشتك الرئيسية وينحسب من حصّة التطبيقات الحقيقية. بياناته ما تنتقل — يبدي من الصفر، ونسخته داخل رافي ساين تبقى مثل ما هي.")
+            // 2.5.5 (audit-255 B fix 3): and it ships without the
+            // app's extensions — stated here, before the tap.
+            Text("راح ينثبّت كتطبيق حقيقي على شاشتك الرئيسية وينحسب من حصّة التطبيقات الحقيقية. بياناته ما تنتقل — يبدي من الصفر، ونسخته داخل رافي ساين تبقى مثل ما هي. النسخة المستقلة تنثبّت بدون إضافات التطبيق (الودجت والمشاركة وسيري).")
         }
         .alert("تعذّر التحويل", isPresented: Binding(
             get: { convertError != nil },
@@ -479,11 +493,13 @@ enum RafiSignStandaloneConverter {
         case noBundle
         case archiverUnavailable
         case repackageFailed
+        case sanitizeLeak
 
         var errorDescription: String? {
             switch self {
             case .noBundle: return "ما لكينا ملفات التطبيق حتى نحوّله"
             case .archiverUnavailable, .repackageFailed: return "تعذّر تجهيز ملف التثبيت"
+            case .sanitizeLeak: return "التحويل توقّف — بقايا صلاحيات ما نگدر ننقّيها من النسخة"
             }
         }
     }
@@ -543,6 +559,21 @@ enum RafiSignStandaloneConverter {
         try fm.copyItem(at: appURL, to: stagedApp)
         try? fm.removeItem(at: stagedApp.appendingPathComponent("LCAppInfo.plist"))
 
+        // 2.5.5 (audit-255 B fix 3): the staged copy ships WITHOUT
+        // its PlugIns. Extension points request capabilities even
+        // with perfectly clean entitlement blobs — this bundle's
+        // Intents extension derives a Siri request from its mere
+        // presence — and upstream LC's own bundle-archiving code
+        // deletes PlugIns wholesale for this class of reason
+        // (LCUtils.m:528). The guest's own folder is never
+        // touched; the confirm dialog says the standalone ships
+        // without extensions (widgets/share/Siri).
+        var sanitizeSuffix = ""
+        if fm.fileExists(atPath: stagedApp.appendingPathComponent("PlugIns").path) {
+            try? fm.removeItem(at: stagedApp.appendingPathComponent("PlugIns"))
+            sanitizeSuffix += ", plugins=stripped"
+        }
+
         // 2.5.2 standalone sanitizer (fix252-standalone.md §3.3):
         // the staged copy is what the installer will register with
         // Apple, so a garbage entitlement set is rewritten to the
@@ -551,14 +582,30 @@ enum RafiSignStandaloneConverter {
         // only. A clean set keeps the byte-identical handoff; a
         // sanitizer failure falls back to the untouched copy and
         // says so in the history record (§3.4).
-        var sanitizeSuffix = ""
+        // 2.5.5 (audit-255 B): the sanitizer is fail-closed now —
+        // it reads the DER slot as well as the XML one, treats
+        // unreadable as dirty, and CONSTRUCTS the replacement
+        // from the whitelist; the suffix carries the per-bundle
+        // strip summary (verify-what-you-ship, fix 4).
         if RafiSignStandaloneSanitizer.needsSanitizing(appURL: stagedApp) {
             do {
-                let dropped = try RafiSignStandaloneSanitizer.sanitizeAppBundle(at: stagedApp)
-                sanitizeSuffix = ", sanitize=ok(dropped \(dropped) keys)"
+                let report = try RafiSignStandaloneSanitizer.sanitizeAppBundle(at: stagedApp)
+                sanitizeSuffix += report.historySuffix
             } catch {
-                sanitizeSuffix = ", sanitize=failed-fallback"
+                sanitizeSuffix += ", sanitize=failed-fallback"
             }
+        }
+
+        // 2.5.5 (audit-255 B fix 4): verify what we ship. Re-read
+        // the staged bundle as the installer will see it; any
+        // surviving non-whitelisted key (or a set that still
+        // cannot be certified) refuses the handoff HERE, on the
+        // record — not at Apple's portal as error -1.
+        let leaks = RafiSignStandaloneSanitizer.verifyLeaks(appURL: stagedApp)
+        if !leaks.isEmpty {
+            RafiSignHistory.record(kind: "install", outcome: "refused",
+                                   detail: "\(appURL.lastPathComponent): standalone handoff refused — sanitize=leak(\(leaks.joined(separator: "; ")))\(sanitizeSuffix)")
+            throw ConversionError.sanitizeLeak
         }
 
         guard let archiverClass = NSClassFromString("PKZipArchiver") as? NSObject.Type else {

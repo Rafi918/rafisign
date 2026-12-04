@@ -396,10 +396,13 @@ struct RafiSignRestorationCard: View {
 /// (which also deletes the entry's stored icon, so no orphaned
 /// icon files). Since 2.5.3 the reconcile (launch + this
 /// section's own appear) prunes phantoms and deleted apps by
-/// itself; this surface remains the user's manual override, and
-/// because the sheet's quota counter reads the ledger live (no
+/// itself WHEN the verification channel is healthy; since 2.5.5
+/// (audit-255 A) the channel is entitlement-gated on this device
+/// class, so pending rows here carry the manual path instead —
+/// «أكّد التثبيت» on the user's own word, «شيل» as the override —
+/// and because the sheet's quota counter reads the ledger live (no
 /// cached copy), the count is truthful again the moment an entry
-/// is removed. Shown only while entries exist.
+/// is confirmed or removed. Shown only while entries exist.
 struct RafiSignRealAppsSection: View {
     @State private var entries: [RafiSignStandaloneLedger.Entry] = []
 
@@ -428,11 +431,31 @@ struct RafiSignRealAppsSection: View {
                                     // listed for transparency, labelled
                                     // as what it is — never as a real
                                     // install.
-                                    Text("انسلّم للمثبّت — بانتظار إتمام التثبيت")
+                                    // 2.5.5 (audit-255 A): while the
+                                    // verification channel is
+                                    // unavailable the caption stops
+                                    // promising an automatic
+                                    // confirmation that cannot come,
+                                    // and points at the manual path.
+                                    Text(RafiSignStandaloneLedger.channelHealth == .unavailable
+                                         ? "انسلّم للمثبّت — التحقق التلقائي متعذّر على هذا الجهاز؛ إذا تثبّت عندك على الشاشة الرئيسية، أكّده من هنا"
+                                         : "انسلّم للمثبّت — بانتظار إتمام التثبيت")
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                             }
                             Spacer()
+                            if entry.state == .pending {
+                                // 2.5.5 (audit-255 A): the manual
+                                // confirm — the user's own word that
+                                // the install landed; the entry then
+                                // counts exactly like a
+                                // system-confirmed one.
+                                Button("أكّد التثبيت") {
+                                    RafiSignStandaloneLedger.confirmManually(bundleID: entry.bundleID)
+                                    entries = RafiSignStandaloneLedger.entries()
+                                }
+                                .font(.subheadline)
+                            }
                             Button("شيل") {
                                 RafiSignStandaloneLedger.remove(bundleID: entry.bundleID)
                                 entries = RafiSignStandaloneLedger.entries()

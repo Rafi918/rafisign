@@ -111,7 +111,7 @@ struct RafiSignInstallRequest {
 struct RafiSignInstallErrorState: Identifiable {
     let id = UUID()
     enum Kind {
-        case unreadable, notAnApp, certExpired, tunnelDown, signingFailed, downloadFailed, lowStorage
+        case unreadable, notAnApp, certExpired, tunnelDown, signingFailed, downloadFailed, lowStorage, sanitizeLeak
     }
     var kind: Kind
 
@@ -124,6 +124,7 @@ struct RafiSignInstallErrorState: Identifiable {
         case .signingFailed: return "التوقيع ما كمل"
         case .downloadFailed: return "التنزيل ما كمل"
         case .lowStorage: return "ماكو مساحة كافية"
+        case .sanitizeLeak: return "التنقية ما كملت"
         }
     }
 
@@ -136,6 +137,7 @@ struct RafiSignInstallErrorState: Identifiable {
         case .signingFailed: return ["التطبيق ما تثبّت — ما بقى منه شي بالقائمة"]
         case .downloadFailed: return ["تأكد من النت وحاول مرة ثانية"]
         case .lowStorage: return ["الجهاز يحتاج مساحة فاضية حتى يثبّت التطبيق"]
+        case .sanitizeLeak: return ["التطبيق يحمل صلاحيات ما تنقبل عند أبل — التثبيت توقّف قبل ما يبدي حتى ما يفشل بنص الطريق"]
         }
     }
 
@@ -905,22 +907,52 @@ final class RafiSignInstallSession: ObservableObject, Identifiable {
         // exactly; a sanitizer failure falls back to today's
         // handoff and is recorded (§3.4). The check + re-signing
         // run off the main actor, like the converter's packaging.
-        let sanitizeResult = await Task.detached(priority: .userInitiated) { () -> (suffix: String, sanitized: Bool) in
-            guard RafiSignStandaloneSanitizer.needsSanitizing(appURL: stagedAppURL) else {
-                return ("", false)
+        // 2.5.5 (audit-255 B): the staged copy's PlugIns are
+        // stripped first (extension points request capabilities
+        // with no entitlement at all — fix 3), the sanitizer is
+        // fail-closed (DER slot read, unreadable = dirty,
+        // whitelist CONSTRUCTED, group/keychain values dropped),
+        // and the staged bundle is verified before anything is
+        // handed off (fix 4). The strip runs on the staged copy
+        // only — the user's original file is never touched, and
+        // stripping forces the repackaged handoff below.
+        let sanitizeResult = await Task.detached(priority: .userInitiated) { () -> (suffix: String, sanitized: Bool, pluginsStripped: Bool, leaks: [String]) in
+            var suffix = ""
+            var pluginsStripped = false
+            let plugInsURL = stagedAppURL.appendingPathComponent("PlugIns")
+            if FileManager.default.fileExists(atPath: plugInsURL.path) {
+                try? FileManager.default.removeItem(at: plugInsURL)
+                pluginsStripped = true
+                suffix += ", plugins=stripped"
             }
-            do {
-                let dropped = try RafiSignStandaloneSanitizer.sanitizeAppBundle(at: stagedAppURL)
-                return (", sanitize=ok(dropped \(dropped) keys)", true)
-            } catch {
-                return (", sanitize=failed-fallback", false)
+            var sanitized = false
+            if RafiSignStandaloneSanitizer.needsSanitizing(appURL: stagedAppURL) {
+                do {
+                    let report = try RafiSignStandaloneSanitizer.sanitizeAppBundle(at: stagedAppURL)
+                    suffix += report.historySuffix
+                    sanitized = true
+                } catch {
+                    suffix += ", sanitize=failed-fallback"
+                }
             }
+            let leaks = RafiSignStandaloneSanitizer.verifyLeaks(appURL: stagedAppURL)
+            return (suffix, sanitized, pluginsStripped, leaks)
         }.value
+
+        // 2.5.5 (audit-255 B fix 4): verify what we ship — any
+        // surviving non-whitelisted key refuses the handoff here
+        // instead of failing at Apple's portal as error -1.
+        if !sanitizeResult.leaks.isEmpty {
+            RafiSignHistory.record(kind: "install", outcome: "refused",
+                                   detail: "\(bundleID): standalone handoff refused — sanitize=leak(\(sanitizeResult.leaks.joined(separator: "; ")))\(sanitizeResult.suffix)")
+            fail(with: .sanitizeLeak)
+            return
+        }
 
         // The handoff file: the original IPA when nothing changed,
         // otherwise a repackaged build of the staged bundle.
         let handoffURL: URL
-        if stripSucceeded == nil, !sanitizeResult.sanitized, case .file(let original) = request.payload {
+        if stripSucceeded == nil, !sanitizeResult.sanitized, !sanitizeResult.pluginsStripped, case .file(let original) = request.payload {
             handoffURL = original
         } else {
             do {
@@ -1330,7 +1362,8 @@ struct RafiSignInstallSheetView: View {
                         type: .real,
                         title: "تطبيق حقيقي",
                         lines: ["ينزل على شاشتك الرئيسية باسمه وصورته الأصلية",
-                                "ياخذ خانة وحدة من حصّة أبل"],
+                                "ياخذ خانة وحدة من حصّة أبل",
+                                "ينثبّت بدون إضافات التطبيق (الودجت والمشاركة وسيري)"],
                         disabled: session.quotaFull,
                         disabledNote: session.quotaFull ? "الحصّة مليانة — احذف تطبيق حقيقي أول، أو اختار داخل رافي ساين" : nil)
                     typeRow(

@@ -573,3 +573,137 @@ NSString* getExecutableEntitlementXML(NSString* path) {
     });
     return ans;
 }
+
+// RafiSign 2.5.5 (audit-255 B): DER entitlement key reading.
+// The DER plist encoding is the restricted ASN.1 form ZSign's own
+// encoder in this tree produces (ZSign/signing.cpp _DER): the top
+// level is a SET (0x31) of SEQUENCE (0x30) entries, each holding a
+// UTF8String (0x0c) key followed by one value TLV. Only the keys
+// are extracted — values are never interpreted — and every length
+// is bounds-checked against its enclosing structure. ANY
+// structural anomaly fails the whole read: the caller treats the
+// set as present-but-unreadable and sanitizes fail-closed, so a
+// parser miss can only ever cause an unnecessary re-sign, never
+// a dirty binary certified clean.
+static bool rsDERReadLength(const uint8_t* bytes, size_t limit, size_t* cursor, size_t* outLength) {
+    if(*cursor >= limit) {
+        return false;
+    }
+    uint8_t first = bytes[*cursor];
+    *cursor += 1;
+    if(first < 0x80) {
+        *outLength = first;
+        return true;
+    }
+    uint8_t count = first & 0x7f;
+    // count == 0 is the indefinite form, which is not valid DER;
+    // more than 4 length bytes cannot describe a blob this size.
+    if(count == 0 || count > 4 || *cursor + count > limit) {
+        return false;
+    }
+    size_t value = 0;
+    for(uint8_t i = 0; i < count; i++) {
+        value = (value << 8) | bytes[*cursor];
+        *cursor += 1;
+    }
+    *outLength = value;
+    return true;
+}
+
+static bool rsDERReadHeader(const uint8_t* bytes, size_t limit, size_t* cursor, uint8_t expectedTag, size_t* outContentLength) {
+    if(*cursor >= limit || bytes[*cursor] != expectedTag) {
+        return false;
+    }
+    *cursor += 1;
+    return rsDERReadLength(bytes, limit, cursor, outContentLength);
+}
+
+// Returns the key array for one DER blob (magic + length header
+// included in blobLength), or nil on any structural anomaly.
+static NSArray<NSString*>* rsDEREntitlementKeysInBlob(const uint8_t* blobBytes, size_t blobLength) {
+    if(blobLength < 8) {
+        return nil;
+    }
+    const uint8_t* der = blobBytes + 8;
+    size_t derLength = blobLength - 8;
+    size_t cursor = 0;
+    size_t setLength = 0;
+    if(!rsDERReadHeader(der, derLength, &cursor, 0x31, &setLength)) {
+        return nil;
+    }
+    if(setLength > derLength - cursor) {
+        return nil;
+    }
+    size_t setEnd = cursor + setLength;
+    NSMutableArray<NSString*>* keys = [NSMutableArray array];
+    while(cursor < setEnd) {
+        size_t entryLength = 0;
+        if(!rsDERReadHeader(der, setEnd, &cursor, 0x30, &entryLength)) {
+            return nil;
+        }
+        if(entryLength > setEnd - cursor) {
+            return nil;
+        }
+        size_t entryEnd = cursor + entryLength;
+        size_t keyLength = 0;
+        if(!rsDERReadHeader(der, entryEnd, &cursor, 0x0c, &keyLength)) {
+            return nil;
+        }
+        if(keyLength > entryEnd - cursor) {
+            return nil;
+        }
+        NSString* key = [[NSString alloc] initWithBytes:der + cursor length:keyLength encoding:NSUTF8StringEncoding];
+        if(!key) {
+            return nil;
+        }
+        [keys addObject:key];
+        cursor = entryEnd;
+    }
+    return cursor == setEnd ? keys : nil;
+}
+
+NSArray<NSString*>* getExecutableDEREntitlementKeys(NSString* path) {
+    __block BOOL foundSlot = NO;
+    __block BOOL unreadable = NO;
+    __block NSMutableArray<NSString*>* unionKeys = [NSMutableArray array];
+    LCParseMachO(path.UTF8String, true, ^(const char *path, struct mach_header_64 *header, int fd, void *filePtr) {
+        struct code_signature_command* codeSignCommand = findSignatureCommand(header);
+        if(!codeSignCommand) {
+            return;
+        }
+        struct ui_CS_SuperBlob* blob = (void*)header + codeSignCommand->dataoff;
+        if(blob->magic != OSSwapInt32(0xfade0cc0)) {
+            return;
+        }
+        struct ui_CS_BlobIndex* nowIndex = (void*)blob + sizeof(struct ui_CS_SuperBlob);
+        for(int i = 0; i < OSSwapInt32(blob->count); i++) {
+            if(OSSwapInt32(nowIndex->type) == 7) {
+                foundSlot = YES;
+                struct ui_CS_blob* derBlob = (void*)blob + OSSwapInt32(nowIndex->offset);
+                if(derBlob->magic != OSSwapInt32(0xfade7172)) {
+                    unreadable = YES;
+                    return;
+                }
+                NSArray<NSString*>* sliceKeys = rsDEREntitlementKeysInBlob((const uint8_t*)derBlob, OSSwapInt32(derBlob->length));
+                if(!sliceKeys) {
+                    unreadable = YES;
+                    return;
+                }
+                for(NSString* key in sliceKeys) {
+                    if(![unionKeys containsObject:key]) {
+                        [unionKeys addObject:key];
+                    }
+                }
+            }
+            nowIndex = (void*)nowIndex + sizeof(struct ui_CS_BlobIndex);
+        }
+    });
+    if(unreadable) {
+        // The sentinel: a DER slot exists but could not be read
+        // (see the header contract). A single marker element —
+        // never a valid entitlement key — keeps "present but
+        // unreadable" distinct from a readable empty dict (@[]).
+        return @[@"[LC] DER entitlement blob unreadable."];
+    }
+    return foundSlot ? unionKeys : nil;
+}

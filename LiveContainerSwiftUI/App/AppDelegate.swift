@@ -2,8 +2,65 @@ import UIKit
 import SwiftUI
 import Intents
 
+/// RafiSign 2.5.5 (audit-255 C3 spike): the host scene's runtime
+/// orientation policy. The host UI is portrait in normal use, so
+/// the desired mask starts at .portrait; while a maximized guest
+/// window owns a rotation session (a video guest's fullscreen),
+/// the decorated road sets the mask to the guest's target and
+/// bumps `generation`, then invalidates the root controller's
+/// supported orientations and issues the scene geometry request.
+/// The generation tags every request so a denial or read-back
+/// belonging to a superseded request is recognizable in the
+/// diagnostic history. Read by the app delegate's
+/// application(_:supportedInterfaceOrientationsFor:) — iPhone
+/// only; iPad keeps the Info.plist mask verbatim (see below).
+@objc final class RafiSignHostRotationPolicy: NSObject {
+    @objc static var desiredMask: UIInterfaceOrientationMask = .portrait
+    @objc static var generation: Int = 0
+}
+
 @objc class AppDelegate: UIResponder, UIApplicationDelegate {
-        
+
+    /// RafiSign 2.5.5 (audit-255 C3 spike): the app-level half of
+    /// the host-rotation mechanism. Before 2.5.5 NO
+    /// supportedInterfaceOrientations override existed anywhere
+    /// in host code, so the host scene's effective mask was
+    /// whatever the SwiftUI scene policy produced — empirically
+    /// portrait-locked on iPhone for two releases (the recorded
+    /// geometry-request failures in fix253 trace H2). On iPhone
+    /// this returns the rotation policy's desired mask (portrait
+    /// unless a guest rotation session owns the scene); on iPad
+    /// it returns exactly the mask the Info.plist declares, so
+    /// iPad behaviour is unchanged by the spike.
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        guard UIDevice.current.userInterfaceIdiom == .phone else {
+            return Self.plistOrientationMask
+        }
+        return RafiSignHostRotationPolicy.desiredMask
+    }
+
+    /// The Info.plist orientation mask for the current idiom,
+    /// rebuilt from the declared strings — the pre-2.5.5 iPad
+    /// behaviour, preserved verbatim.
+    private static let plistOrientationMask: UIInterfaceOrientationMask = {
+        let key = UIDevice.current.userInterfaceIdiom == .pad
+            ? "UISupportedInterfaceOrientations~ipad" : "UISupportedInterfaceOrientations"
+        let names = (Bundle.main.infoDictionary?[key] as? [String])
+            ?? (Bundle.main.infoDictionary?["UISupportedInterfaceOrientations"] as? [String])
+            ?? []
+        var mask: UIInterfaceOrientationMask = []
+        for name in names {
+            switch name {
+            case "UIInterfaceOrientationPortrait": mask.insert(.portrait)
+            case "UIInterfaceOrientationPortraitUpsideDown": mask.insert(.portraitUpsideDown)
+            case "UIInterfaceOrientationLandscapeLeft": mask.insert(.landscapeLeft)
+            case "UIInterfaceOrientationLandscapeRight": mask.insert(.landscapeRight)
+            default: break
+            }
+        }
+        return mask.isEmpty ? .all : mask
+    }()
+    
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? ) -> Bool {
         application.shortcutItems = nil
         UserDefaults.standard.removeObject(forKey: "LCNeedToAcquireJIT")

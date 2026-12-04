@@ -6,6 +6,8 @@
 #import "PiPManager.h"
 #import "VirtualWindowsHostView.h"
 #import "../../LiveContainer/Localization.h"
+#import "../../LiveContainer/LCSharedUtils.h"
+#import "LCAppInfo.h"
 #import "utils.h"
 
 // RafiSign 2.5.4 (audit-254 D1): orientation names for the
@@ -142,6 +144,17 @@ static NSString *rsOrientationName(UIInterfaceOrientation orientation) {
 
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self name:UIDeviceOrientationDidChangeNotification object:nil];
+    // RafiSign 2.5.5 (audit-255 C3): a closing window hands the
+    // host scene back its portrait policy — the widened mask was
+    // this window's rotation session, and it must not outlive
+    // it. (No geometry request here: if the scene is landscape
+    // it returns on the system's own terms once the mask is
+    // portrait again; the export's host-rotation-actual lines
+    // from the session remain the evidence.)
+    if(RafiSignHostRotationPolicy.desiredMask != UIInterfaceOrientationMaskPortrait) {
+        RafiSignHostRotationPolicy.desiredMask = UIInterfaceOrientationMaskPortrait;
+        RafiSignHostRotationPolicy.generation = RafiSignHostRotationPolicy.generation + 1;
+    }
 }
 
 // RafiSign 2.5.1 (W4): the window menu, rebuilt whenever the
@@ -255,6 +268,127 @@ static NSString *rsOrientationName(UIInterfaceOrientation orientation) {
     return !self.view.hidden && self.view.superview.subviews.lastObject == self.view;
 }
 
+// RafiSign 2.5.5 (audit-255 C3): this guest's per-app orientation
+// lock (LCOrientationLock), read from the guest's own
+// LCAppInfo.plist — the same store LCAppInfo's getter reads,
+// resolved the same way the native Coordinator's matcher
+// resolves it (DataManager matches on relativeBundlePath, and
+// the transport bundleId this controller holds IS the
+// relativeBundlePath). Read directly from the plist instead of
+// instantiating LCAppInfo: the init migrates and can WRITE the
+// guest's Info.plist, a side effect a rotation callback must not
+// have. Missing file/key = Disabled, exactly LCAppInfo's default.
+- (LCOrientationLock)rsGuestOrientationLock {
+    NSString *bundleId = self.appSceneVC.bundleId;
+    if(!bundleId) {
+        return Disabled;
+    }
+    NSMutableArray<NSString*> *folders = [NSMutableArray array];
+    NSURL *docURL = [[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].lastObject;
+    if(docURL) {
+        [folders addObject:[docURL URLByAppendingPathComponent:[NSString stringWithFormat:@"Applications/%@", bundleId]].path];
+    }
+    NSURL *groupURL = [LCSharedUtils appGroupPath];
+    if(groupURL) {
+        [folders addObject:[groupURL URLByAppendingPathComponent:[NSString stringWithFormat:@"LiveContainer/Applications/%@", bundleId]].path];
+    }
+    for(NSString *folder in folders) {
+        NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[folder stringByAppendingPathComponent:@"LCAppInfo.plist"]];
+        NSNumber *lock = info[@"LCOrientationLock"];
+        if(lock) {
+            return (LCOrientationLock)lock.intValue;
+        }
+    }
+    return Disabled;
+}
+
+// RafiSign 2.5.5 (audit-255 C3): the Coordinator's lock-bounded
+// target computation (MultitaskAppWindow.swift
+// forwardOrientation), mirrored for the decorated road — the
+// road upstream leaves lock-blind (LiveContainer #1151: multitask
+// does not enforce the orientation lock "due to how it works").
+// Landscape lock forces landscape (a guest request keeps the
+// Coordinator's landscapeRight; a device-derived target keeps
+// its own left/right, with landscapeLeft as the flat/portrait
+// fallback — the Coordinator's exact terms). Portrait lock
+// forces portrait. Disabled passes the request through.
+- (UIInterfaceOrientation)rsLockBoundedTarget:(UIInterfaceOrientation)target guestInitiated:(BOOL)guestInitiated {
+    switch([self rsGuestOrientationLock]) {
+        case Landscape:
+            if(guestInitiated) {
+                return UIInterfaceOrientationLandscapeRight;
+            }
+            return UIInterfaceOrientationIsLandscape(target) ? target : UIInterfaceOrientationLandscapeLeft;
+        case Portrait:
+            return UIInterfaceOrientationPortrait;
+        default:
+            return target;
+    }
+}
+
+// RafiSign 2.5.5 (audit-255 C3): the host-rotation spike (relay
+// panel design, relay-solutions-255 §1). For a MAXIMIZED window,
+// a rotation target is pursued on the HOST scene itself, the
+// direction upstream designed (its layout pass then carries the
+// new host orientation into the guest): set the host's runtime
+// orientation mask (RafiSignHostRotationPolicy, consumed by the
+// app delegate), invalidate the governing controller's supported
+// orientations, then request the scene geometry — generation-
+// tagged, with the denial recorded and the scene's ACTUAL
+// resulting orientation read back into the history, so the next
+// device export shows request / denial / actual instead of the
+// 2.5.3-era NSLog-only failure. For a WINDOWED window the spike
+// does not engage: the pre-2.5.3 accelerator behaviour is kept
+// verbatim (geometry request only) — a floating window must not
+// drag the whole host scene around (audit-254 F2's settlement).
+- (void)rsRequestHostSceneRotationTo:(UIInterfaceOrientation)target {
+    UIWindowScene *windowScene = self.view.window.windowScene;
+    if(!windowScene) {
+        return;
+    }
+    BOOL wantsLandscape = UIInterfaceOrientationIsLandscape(target);
+    if(UIInterfaceOrientationIsLandscape(windowScene.interfaceOrientation) == wantsLandscape) {
+        return;
+    }
+    UIInterfaceOrientationMask mask = wantsLandscape ? UIInterfaceOrientationMaskLandscape : UIInterfaceOrientationMaskPortrait;
+    NSString *bundleId = self.appSceneVC.bundleId;
+    if(!self.isMaximized) {
+        // Windowed: the accelerator exactly as before 2.5.5.
+        UIWindowSceneGeometryPreferencesIOS *prefs = [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:mask];
+        [windowScene requestGeometryUpdateWithPreferences:prefs errorHandler:^(NSError * _Nonnull error) {
+            [RafiSignHistoryRecorder recordWithKind:@"guest-orientation" outcome:@"failed" detail:[NSString stringWithFormat:@"%@: host-scene geometry request failed (%@ %ld: %@); windowed window (accelerator only)", bundleId, error.domain, (long)error.code, error.localizedDescription]];
+            NSLog(@"[RafiSign] virtual-window geometry update failed: %@", error);
+        }];
+        return;
+    }
+    // Maximized: the full spike. The mask is set BEFORE the
+    // request — a request the effective mask forbids is denied
+    // by construction — and the generation tags this request so
+    // its denial/read-back cannot be confused with a later one's.
+    RafiSignHostRotationPolicy.desiredMask = mask;
+    RafiSignHostRotationPolicy.generation = RafiSignHostRotationPolicy.generation + 1;
+    NSInteger generation = RafiSignHostRotationPolicy.generation;
+    [self.view.window.rootViewController setNeedsUpdateOfSupportedInterfaceOrientations];
+    UIWindowSceneGeometryPreferencesIOS *prefs = [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:mask];
+    [RafiSignHistoryRecorder recordWithKind:@"guest-orientation" outcome:@"host-rotation-requested" detail:[NSString stringWithFormat:@"%@: host-scene rotation to %@ requested (generation %ld, mask set + root invalidated before the request)", bundleId, rsOrientationName(target), (long)generation]];
+    [windowScene requestGeometryUpdateWithPreferences:prefs errorHandler:^(NSError * _Nonnull error) {
+        [RafiSignHistoryRecorder recordWithKind:@"guest-orientation" outcome:@"host-rotation-denied" detail:[NSString stringWithFormat:@"%@: host-scene rotation generation %ld denied (%@ %ld: %@); the direct settings push already delivered the orientation to the guest", bundleId, (long)generation, error.domain, (long)error.code, error.localizedDescription]];
+        NSLog(@"[RafiSign] host-scene rotation request failed: %@", error);
+    }];
+    // The geometry API has no success callback; the scene's
+    // actual orientation a beat later is the success evidence.
+    // A superseded generation stays silent — its successor's
+    // read-back is the one that counts.
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if(RafiSignHostRotationPolicy.generation != generation) {
+            return;
+        }
+        UIInterfaceOrientation actual = weakSelf.view.window.windowScene.interfaceOrientation;
+        [RafiSignHistoryRecorder recordWithKind:@"guest-orientation" outcome:@"host-rotation-actual" detail:[NSString stringWithFormat:@"%@: host scene actually reports %@ after generation %ld (wanted %@)", bundleId, rsOrientationName(actual), (long)generation, rsOrientationName(target)]];
+    });
+}
+
 // RafiSign fix wave (F3.2): a virtual window is bounded by the
 // host (main) scene's frame, so rotation has to be requested on
 // that scene — the guest then follows through the existing
@@ -313,6 +447,12 @@ static NSString *rsOrientationName(UIInterfaceOrientation orientation) {
         [RafiSignHistoryRecorder recordWithKind:@"guest-orientation" outcome:@"skipped" detail:[NSString stringWithFormat:@"%@: device rotation to %@ not pushed (%@)", self.appSceneVC.bundleId, rsOrientationName(target), self.appSceneVC.isAppRunning ? @"window is not frontmost" : @"guest is not running"]];
         return;
     }
+    // RafiSign 2.5.5 (audit-255 C3): the guest's per-app
+    // orientation lock bounds the target BEFORE the push and the
+    // host request — the Coordinator's computation, mirrored
+    // (rsLockBoundedTarget:). The guard records above keep the
+    // raw device target, as before.
+    target = [self rsLockBoundedTarget:target guestInitiated:NO];
     // RafiSign 2.5.4 (audit-254 F2): the direct push fires ONLY
     // for maximized windows — the substituted-fullscreen case is
     // born maximized, and a maximized guest owns the whole
@@ -331,28 +471,12 @@ static NSString *rsOrientationName(UIInterfaceOrientation orientation) {
     } else {
         [RafiSignHistoryRecorder recordWithKind:@"guest-orientation" outcome:@"skipped" detail:[NSString stringWithFormat:@"%@: device rotation to %@ not pushed (windowed window — accelerator only, as before 2.5.3)", self.appSceneVC.bundleId, rsOrientationName(target)]];
     }
-    // Accelerator only (see the 2.5.3 note above): when it
-    // works, the host scene itself rotates and the status bar /
-    // host chrome follow. The push no longer depends on it.
-    UIWindowScene *windowScene = self.view.window.windowScene;
-    if(!windowScene) {
-        return;
-    }
-    BOOL wantsLandscape = UIInterfaceOrientationIsLandscape(target);
-    if(UIInterfaceOrientationIsLandscape(windowScene.interfaceOrientation) == wantsLandscape) {
-        return;
-    }
-    UIInterfaceOrientationMask mask = wantsLandscape ? UIInterfaceOrientationMaskLandscape : UIInterfaceOrientationMaskPortrait;
-    UIWindowSceneGeometryPreferencesIOS *prefs = [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:mask];
-    NSString *bundleId = self.appSceneVC.bundleId;
-    // RafiSign 2.5.4 (audit-254 F2): the failure record's tail
-    // must not claim a direct push that the maximized gate
-    // withheld — the note now follows the gate.
-    NSString *rsPushNote = self.isMaximized ? @"the direct settings push already delivered the orientation" : @"windowed window: no direct push (accelerator only)";
-    [windowScene requestGeometryUpdateWithPreferences:prefs errorHandler:^(NSError * _Nonnull error) {
-        [RafiSignHistoryRecorder recordWithKind:@"guest-orientation" outcome:@"failed" detail:[NSString stringWithFormat:@"%@: host-scene geometry request failed (%@ %ld: %@); %@", bundleId, error.domain, (long)error.code, error.localizedDescription, rsPushNote]];
-        NSLog(@"[RafiSign] virtual-window geometry update failed: %@", error);
-    }];
+    // RafiSign 2.5.5 (audit-255 C3): the host-scene request now
+    // runs through the spike (rsRequestHostSceneRotationTo:) —
+    // for a maximized window it first widens the host's runtime
+    // orientation mask and records request/denial/actual; for a
+    // windowed window it is the pre-2.5.5 accelerator verbatim.
+    [self rsRequestHostSceneRotationTo:target];
 }
 
 // RafiSign 2.5.3: push a target interface orientation DIRECTLY
@@ -872,7 +996,17 @@ static NSString *rsOrientationName(UIInterfaceOrientation orientation) {
     if(orientation == UIInterfaceOrientationUnknown) {
         return;
     }
-    [self rsPushOrientationToGuest:orientation];
+    // RafiSign 2.5.5 (audit-255 C3): the guest's per-app
+    // orientation lock bounds the request before it is honoured
+    // — the Coordinator's rule (a landscape lock forces landscape
+    // even when the guest asks portrait, and vice versa) — and
+    // the host scene is asked to follow through the spike, so a
+    // guest-driven rotation can move the host chrome too, not
+    // only the guest's own settings. (Before 2.5.5 this road
+    // pushed the raw request and never asked the host at all.)
+    UIInterfaceOrientation bounded = [self rsLockBoundedTarget:orientation guestInitiated:YES];
+    [self rsPushOrientationToGuest:bounded];
+    [self rsRequestHostSceneRotationTo:bounded];
 }
 
 - (void)appSceneVC:(AppSceneViewController*)vc didUpdateFromSettings:(UIMutableApplicationSceneSettings *)baseSettings transitionContext:(id)newContext lifecycleActionType:(uint32_t)actionType {

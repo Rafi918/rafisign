@@ -39,6 +39,15 @@ static NSString *rsOrientationName(UIInterfaceOrientation orientation) {
 // RafiSign 2.5.2: YES while registered as an FBScene observer for
 // guest client-settings updates (see rsObserveGuestClientSettings).
 @property(nonatomic) bool rsObservingGuestClientSettings;
+// RafiSign 2.5.5 (audit-255 C1): the last client orientation the
+// observer actually FORWARDED to the delegate. The callback used
+// to forward every client-settings diff's orientation — a guest
+// player republishing its settings for playback reasons re-asserts
+// the orientation it already has, so echoes arrived as fresh
+// "requests" (~15 identical portrait forwards in 9 s on the 2.5.4
+// device test), flooding the history and letting a stale echo
+// revert a host-side push. Only transitions forward now.
+@property(nonatomic) UIInterfaceOrientation rsLastForwardedClientOrientation;
 @end
 
 @interface AppSceneViewController()
@@ -723,6 +732,10 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
     }
     [scene addObserver:self];
     self.rsObservingGuestClientSettings = YES;
+    // RafiSign 2.5.5 (audit-255 C1): a fresh observation starts
+    // with no forwarded value, so the guest's first real request
+    // after (re)registration always forwards.
+    self.rsLastForwardedClientOrientation = UIInterfaceOrientationUnknown;
     [RafiSignHistoryRecorder recordWithKind:@"guest-orientation" outcome:@"observer-registered" detail:[NSString stringWithFormat:@"%@: guest client-settings observer registered; the guest's own orientation requests will be forwarded", self.bundleId]];
 }
 
@@ -738,6 +751,20 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
     if(requested == UIInterfaceOrientationUnknown) {
         return;
     }
+    // RafiSign 2.5.5 (audit-255 C1): transition-only forwarding.
+    // A diff whose orientation equals the last forwarded value is
+    // an ECHO — the guest re-asserting the state it already has
+    // (players republish client settings for track/playback
+    // changes) — not a request. Echoes are neither forwarded nor
+    // recorded: forwarding them flooded the history (see the ivar
+    // note) and could revert a host-side landscape push with a
+    // stale portrait re-assertion. The comparison and the store
+    // happen here, synchronously, so two diffs racing the main
+    // queue hop cannot both pass as transitions.
+    if(requested == self.rsLastForwardedClientOrientation) {
+        return;
+    }
+    self.rsLastForwardedClientOrientation = requested;
     dispatch_async(dispatch_get_main_queue(), ^{
         if(self.isAppRunning && [self.delegate respondsToSelector:@selector(appSceneVC:guestDidRequestInterfaceOrientation:)]) {
             // RafiSign 2.5.4 (audit-254 D1): record each forwarded
@@ -817,16 +844,35 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
             // the old behaviour is the only one available. The
             // frame transposition below reads the same term, so
             // frame and orientation now agree.
-            UIInterfaceOrientation rsSceneOrientation = self.presenter.scene.settings.interfaceOrientation;
-            UIInterfaceOrientation rsNewOrientation = rsSceneOrientation != UIInterfaceOrientationUnknown
-                ? rsSceneOrientation
-                : self.view.window.windowScene.interfaceOrientation;
+            // RafiSign 2.5.5 (relay-review-254 hardening): the term
+            // is read from the SETTINGS OBJECT THIS BLOCK IS
+            // MUTATING, not from a second read of
+            // presenter.scene.settings. The 2.5.4 code read the
+            // presenter snapshot — a different object from the one
+            // being written — so a layout pass landing after a
+            // push but before the snapshot reflected it could
+            // write the old portrait back (the relay panel's
+            // stale-snapshot race). The block's own settings ARE
+            // the scene's live settings (legacy path) or their
+            // mutable copy (hosting path), so their current
+            // orientation is the value being preserved, with no
+            // second snapshot to lag. The host fallback now fires
+            // only when that value is Unknown — there is then no
+            // scene orientation to protect.
+            UIInterfaceOrientation rsNewOrientation = settings.interfaceOrientation;
+            if(rsNewOrientation == UIInterfaceOrientationUnknown) {
+                rsNewOrientation = self.view.window.windowScene.interfaceOrientation;
+            }
             if(rsNewOrientation != settings.interfaceOrientation) {
                 // RafiSign 2.5.4 (audit-254 D1): an orientation
                 // CHANGE through this re-push is recorded as it
                 // happens, so an overwrite is visible in the
                 // export instead of inferred. Same-value re-sends
                 // — the steady state after F1 — stay silent.
+                // (2.5.5: with the term sourced from the settings
+                // object itself, this now fires only on the
+                // Unknown→host-value fallback — a genuine change
+                // of the scene's orientation by this pass.)
                 [RafiSignHistoryRecorder recordWithKind:@"guest-orientation" outcome:@"repush" detail:[NSString stringWithFormat:@"%@: layout re-push changes orientation %@ -> %@", self.bundleId, rsOrientationName(settings.interfaceOrientation), rsOrientationName(rsNewOrientation)]];
             }
             settings.interfaceOrientation = rsNewOrientation;
@@ -910,6 +956,9 @@ static NSString *const RafiSignGuestDeathCauseKeyPrefix = @"RafiSignGuestDeathCa
     // before the scene and presenter are torn down below.
     if(self.rsObservingGuestClientSettings) {
         self.rsObservingGuestClientSettings = NO;
+        // RafiSign 2.5.5 (audit-255 C1): the next observation (a
+        // rebuilt presenter re-registers) starts transition-fresh.
+        self.rsLastForwardedClientOrientation = UIInterfaceOrientationUnknown;
         FBScene *rsScene = self.presenter.scene;
         if(rsScene && [rsScene respondsToSelector:@selector(removeObserver:)]) {
             [rsScene removeObserver:self];

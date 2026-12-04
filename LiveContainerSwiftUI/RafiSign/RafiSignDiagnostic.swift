@@ -185,7 +185,11 @@ enum RafiSignDiagnostic {
         lines.append("history (latest 40):")
         for entry in RafiSignHistory.all().suffix(40) {
             let cls = entry.errorClass.map { " class=\($0)" } ?? ""
-            lines.append("  \(entry.ts.ISO8601Format()) \(entry.kind) \(entry.outcome)\(cls) \(entry.detail)")
+            // 2.5.5 (audit-255 C2): a folded entry renders its
+            // repeat count, so a run of identical records reads as
+            // one line with a (×N) suffix instead of N lines.
+            let rep = entry.repeatCount > 1 ? " (×\(entry.repeatCount))" : ""
+            lines.append("  \(entry.ts.ISO8601Format()) \(entry.kind) \(entry.outcome)\(cls) \(entry.detail)\(rep)")
         }
         lines.append(RafiSignStats.footer())
         return lines.joined(separator: "\n")

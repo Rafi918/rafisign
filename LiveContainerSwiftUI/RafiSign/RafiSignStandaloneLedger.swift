@@ -35,6 +35,32 @@
 //  had a full session to land; until reconcile confirms one it
 //  is not counted — the phantom case is unchanged).
 //
+//  2.5.5 (audit-255 A): the 2.5.3 verification premise is RETIRED.
+//  The QUERY side of LSApplicationWorkspace is entitlement-gated
+//  on modern iOS — a free-team sideloaded host holds none of the
+//  private entitlements enumeration requires, so on the 2.5.4
+//  device test the workspace reported even THIS APP ITSELF as
+//  not installed, the canary aborted every pass, and the ledger
+//  froze with entries pending forever (and a reconcile-checked
+//  spam line per pass). The workspace's answers are therefore no
+//  longer treated as truth per entry. Instead:
+//    - Channel health is a persisted tri-state (ok / unavailable,
+//      unknown until first measured). The canary — can the
+//      workspace see the host itself? — is asked only to classify
+//      the CHANNEL, and a health TRANSITION is recorded once,
+//      never once per pass.
+//    - While the channel is unavailable, reconcile() changes
+//      nothing and records nothing; entries stay pending and the
+//      UI says so honestly and offers the manual path:
+//      «أكّد التثبيت» (confirmManually) marks an entry confirmed
+//      on the user's own word — it counts against the quota
+//      exactly like a system-confirmed entry — and «شيل» removes
+//      it. Manual confirm is also the permanent fallback for any
+//      future probe regression.
+//    - If the channel ever reports healthy (an entitled context,
+//      a future iOS), the 2.5.3 per-entry rules above resume
+//      unchanged on that pass.
+//
 //  Migration: entries written before 2.5.3 carry no state field
 //  and load as PENDING, so the first reconcile after the update
 //  confirms the real ones and cleans the phantoms automatically.
@@ -172,6 +198,23 @@ enum RafiSignStandaloneLedger {
         try? FileManager.default.removeItem(at: iconURL(for: bundleID))
     }
 
+    /// 2.5.5 (audit-255 A): the user's own confirmation that a
+    /// handed-off install landed — the manual path the UI offers
+    /// while the verification channel is unavailable (and the
+    /// permanent fallback if a future probe regresses). A
+    /// manually confirmed entry is `.confirmed`: it presents as
+    /// a real install and counts against the quota exactly like
+    /// a system-confirmed one (usedSlots needs no change).
+    static func confirmManually(bundleID: String) {
+        var all = entries()
+        guard let index = all.firstIndex(where: { $0.bundleID == bundleID }),
+              all[index].state == .pending else { return }
+        all[index].state = .confirmed
+        save(all)
+        RafiSignHistory.record(kind: "standalone-ledger", outcome: "confirmed-manual",
+                               detail: bundleID)
+    }
+
     static func icon(for bundleID: String) -> UIImage? {
         guard let data = try? Data(contentsOf: iconURL(for: bundleID)) else { return nil }
         return UIImage(data: data)
@@ -185,7 +228,29 @@ enum RafiSignStandaloneLedger {
         return dir.appendingPathComponent(String(safe) + ".png")
     }
 
-    // MARK: - Verification + reconcile (2.5.3)
+    // MARK: - Verification channel health (2.5.5, audit-255 A)
+
+    /// Whether the LSApplicationWorkspace query channel can be
+    /// trusted AT ALL from this process, as last measured by the
+    /// reconcile canary. Persisted across launches; nil until the
+    /// first reconcile with a non-empty ledger measures it.
+    enum ChannelHealth: String {
+        case ok
+        case unavailable
+    }
+
+    private static let channelHealthKey = "RafiSignStandaloneChannelHealth"
+
+    static var channelHealth: ChannelHealth? {
+        UserDefaults.standard.string(forKey: channelHealthKey)
+            .flatMap(ChannelHealth.init(rawValue:))
+    }
+
+    private static func setChannelHealth(_ health: ChannelHealth) {
+        UserDefaults.standard.set(health.rawValue, forKey: channelHealthKey)
+    }
+
+    // MARK: - Verification + reconcile (2.5.3; channel model 2.5.5)
 
     /// When this process started, as the ledger sees it. Entries
     /// handed off before this moment belong to an earlier session:
@@ -205,6 +270,12 @@ enum RafiSignStandaloneLedger {
     /// the class is runtime-resolved, never linked. Returns nil
     /// when the channel is unavailable, so callers can tell
     /// "unknown" apart from "not installed" and change nothing.
+    /// 2.5.5 (audit-255 A): this answer is NO LONGER ledger truth.
+    /// The query side of the workspace is entitlement-gated for a
+    /// sideloaded caller (audit A), so reconcile() uses it only
+    /// as a canary — can it see the host itself? — to classify
+    /// the channel, and consults it per entry only on a pass
+    /// where the canary vouched for the channel.
     private typealias DefaultWorkspaceFunction =
         @convention(c) (AnyObject, Selector) -> AnyObject?
     private typealias ApplicationIsInstalledFunction =
@@ -232,39 +303,51 @@ enum RafiSignStandaloneLedger {
     /// launch and whenever the guest panel opens. Returns true
     /// when anything changed, so callers can refresh their UI.
     ///
-    /// Safety shape: the workspace must first vouch for the one
-    /// install that certainly exists — this app itself. If it
-    /// cannot see even that, its answers are not trusted this run
-    /// and the ledger is left exactly as it was. Likewise, a
-    /// channel failure mid-pass aborts the pass with nothing
-    /// persisted. Since 2.5.4 (audit-254 F4) every pass — full,
-    /// no-op, or aborted — records ONE `reconcile-checked` line
-    /// carrying the canary result and the per-entry verdicts (or
-    /// the early-exit reason): the 2.5.3 device evidence showed a
-    /// first-launch pass that no-oped silently, and a verification
-    /// pass that cannot be seen doing nothing is indistinguishable
-    /// from one that never ran.
+    /// 2.5.5 (audit-255 A) shape: the workspace must first vouch
+    /// for the one install that certainly exists — this app
+    /// itself. That canary now classifies the CHANNEL rather than
+    /// gating the pass: if the workspace cannot see even the
+    /// host, the channel is marked unavailable (recorded ONCE per
+    /// health transition — the 2.5.4 design recorded a
+    /// reconcile-checked line on EVERY pass, five identical
+    /// canary failures in ~2 minutes on device), the ledger is
+    /// left exactly as it was, and entries wait for the manual
+    /// path. Only a pass whose canary vouches for the channel
+    /// consults the workspace per entry; a channel failure
+    /// mid-pass still aborts with nothing persisted.
     @discardableResult
     static func reconcile() -> Bool {
         let sessionStart = Self.sessionStart
         let all = entries()
         guard !all.isEmpty else {
-            RafiSignHistory.record(kind: "standalone-ledger", outcome: "reconcile-checked",
-                                   detail: "canary=skipped (ledger empty); no entries to verify")
+            // Nothing to verify: no canary is spent and nothing is
+            // recorded (2.5.5 — the 2.5.4 empty-ledger line was
+            // part of the per-pass spam family audit A retires).
             return false
         }
         guard let selfID = Bundle.main.bundleIdentifier else {
-            RafiSignHistory.record(kind: "standalone-ledger", outcome: "reconcile-checked",
-                                   detail: "canary=unknown (host bundle id unavailable); ledger left unchanged")
+            if channelHealth != .unavailable {
+                setChannelHealth(.unavailable)
+                RafiSignHistory.record(kind: "standalone-ledger", outcome: "channel-unavailable",
+                                       detail: "verification channel unavailable (host bundle id unavailable); entries stay pending — automatic confirmation is off, manual «أكّد التثبيت» is the path")
+            }
             return false
         }
         let canary = systemReportsInstalled(selfID)
         guard let selfInstalled = canary, selfInstalled else {
-            RafiSignHistory.record(kind: "standalone-ledger", outcome: "reconcile-checked",
-                                   detail: canary == nil
-                                       ? "canary=unknown (workspace channel unavailable) for \(selfID); ledger left unchanged"
-                                       : "canary=failed (workspace reports the host itself not installed) for \(selfID); ledger left unchanged")
+            if channelHealth != .unavailable {
+                setChannelHealth(.unavailable)
+                RafiSignHistory.record(kind: "standalone-ledger", outcome: "channel-unavailable",
+                                       detail: canary == nil
+                                           ? "verification channel unavailable (workspace channel unreachable) for \(selfID); entries stay pending — automatic confirmation is off, manual «أكّد التثبيت» is the path"
+                                           : "verification channel unavailable (workspace reports the host itself not installed) for \(selfID); entries stay pending — automatic confirmation is off, manual «أكّد التثبيت» is the path")
+            }
             return false
+        }
+        if channelHealth != .ok {
+            setChannelHealth(.ok)
+            RafiSignHistory.record(kind: "standalone-ledger", outcome: "channel-ok",
+                                   detail: "verification channel healthy for \(selfID); automatic reconcile resumed")
         }
 
         var kept: [Entry] = []
@@ -322,9 +405,14 @@ enum RafiSignStandaloneLedger {
                 RafiSignHistory.record(kind: "standalone-ledger", outcome: event.outcome,
                                        detail: event.bundleID)
             }
+            // 2.5.5: the summary line is recorded when the pass
+            // CHANGED something (or transitioned the channel,
+            // recorded above) — a steady-state no-op pass on a
+            // healthy channel records nothing, per audit A's
+            // once-per-transition rule.
+            RafiSignHistory.record(kind: "standalone-ledger", outcome: "reconcile-checked",
+                                   detail: "canary=ok; \(verdicts.joined(separator: "; "))")
         }
-        RafiSignHistory.record(kind: "standalone-ledger", outcome: "reconcile-checked",
-                               detail: "canary=ok; \(verdicts.joined(separator: "; "))")
         return changed
     }
 
@@ -335,8 +423,12 @@ enum RafiSignStandaloneLedger {
     /// printed no standalone state at all).
     static func exportLines() -> [String] {
         let all = entries()
-        guard !all.isEmpty else { return ["standalone-ledger: none"] }
-        var lines = ["standalone-ledger: \(all.count) entries, used \(usedSlots) of \(quota)"]
+        // 2.5.5 (audit-255 A): the channel health rides the export
+        // too — it is the fact that decides whether "pending" can
+        // ever resolve itself on this device.
+        var lines = ["standalone-channel: \(channelHealth?.rawValue ?? "unknown")"]
+        guard !all.isEmpty else { lines.append("standalone-ledger: none"); return lines }
+        lines.append("standalone-ledger: \(all.count) entries, used \(usedSlots) of \(quota)")
         for entry in all {
             lines.append("  standalone \(entry.bundleID): state=\(entry.state.rawValue) installedAt=\(entry.installedAt.ISO8601Format())")
         }
