@@ -23,9 +23,13 @@ API_AVAILABLE(ios(16.0))
 // RafiSign 2.5.2: the guest asked its scene for a different
 // interface orientation — its own fullscreen button, arriving via
 // the scene's client settings (see the FBScene observer in
-// AppSceneViewController.m). Only the native-road Coordinator
+// AppSceneViewController.m). The native-road Coordinator
 // implements this; it re-runs its orientation push with the
-// requested orientation as the target.
+// requested orientation as the target. RafiSign 2.5.3: the
+// decorated controller implements it too — the observer's
+// isNativeWindow gate passes exactly for the
+// substituted-fullscreen launches, and the request gets the
+// decorated road's direct settings push.
 - (void)appSceneVC:(AppSceneViewController*)vc guestDidRequestInterfaceOrientation:(UIInterfaceOrientation)orientation;
 @end
 

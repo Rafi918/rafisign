@@ -98,6 +98,12 @@ struct LiveContainerSwiftUIApp : SwiftUI.App {
             RafiSignSettingsGuard.verifyAndRepair()
             RafiSignMultitaskCaps.beginGeneration()
             RafiSignCatalog.applyCapsTable()
+            // 2.5.3: reconcile the standalone ledger against the
+            // system before any surface reads it — pending handoffs
+            // from earlier sessions are confirmed or pruned here,
+            // so the quota counter never presents a phantom as a
+            // real install (fix253).
+            RafiSignStandaloneLedger.reconcile()
             // Wave E (B3-7): the renewal round-trip's foreground
             // observer (the app may also have been KILLED while the
             // student was in LocalDevVPN — the launch pass below

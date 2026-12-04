@@ -134,8 +134,36 @@
                 }
             }
 
+            // RafiSign 2.5.3: the native road was requested but did
+            // not engage — on this device supportsMultipleScenes is
+            // false at runtime, so the appView WindowGroup is never
+            // even declared (LiveContainerSwiftUIApp.swift) and
+            // openAppWindow above has no scene to open. In 2.5.2
+            // every «شاشة كاملة» choice therefore silently landed in
+            // the same normal decorated window as «النوافذ»
+            // (fix253 trace H1). Substitute the decorated window's
+            // own maximized fullscreen form: the flag rides the
+            // existing B2-12 launchFullscreen channel into the
+            // controller's _isMaximized machinery (born-maximized
+            // first frame, chrome auto-hide), so the two chooser
+            // options produce visibly different results on every
+            // device, and the substitution is recorded — a
+            // diagnostic export now shows it instead of the failure
+            // presenting as two identical options. useNativeWindow
+            // here is the registry value on the chooser chain
+            // (written above, before the branch); for chooser-less
+            // launches it is the same effective-mode expression
+            // AppSceneViewController's init uses for isNativeWindow,
+            // so the delivered window kind can no longer disagree
+            // with the mode the guest itself is told.
+            BOOL deliverFullscreen = launchFullscreen;
+            if(useNativeWindow) {
+                deliverFullscreen = YES;
+                [RafiSignHistoryRecorder recordWithKind:@"scene-mode" outcome:@"substituted" detail:[NSString stringWithFormat:@"%@: native-unavailable-maximized — native scene requested but the native road is unavailable on this device; delivered the decorated window in its maximized fullscreen form", bundleId]];
+            }
+
             UIViewController *rootVC = ((UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject).keyWindow.rootViewController;
-            DecoratedAppSceneViewController *launcherView = [[DecoratedAppSceneViewController alloc] initWindowName:displayName bundleId:bundleId dataUUID:dataUUID rootVC:rootVC launchFullscreen:launchFullscreen];
+            DecoratedAppSceneViewController *launcherView = [[DecoratedAppSceneViewController alloc] initWindowName:displayName bundleId:bundleId dataUUID:dataUUID rootVC:rootVC launchFullscreen:deliverFullscreen];
             // Wire PID callback
             launcherView.pidAvailableHandler = completionHandler;
             launcherView.view.autoresizingMask = UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;

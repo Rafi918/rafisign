@@ -261,6 +261,18 @@
 // comes from the frontmost running window, maximized or not —
 // frontmost so two live windows never issue competing requests
 // for the same scene.
+// RafiSign 2.5.3 — THE DIRECT PUSH, ported from the native
+// Coordinator (MultitaskAppWindow.swift forwardOrientation):
+// the F3.2/A2 shape above still made the host-scene geometry
+// request the only rotation DRIVER, and that request does not
+// rotate this app's SwiftUI WindowGroup scene on iPhone — the
+// scene stayed portrait for two releases while its failure was
+// NSLog-only (fix253 trace H2). Rotation is now driven by
+// pushing the target orientation directly into the guest's
+// FBScene settings (rsPushOrientationToGuest: below); the
+// host-scene request remains only as an accelerator for the
+// host's own chrome/status bar, and its failures are recorded
+// in RafiSignHistory (kind: guest-orientation).
 - (void)rsDeviceOrientationDidChange:(NSNotification *)note {
     if(!self.appSceneVC.isAppRunning || ![self rsIsFrontmostWindow]) {
         return;
@@ -269,18 +281,72 @@
     if(!UIDeviceOrientationIsLandscape(orientation) && !UIDeviceOrientationIsPortrait(orientation)) {
         return;
     }
+    // Device/interface mapping mirrors the native Coordinator's:
+    // a device turned landscapeLeft presents interface
+    // landscapeRight (the device turns one way, the interface
+    // the other); any portrait device orientation presents
+    // portrait.
+    UIInterfaceOrientation target;
+    if(UIDeviceOrientationIsLandscape(orientation)) {
+        target = orientation == UIDeviceOrientationLandscapeLeft ? UIInterfaceOrientationLandscapeRight : UIInterfaceOrientationLandscapeLeft;
+    } else {
+        target = UIInterfaceOrientationPortrait;
+    }
+    [self rsPushOrientationToGuest:target];
+    // Accelerator only (see the 2.5.3 note above): when it
+    // works, the host scene itself rotates and the status bar /
+    // host chrome follow. The push no longer depends on it.
     UIWindowScene *windowScene = self.view.window.windowScene;
     if(!windowScene) {
         return;
     }
-    BOOL wantsLandscape = UIDeviceOrientationIsLandscape(orientation);
+    BOOL wantsLandscape = UIInterfaceOrientationIsLandscape(target);
     if(UIInterfaceOrientationIsLandscape(windowScene.interfaceOrientation) == wantsLandscape) {
         return;
     }
     UIInterfaceOrientationMask mask = wantsLandscape ? UIInterfaceOrientationMaskLandscape : UIInterfaceOrientationMaskPortrait;
     UIWindowSceneGeometryPreferencesIOS *prefs = [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:mask];
+    NSString *bundleId = self.appSceneVC.bundleId;
     [windowScene requestGeometryUpdateWithPreferences:prefs errorHandler:^(NSError * _Nonnull error) {
+        [RafiSignHistoryRecorder recordWithKind:@"guest-orientation" outcome:@"failed" detail:[NSString stringWithFormat:@"%@: host-scene geometry request failed (%@ %ld: %@); the direct settings push already delivered the orientation", bundleId, error.domain, (long)error.code, error.localizedDescription]];
         NSLog(@"[RafiSign] virtual-window geometry update failed: %@", error);
+    }];
+}
+
+// RafiSign 2.5.3: push a target interface orientation DIRECTLY
+// into the guest's FBScene settings — the decorated-road port
+// of the native Coordinator's forwardOrientation push. The
+// settings conversion is this controller's own established one,
+// the same shape appSceneVC:didUpdateFromSettings: applies to
+// host-originated diffs (maximized/windowed frame helper first,
+// then the content-area frame with width/height swapped in
+// landscape) — with the target substituted for the host scene's
+// orientation, which is exactly the term that never changes on
+// this device class. Rides updateSettingsWithBlock, so the PiP
+// suspension of scene updates is inherited unchanged.
+- (void)rsPushOrientationToGuest:(UIInterfaceOrientation)target {
+    if(!self.appSceneVC.isAppRunning) {
+        return;
+    }
+    UIMutableApplicationSceneSettings *currentSettings = [self.appSceneVC.presenter.scene.settings mutableCopy];
+    if(currentSettings && currentSettings.interfaceOrientation == target) {
+        return;
+    }
+    [self.appSceneVC updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+        settings.deviceOrientation = UIDevice.currentDevice.orientation;
+        settings.interfaceOrientation = target;
+        settings.foreground = YES;
+        if(self.isMaximized) {
+            [self updateMaximizedFrameWithSettings:settings];
+        } else {
+            [self updateWindowedFrameWithSettings:settings];
+        }
+        CGRect newFrame = CGRectMake(0, 0, self.view.bounds.size.width, self.view.bounds.size.height - self.navigationBar.frame.size.height/self.scaleRatio);
+        if(UIInterfaceOrientationIsLandscape(target)) {
+            settings.frame = CGRectMake(0, 0, newFrame.size.height, newFrame.size.width);
+        } else {
+            settings.frame = CGRectMake(0, 0, newFrame.size.width, newFrame.size.height);
+        }
     }];
 }
 
@@ -727,6 +793,27 @@
     [self applyScaleTransform];
     // Set up initial settings such as frame, safe area, etc
     [self appSceneVC:vc didUpdateFromSettings:vc.presenter.scene.settings.mutableCopy transitionContext:nil lifecycleActionType:0];
+}
+
+// RafiSign 2.5.3: the guest itself asked for an orientation —
+// YouTube's fullscreen button, delivered by
+// AppSceneViewController's FBScene client-settings observer.
+// That observer forwards only when the guest's isNativeWindow
+// is true; inside a decorated window that is exactly the
+// substituted-fullscreen case (the launch registry said native,
+// the native road was unavailable on this device, and LCUtils
+// delivered this window maximized instead), so the request
+// lands here and gets the same direct push the
+// device-rotation path uses. Before 2.5.3 this delegate method
+// simply did not exist on the decorated road, so the request
+// died at the observer's respondsToSelector: gate (fix253
+// trace H2). Plain «النوافذ» launches (isNativeWindow false)
+// keep the observer's early return — unchanged.
+- (void)appSceneVC:(AppSceneViewController*)vc guestDidRequestInterfaceOrientation:(UIInterfaceOrientation)orientation {
+    if(orientation == UIInterfaceOrientationUnknown) {
+        return;
+    }
+    [self rsPushOrientationToGuest:orientation];
 }
 
 - (void)appSceneVC:(AppSceneViewController*)vc didUpdateFromSettings:(UIMutableApplicationSceneSettings *)baseSettings transitionContext:(id)newContext lifecycleActionType:(uint32_t)actionType {

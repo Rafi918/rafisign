@@ -360,16 +360,17 @@ struct RafiSignRestorationCard: View {
 // MARK: - Wave C ledger management (giant audit F-1)
 
 /// The standalone ledger's management surface — the section the
-/// ledger's own header comment always pointed at. Lists the real
-/// apps the install sheet sent to the home screen, straight from
-/// RafiSignStandaloneLedger.entries(), each with a remove action
-/// wired to the ledger's remove() (which also deletes the entry's
-/// stored icon, so no orphaned icon files). A real app deleted
-/// from the home screen — outside RafiSign — leaves its entry
-/// behind; this is where the user clears it, and because the
-/// sheet's quota counter reads the ledger live (no cached copy),
-/// the count is truthful again the moment an entry is removed.
-/// Shown only while entries exist.
+/// ledger's own header comment always pointed at. Lists the
+/// ledger's entries straight from RafiSignStandaloneLedger —
+/// CONFIRMED installs and, labelled as such, PENDING handoffs —
+/// each with a remove action wired to the ledger's remove()
+/// (which also deletes the entry's stored icon, so no orphaned
+/// icon files). Since 2.5.3 the reconcile (launch + this
+/// section's own appear) prunes phantoms and deleted apps by
+/// itself; this surface remains the user's manual override, and
+/// because the sheet's quota counter reads the ledger live (no
+/// cached copy), the count is truthful again the moment an entry
+/// is removed. Shown only while entries exist.
 struct RafiSignRealAppsSection: View {
     @State private var entries: [RafiSignStandaloneLedger.Entry] = []
 
@@ -390,8 +391,18 @@ struct RafiSignRealAppsSection: View {
                                 Image(systemName: "app")
                                     .frame(width: 28, height: 28)
                             }
-                            Text(entry.name)
-                                .font(.subheadline)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(entry.name)
+                                    .font(.subheadline)
+                                if entry.state == .pending {
+                                    // 2.5.3: an unverified handoff is
+                                    // listed for transparency, labelled
+                                    // as what it is — never as a real
+                                    // install.
+                                    Text("انسلّم للمثبّت — بانتظار إتمام التثبيت")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
                             Spacer()
                             Button("شيل") {
                                 RafiSignStandaloneLedger.remove(bundleID: entry.bundleID)
@@ -408,7 +419,12 @@ struct RafiSignRealAppsSection: View {
                 .cornerRadius(8)
             }
         }
-        .onAppear { entries = RafiSignStandaloneLedger.entries() }
+        .onAppear {
+            // 2.5.3: reconcile first, then list what survives —
+            // the section never shows a phantom as a real app.
+            RafiSignStandaloneLedger.reconcile()
+            entries = RafiSignStandaloneLedger.entries()
+        }
     }
 }
 

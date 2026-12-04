@@ -412,7 +412,11 @@ final class RafiSignInstallSession: ObservableObject, Identifiable {
     }
 
     var realDuplicate: Bool {
-        !bundleID.isEmpty && RafiSignStandaloneLedger.contains(bundleID: bundleID)
+        // 2.5.3: «موجود عندك من قبل» may only be claimed for a
+        // CONFIRMED install — a pending handoff is not a copy the
+        // user "already has", and the install proceeds as the
+        // fresh attempt it is.
+        !bundleID.isEmpty && RafiSignStandaloneLedger.isConfirmed(bundleID: bundleID)
     }
 
     /// The duplicate block shows for the SELECTED type's home —
@@ -946,8 +950,11 @@ final class RafiSignInstallSession: ObservableObject, Identifiable {
             return
         }
 
-        // The ledger is written at apply time (design §6) — it is
-        // the quota counter's source of truth.
+        // The ledger entry is written at apply time as PENDING
+        // (2.5.3): it is the handoff receipt, and only a later
+        // reconcile() against the system turns it into the quota
+        // counter's truth — a handoff whose install never lands
+        // holds no slot and claims nothing.
         RafiSignStandaloneLedger.record(bundleID: bundleID, name: report.name, icon: appIcon)
         if RafiSignGuestSources.record(for: bundleID) == nil {
             RafiSignGuestSources.setRecord(
@@ -958,7 +965,7 @@ final class RafiSignInstallSession: ObservableObject, Identifiable {
                     scanVerdict: scan?.verdictToken),
                 for: bundleID)
         }
-        RafiSignHistory.record(kind: "install", outcome: "ok",
+        RafiSignHistory.record(kind: "install", outcome: "handed-off-pending",
                                detail: "\(bundleID): real (standalone) install handed off, scan=\(scan?.verdictToken ?? "none")\(stripRecordSuffix)\(sanitizeResult.suffix)")
         setLineState(index: lines.count - 1, state: .done)
 

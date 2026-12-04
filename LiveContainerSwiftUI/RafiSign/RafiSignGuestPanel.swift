@@ -49,6 +49,14 @@ struct RafiSignGuestPanel: View {
             }
         }
         .id(refreshToken)
+        .onAppear {
+            // 2.5.3: opening the panel reconciles the standalone
+            // ledger against the system — a pending handoff whose
+            // install landed is confirmed here, and a stale one is
+            // pruned, before any of the convert row's claims render
+            // from the refreshed state.
+            if RafiSignStandaloneLedger.reconcile() { refreshToken += 1 }
+        }
         .alert("تعذّر تشغيل التطبيق", isPresented: Binding(
             get: { launchError != nil },
             set: { if !$0 { launchError = nil } }
@@ -239,15 +247,23 @@ struct RafiSignGuestPanel: View {
         return bundleID
     }
 
-    private var alreadyStandalone: Bool {
-        RafiSignStandaloneLedger.contains(bundleID: standaloneBundleID)
+    /// The ledger's verification state for this guest's standalone
+    /// (2.5.3): `.confirmed` only when the system itself says the
+    /// bundle ID is installed as a real app; `.pending` while a
+    /// handoff is still unverified; nil when never handed off.
+    private var standaloneState: RafiSignStandaloneLedger.State? {
+        RafiSignStandaloneLedger.state(for: standaloneBundleID)
     }
+
+    private var confirmedStandalone: Bool { standaloneState == .confirmed }
+    private var pendingStandalone: Bool { standaloneState == .pending }
 
     /// The quota guard, in the sheet's own accounting: a fresh
     /// conversion needs a free slot; re-converting an app that
-    /// already holds one is install-over and needs none.
+    /// already has a ledger entry (verified install-over, or a
+    /// retry of a pending handoff) needs none.
     private var convertBlockedByQuota: Bool {
-        RafiSignStandaloneLedger.isFull && !alreadyStandalone
+        RafiSignStandaloneLedger.isFull && standaloneState == nil
     }
 
     private var convertRow: some View {
@@ -255,7 +271,9 @@ struct RafiSignGuestPanel: View {
             Button {
                 convertConfirm = true
             } label: {
-                Label(alreadyStandalone ? "أعد تثبيت النسخة الحقيقية" : "حوّل إلى تطبيق مستقل",
+                Label(confirmedStandalone ? "أعد تثبيت النسخة الحقيقية"
+                      : pendingStandalone ? "أعد محاولة التثبيت"
+                      : "حوّل إلى تطبيق مستقل",
                       systemImage: "app.badge")
             }
             .disabled(convertBusy || convertBlockedByQuota)
@@ -266,8 +284,13 @@ struct RafiSignGuestPanel: View {
                 // The sheet's full-quota note, verbatim.
                 Text("الحصّة مليانة — احذف تطبيق حقيقي أول، أو اختار داخل رافي ساين")
                     .font(.footnote).foregroundStyle(.secondary)
-            } else if alreadyStandalone {
+            } else if confirmedStandalone {
                 Text("هذا التطبيق مثبّت كتطبيق حقيقي على شاشتك الرئيسية — إعادة التحويل تثبّته من جديد فوق نفسه")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else if pendingStandalone {
+                // 2.5.3: a handoff is not an install — the pending
+                // entry claims nothing and holds no slot.
+                Text("انسلّم للمثبّت — بانتظار إتمام التثبيت")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             if convertBusy {
@@ -436,8 +459,11 @@ struct RafiSignGuestPanel: View {
 ///   1. package the guest's bundle into an .ipa,
 ///   2. file bookmark into the app-group defaults
 ///      (`LCLaunchExtensionFileBookmark`),
-///   3. `RafiSignStandaloneLedger.record` (the quota's truth),
-///   4. a history record, like every other install,
+///   3. `RafiSignStandaloneLedger.record` (a PENDING entry —
+///      the handoff receipt, never the install receipt),
+///   4. a history record, like every other install — outcome
+///      "handed-off-pending", since nothing past this point is
+///      verified by anyone,
 ///   5. the embedded installer launched with the file URL.
 ///
 /// The guest is COPIED, never moved: its folder, its data
@@ -495,7 +521,7 @@ enum RafiSignStandaloneConverter {
             relativeTo: nil)
         LCUtils.appGroupUserDefault.set(bookmark, forKey: "LCLaunchExtensionFileBookmark")
         RafiSignStandaloneLedger.record(bundleID: installID, name: name, icon: icon)
-        RafiSignHistory.record(kind: "install", outcome: "ok",
+        RafiSignHistory.record(kind: "install", outcome: "handed-off-pending",
                                detail: "\(installID): real (standalone) install handed off, converted from the RafiSign guest\(packaged.sanitizeSuffix)")
         LCUtils.openSideStore(urlStr: ipaURL.absoluteString)
     }
