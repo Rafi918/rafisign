@@ -1,0 +1,32 @@
+# XcodeGen spec for لوحة رافي (Rafi Panel).
+# Generate the project with:  xcodegen generate
+# (Or create the project by hand in Xcode using BUILD-NOTES.md — same settings.)
+name: RafiPanel
+options:
+  bundleIdPrefix: me.dev-rafi
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+targets:
+  RafiPanel:
+    type: application
+    platform: iOS
+    sources:
+      - path: PanelApp
+    info:
+      path: PanelApp/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: me.dev-rafi.panel
+        PRODUCT_NAME: RafiPanel
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+        SWIFT_EMIT_LOC_STRINGS: "NO"

@@ -28,3 +28,26 @@ workflows:
     - deploy-to-bitrise-io@2:
         inputs:
         - deploy_path: "$BITRISE_SOURCE_DIR/RafiSign-IPAs.zip"
+  panel-build:
+    description: Rafi Panel Build (panel-app/, XcodeGen -> unsigned IPA, signed on-device with RafiSign)
+    steps:
+    - git-clone@8: {}
+    - script@1:
+        title: Build Rafi Panel IPA
+        inputs:
+        - content: |
+            #!/usr/bin/env bash
+            set -euxo pipefail
+            cd "$BITRISE_SOURCE_DIR/panel-app"
+            brew install xcodegen
+            xcodegen generate
+            export archive_path="$BITRISE_SOURCE_DIR/panel-archive"
+            xcodebuild archive -archivePath "$archive_path" -scheme RafiPanel -project RafiPanel.xcodeproj -sdk iphoneos -arch arm64 -configuration Release CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+            mkdir -p "$BITRISE_SOURCE_DIR/Payload"
+            cp -R "$archive_path/Products/Applications/RafiPanel.app" "$BITRISE_SOURCE_DIR/Payload/"
+            cd "$BITRISE_SOURCE_DIR"
+            zip -r RafiPanel.ipa Payload
+            ls -la ./RafiPanel.ipa
+    - deploy-to-bitrise-io@2:
+        inputs:
+        - deploy_path: "$BITRISE_SOURCE_DIR/RafiPanel.ipa"
