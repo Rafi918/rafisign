@@ -39,6 +39,9 @@ workflows:
             #!/usr/bin/env bash
             set -euxo pipefail
             cd "$BITRISE_SOURCE_DIR/panel-app"
+            echo "--- Installed SDKs on this image (diagnostic) ---"
+            echo "Build #111 died on one VM with 'unable to find SDK iphoneos27.2' / 'unable to read SDK settings' although every xcodebuild in this file only ever asks for the generic '-sdk iphoneos' (the versioned name is xcodebuild's own resolution of it). This listing proves from the log whether a future image actually carries a readable iphoneos SDK."
+            xcodebuild -showsdks || true
             xcodebuild build -project Vendor/WebDriverAgent/WebDriverAgent.xcodeproj -scheme WebDriverAgentLib -configuration Release -sdk iphoneos -destination "generic/platform=iOS" -derivedDataPath "$BITRISE_SOURCE_DIR/wda-derived" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
             mkdir -p Vendor/Frameworks
             rm -rf Vendor/Frameworks/WebDriverAgentLib.framework
@@ -64,61 +67,113 @@ workflows:
             # the harvest died instantly because a modern Xcode runner
             # app is THIN (no Frameworks/ folder at all; the stack is
             # expected from the device/testmanagerd). The stack now
-            # comes from Xcode's own iPhoneOS platform directories,
-            # where the device builds actually live:
-            #   <DEVELOPER_DIR>/Platforms/iPhoneOS.platform/Developer/
-            #     Library/Frameworks/{XCTest,...}.framework
-            #     the two dylibs are located by find over that same
-            #     platform Developer subtree (usr/lib,
-            #     Library/PrivateFrameworks, ...), first match wins.
+            # comes from Xcode's own iPhoneOS platform directories.
+            # Build #111 then proved the exact layout on this image:
+            # only XCTest.framework sits in
+            #   <PLATFORM>/Developer/Library/Frameworks/
+            # while XCTestCore / XCUIAutomation /
+            # XCTAutomationSupport / XCUnit live in
+            #   <PLATFORM>/Developer/Library/PrivateFrameworks/
+            # (with further copies inside the SDK itself). Acceptance
+            # is therefore TIERED: the first existing copy under the
+            # iPhoneOS platform Developer subtree wins, in the order
+            # Library/Frameworks, Library/PrivateFrameworks, usr/lib,
+            # then the SDKs' own Developer/Library/{Private,}Frameworks
+            # and usr/lib, then any other location under that subtree —
+            # and every chosen copy is arch-verified with lipo as a
+            # device binary (arm64 present, x86_64 absent) before it
+            # is staged. There is deliberately NO fallback to another
+            # platform's copy: a simulator build would be the wrong
+            # binary entirely. See INTEGRATION-REPORT.md section 9.9.
             # The build-for-testing below is kept as pure validation
-            # that the vendored runner tree still builds for testing on
-            # this image; its products are no longer harvested. Every
-            # source is resolved and printed BEFORE anything is copied;
-            # on any miss the script prints find candidates from the
-            # whole developer dir and fails loudly, so the build log
-            # stays self-explaining if the shape changes again.
+            # that the vendored runner tree still builds for testing
+            # on this image; its products are not harvested. Every
+            # source is resolved and printed BEFORE anything is
+            # copied; on any miss the script prints find candidates
+            # from the whole developer dir and fails loudly, so the
+            # build log stays self-explaining if the shape changes
+            # again.
             xcodebuild build-for-testing -project Vendor/WebDriverAgent/WebDriverAgent.xcodeproj -scheme WebDriverAgentRunner -configuration Debug -sdk iphoneos -destination "generic/platform=iOS" -derivedDataPath "$BITRISE_SOURCE_DIR/wda-runner-derived" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
             DEVELOPER_DIR=$(xcode-select -p)
             PLATFORM_DIR="$DEVELOPER_DIR/Platforms/iPhoneOS.platform"
-            PLATFORM_FRAMEWORKS="$PLATFORM_DIR/Developer/Library/Frameworks"
+            PLATFORM_DEV="$PLATFORM_DIR/Developer"
             echo "XCTest stack source: DEVELOPER_DIR=$DEVELOPER_DIR"
             echo "Platform dir: $PLATFORM_DIR"
-            echo "--- Platform Frameworks dir listing (diagnostic) ---"
-            ls -la "$PLATFORM_FRAMEWORKS" || true
+            echo "--- Platform Library/Frameworks dir listing (diagnostic) ---"
+            ls -la "$PLATFORM_DEV/Library/Frameworks" || true
+            echo "--- Platform Library/PrivateFrameworks dir listing (diagnostic) ---"
+            ls -la "$PLATFORM_DEV/Library/PrivateFrameworks" || true
+            # Tiered resolver: prints ONLY the resolved path on stdout.
+            # Every tier is inside the iPhoneOS platform Developer
+            # subtree; the first existing copy wins:
+            #   1. Library/Frameworks/<item>
+            #   2. Library/PrivateFrameworks/<item>
+            #   3. usr/lib/<item>
+            #   4-6. per SDK: Developer/Library/PrivateFrameworks,
+            #        Developer/Library/Frameworks, Developer/usr/lib
+            #   7. first find match anywhere else under the subtree
+            resolve_item() {
+              local name="$1"
+              local tiers=(
+                "$PLATFORM_DEV/Library/Frameworks/$name"
+                "$PLATFORM_DEV/Library/PrivateFrameworks/$name"
+                "$PLATFORM_DEV/usr/lib/$name"
+              )
+              local sdkroot cand
+              for sdkroot in "$PLATFORM_DEV"/SDKs/*.sdk; do
+                [ -d "$sdkroot" ] || continue
+                tiers+=("$sdkroot/Developer/Library/PrivateFrameworks/$name")
+                tiers+=("$sdkroot/Developer/Library/Frameworks/$name")
+                tiers+=("$sdkroot/Developer/usr/lib/$name")
+              done
+              for cand in "${tiers[@]}"; do
+                if [ -e "$cand" ]; then printf '%s' "$cand"; return 0; fi
+              done
+              cand=$(find "$PLATFORM_DEV" -name "$name" 2>/dev/null | head -n 1 || true)
+              if [ -n "$cand" ]; then printf '%s' "$cand"; return 0; fi
+              return 1
+            }
+            # Device-binary check: arm64 slice present, x86_64 absent.
+            # Rejects simulator copies loudly instead of staging a
+            # binary dyld would refuse on the device.
+            check_device_binary() {
+              local bin="$1" info
+              info=$(lipo -info "$bin" 2>/dev/null || file "$bin")
+              echo "ARCH $bin -> $info"
+              case "$info" in
+                *arm64*) ;;
+                *) echo "ERROR: $bin has no arm64 slice: $info"; return 1 ;;
+              esac
+              case "$info" in
+                *x86_64*) echo "ERROR: $bin contains an x86_64 (simulator) slice: $info"; return 1 ;;
+              esac
+              return 0
+            }
             for fw in XCTest.framework XCTestCore.framework XCUIAutomation.framework XCTAutomationSupport.framework XCUnit.framework; do
-              if [ ! -d "$PLATFORM_FRAMEWORKS/$fw" ]; then
-                echo "ERROR: $fw missing at expected location: $PLATFORM_FRAMEWORKS/$fw"
-                echo "Candidates for $fw under $DEVELOPER_DIR:"
-                find "$DEVELOPER_DIR" -name "$fw" 2>/dev/null | head -20 || true
-                echo "ERROR: XCTest stack shape changed on this Xcode image — see candidates above"
-                exit 1
-              fi
-              echo "SOURCE $fw -> $PLATFORM_FRAMEWORKS/$fw"
+              echo "Candidates for $fw under $PLATFORM_DEV:"
+              find "$PLATFORM_DEV" -name "$fw" 2>/dev/null | head -20 || true
+              SRC=$(resolve_item "$fw") || { echo "ERROR: no iPhoneOS candidate found for '$fw' under $PLATFORM_DEV — XCTest stack shape changed on this Xcode image"; exit 1; }
+              echo "SOURCE $fw -> $SRC"
+              check_device_binary "$SRC/${fw%.framework}" || exit 1
+              eval "SRC_${fw%.framework}=\"\$SRC\""
             done
             for dylib in libXCTestSwiftSupport.dylib libXCTestBundleInject.dylib; do
-              CANDIDATES=$(find "$PLATFORM_DIR/Developer" -name "$dylib" 2>/dev/null || true)
-              if [ -z "$CANDIDATES" ]; then
-                echo "ERROR: $dylib not found anywhere under $PLATFORM_DIR/Developer"
-                echo "Candidates for $dylib under $DEVELOPER_DIR:"
-                find "$DEVELOPER_DIR" -name "$dylib" 2>/dev/null | head -20 || true
-                echo "ERROR: XCTest stack shape changed on this Xcode image — see candidates above"
-                exit 1
-              fi
-              echo "Candidates for $dylib under the platform Developer subtree:"
-              echo "$CANDIDATES"
-              RESOLVED=$(printf '%s\n' "$CANDIDATES" | head -n 1)
-              echo "SOURCE $dylib -> $RESOLVED"
-              if [ "$dylib" = "libXCTestSwiftSupport.dylib" ]; then XCTEST_SWIFT_SUPPORT="$RESOLVED"; else XCTEST_BUNDLE_INJECT="$RESOLVED"; fi
+              echo "Candidates for $dylib under $PLATFORM_DEV:"
+              find "$PLATFORM_DEV" -name "$dylib" 2>/dev/null | head -20 || true
+              SRC=$(resolve_item "$dylib") || { echo "ERROR: no iPhoneOS candidate found for '$dylib' under $PLATFORM_DEV — XCTest stack shape changed on this Xcode image"; exit 1; }
+              echo "SOURCE $dylib -> $SRC"
+              check_device_binary "$SRC" || exit 1
+              eval "SRC_${dylib%.dylib}=\"\$SRC\""
             done
             for fw in XCTest.framework XCTestCore.framework XCUIAutomation.framework XCTAutomationSupport.framework XCUnit.framework; do
+              eval "SRC=\$SRC_${fw%.framework}"
               rm -rf "Vendor/Frameworks/$fw"
-              cp -R "$PLATFORM_FRAMEWORKS/$fw" "Vendor/Frameworks/$fw"
+              cp -R "$SRC" "Vendor/Frameworks/$fw"
               test -d "Vendor/Frameworks/$fw" || { echo "ERROR: $fw failed to stage into Vendor/Frameworks"; exit 1; }
             done
-            cp "$XCTEST_SWIFT_SUPPORT" "Vendor/Frameworks/libXCTestSwiftSupport.dylib"
+            cp "$SRC_libXCTestSwiftSupport" "Vendor/Frameworks/libXCTestSwiftSupport.dylib"
             test -f "Vendor/Frameworks/libXCTestSwiftSupport.dylib" || { echo "ERROR: libXCTestSwiftSupport.dylib failed to stage into Vendor/Frameworks"; exit 1; }
-            cp "$XCTEST_BUNDLE_INJECT" "Vendor/Frameworks/libXCTestBundleInject.dylib"
+            cp "$SRC_libXCTestBundleInject" "Vendor/Frameworks/libXCTestBundleInject.dylib"
             test -f "Vendor/Frameworks/libXCTestBundleInject.dylib" || { echo "ERROR: libXCTestBundleInject.dylib failed to stage into Vendor/Frameworks"; exit 1; }
             echo "Bundled XCTest stack staged in Vendor/Frameworks:"
             du -sh Vendor/Frameworks/*
