@@ -66,6 +66,18 @@ xcodegen generate            # writes RafiPanel.xcodeproj from project.yml
 4. Artifact to expect: `RafiPanel.ipa` (~a few hundred KB — no bundled
    frameworks, no assets beyond the icon set).
 
+## Self-update manifest (dev-rafi.me/panel/latest.json)
+
+The app's الإعدادات tab has a «تحديث التطبيق» button that fetches
+`https://dev-rafi.me/panel/latest.json` (`version`, `ipa_url`, `notes`),
+compares it with the running version, and — when newer — downloads the IPA
+and hands it to the share sheet so the user installs it over the current
+app via RafiSign (Keychain token + data survive install-over).
+**Each future panel release must update this manifest on dev-rafi.me**
+(bump `version`, point `ipa_url` at the new release's `RafiPanel.ipa`).
+The sample manifest lives at `site/panel/latest.json` in this folder,
+ready for the site deploy to pick up.
+
 ## Runtime checklist after install
 
 1. Open الإعدادات → paste the token from Kali `/root/panel-agent/token` →

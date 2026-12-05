@@ -8,6 +8,18 @@ struct SettingsView: View {
     @State private var tokenField = ""
     @State private var savedNote = false
 
+    private enum UpdateState {
+        case idle
+        case checking
+        case upToDate
+        case available(UpdateChecker.Manifest)
+        case downloading
+        case error(String)
+    }
+
+    @State private var updateState: UpdateState = .idle
+    @State private var shareItem: ShareItem?
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -77,6 +89,79 @@ struct SettingsView: View {
                         }
                     }
 
+                    PanelCard(title: "تحديث التطبيق", systemImage: "arrow.down.circle.fill") {
+                        Text("النسخة الحالية: \(UpdateChecker.currentVersion)")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.softInk)
+
+                        switch updateState {
+                        case .idle:
+                            EmptyView()
+                        case .checking:
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                Text("جاري الفحص...")
+                                    .font(.subheadline)
+                                    .foregroundStyle(Theme.softInk)
+                            }
+                        case .upToDate:
+                            HStack(spacing: 6) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(Theme.palm)
+                                Text("أنت على أحدث نسخة")
+                                    .font(.subheadline)
+                                    .foregroundStyle(Theme.palm)
+                            }
+                        case .available(let manifest):
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("أكو نسخة جديدة: \(manifest.version)")
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(Theme.ink)
+                                if let notes = manifest.notes, !notes.isEmpty {
+                                    Text(notes)
+                                        .font(.subheadline)
+                                        .foregroundStyle(Theme.softInk)
+                                }
+                                Text("التنزيل يفتح لك ملف التثبيت — أرسله إلى RafiSign وثبّته فوق النسخة الحالية. رمز الاتصال وبياناتك ما تنمسح.")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.softInk)
+                                Button {
+                                    Task { await downloadUpdate(manifest) }
+                                } label: {
+                                    Text("تنزيل وتثبيت")
+                                        .font(.headline)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 12)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(Theme.clay)
+                            }
+                        case .downloading:
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                Text("جاري التنزيل...")
+                                    .font(.subheadline)
+                                    .foregroundStyle(Theme.softInk)
+                            }
+                        case .error(let message):
+                            Text(message)
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.clay)
+                        }
+
+                        Button {
+                            Task { await checkForUpdate() }
+                        } label: {
+                            Text("تحديث التطبيق")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Theme.palm)
+                        .disabled(isUpdateBusy)
+                    }
+
                     Text("لوحة رافي — من تطوير RAFI\ndev-rafi.me")
                         .font(.caption)
                         .foregroundStyle(Theme.softInk)
@@ -88,6 +173,41 @@ struct SettingsView: View {
             }
             .background(Theme.ivory)
             .navigationTitle("الإعدادات")
+            .sheet(item: $shareItem) { item in
+                ShareSheet(items: [item.url])
+            }
+        }
+    }
+
+    private var isUpdateBusy: Bool {
+        switch updateState {
+        case .checking, .downloading: return true
+        default: return false
+        }
+    }
+
+    private func checkForUpdate() async {
+        updateState = .checking
+        do {
+            let manifest = try await UpdateChecker.fetchManifest()
+            if UpdateChecker.isNewer(manifest.version, than: UpdateChecker.currentVersion) {
+                updateState = .available(manifest)
+            } else {
+                updateState = .upToDate
+            }
+        } catch {
+            updateState = .error("ما كدرت أوصل لمعلومات التحديث. تأكد من النت وحاول مرة ثانية.")
+        }
+    }
+
+    private func downloadUpdate(_ manifest: UpdateChecker.Manifest) async {
+        updateState = .downloading
+        do {
+            let file = try await UpdateChecker.downloadIPA(from: manifest.ipa_url)
+            updateState = .available(manifest)
+            shareItem = ShareItem(url: file)
+        } catch {
+            updateState = .error("فشل تنزيل التحديث. تأكد من النت وحاول مرة ثانية.")
         }
     }
 }
