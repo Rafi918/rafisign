@@ -188,13 +188,11 @@ enum JobState: Decodable {
 
 struct JobsStatus: Decodable {
     var morningPrint: JobState?
-    var cinema: JobState?
     var channelHeal: JobState?
     var homeAdblock: JobState?
 
     enum CodingKeys: String, CodingKey {
         case morningPrint = "morning_print"
-        case cinema
         case channelHeal = "channel_heal"
         case homeAdblock = "home_adblock"
     }

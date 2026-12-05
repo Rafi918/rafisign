@@ -43,12 +43,6 @@ struct JobsView: View {
                             state: jobs.morningPrint
                         )
                         jobRow(
-                            name: "السينما",
-                            detail: "تنزيلات الليل ومكتبة أفلام للتلفزيون",
-                            icon: "film.fill",
-                            state: jobs.cinema
-                        )
-                        jobRow(
                             name: "إصلاح القنوات",
                             detail: "يراقب قائمة قنوات التلفزيون ويصلحها وحده",
                             icon: "tv.fill",
