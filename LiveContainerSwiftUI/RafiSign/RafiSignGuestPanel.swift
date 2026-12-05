@@ -337,7 +337,7 @@ struct RafiSignGuestPanel: View {
             Text(convertError ?? "")
         }
         .fileImporter(isPresented: $convertNeedsIPA, allowedContentTypes: [.ipa, .tipa]) { result in
-            if case .success(let urls) = result, let url = urls.first {
+            if case .success(let url) = result {
                 performConversion(providedIPA: url)
             }
         }
