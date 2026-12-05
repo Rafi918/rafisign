@@ -13,13 +13,6 @@ settings:
     MARKETING_VERSION: "1.3.0"
     CURRENT_PROJECT_VERSION: "8"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
-# وضع التحكم بالآيفون: WebDriverAgentLib is a VENDORED LOCAL package —
-# upstream appium/WebDriverAgent ships no Package.swift (verified at
-# v16.15.3). See Vendor/WebDriverAgent/UPSTREAM.md and
-# INTEGRATION-REPORT.md before touching this.
-packages:
-  WebDriverAgent:
-    path: Vendor/WebDriverAgent
 targets:
   RafiPanel:
     type: application
@@ -29,8 +22,21 @@ targets:
     info:
       path: PanelApp/Info.plist
     dependencies:
-      - package: WebDriverAgent
-        product: WebDriverAgentLib
+      # وضع التحكم بالآيفون: WebDriverAgentLib is vendored VERBATIM at
+      # Vendor/WebDriverAgent (upstream layout — upstream ships no
+      # Package.swift; the hand-written SPM scaffold failed header
+      # resolution in Bitrise build #98). Fallback A: the panel-build
+      # prep step builds WebDriverAgentLib.framework from upstream's own
+      # WebDriverAgent.xcodeproj into Vendor/Frameworks/, and the app
+      # links that prebuilt framework. weak: true keeps the panel
+      # launching on a device where the framework (or its hard-linked
+      # XCTest dependency) cannot load — agent mode is then simply
+      # unavailable. See Vendor/WebDriverAgent/UPSTREAM.md and
+      # INTEGRATION-REPORT.md §5/§6 before touching this.
+      - framework: Vendor/Frameworks/WebDriverAgentLib.framework
+        embed: true
+        codeSign: true
+        weak: true
     settings:
       base:
         GENERATE_INFOPLIST_FILE: "NO"
@@ -44,10 +50,13 @@ targets:
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: ""
         SWIFT_EMIT_LOC_STRINGS: "NO"
-        # Agent mode: XCTest.framework (weak-linked by the vendored
-        # package) lives in the platform's Developer folder at build
-        # time — the same search path WebDriverAgent's own Xcode
-        # project uses. Harmless for the rest of the app.
+        # Agent mode: the prebuilt WebDriverAgentLib.framework lands in
+        # Vendor/Frameworks (Bitrise prep step); XCTest.framework (which
+        # WDA's public headers reference) lives in the platform's
+        # Developer folder at build time — the same search path
+        # WebDriverAgent's own Xcode project uses. Harmless for the
+        # rest of the app.
         FRAMEWORK_SEARCH_PATHS:
           - "$(inherited)"
+          - "$(PROJECT_DIR)/Vendor/Frameworks"
           - "$(PLATFORM_DIR)/Developer/Library/Frameworks"

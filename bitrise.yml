@@ -33,6 +33,20 @@ workflows:
     steps:
     - git-clone@8: {}
     - script@1:
+        title: Build WebDriverAgentLib framework (agent mode prep)
+        inputs:
+        - content: |
+            #!/usr/bin/env bash
+            set -euxo pipefail
+            cd "$BITRISE_SOURCE_DIR/panel-app"
+            xcodebuild build -project Vendor/WebDriverAgent/WebDriverAgent.xcodeproj -scheme WebDriverAgentLib -configuration Release -sdk iphoneos -destination "generic/platform=iOS" -derivedDataPath "$BITRISE_SOURCE_DIR/wda-derived" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+            mkdir -p Vendor/Frameworks
+            rm -rf Vendor/Frameworks/WebDriverAgentLib.framework
+            cp -R "$BITRISE_SOURCE_DIR/wda-derived/Build/Products/Release-iphoneos/WebDriverAgentLib.framework" Vendor/Frameworks/WebDriverAgentLib.framework
+            mkdir -p Vendor/Frameworks/WebDriverAgentLib.framework/Modules
+            printf '%s\n' 'framework module WebDriverAgentLib {' '  header "FBWebServer.h"' '  header "FBConfiguration.h"' '  export *' '}' > Vendor/Frameworks/WebDriverAgentLib.framework/Modules/module.modulemap
+            ls -la Vendor/Frameworks/WebDriverAgentLib.framework
+    - script@1:
         title: Build Rafi Panel IPA
         inputs:
         - content: |
