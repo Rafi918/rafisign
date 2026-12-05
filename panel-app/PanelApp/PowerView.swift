@@ -14,9 +14,7 @@ struct PowerView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
-                    if let message = store.actionMessage {
-                        infoBanner(message, color: Theme.palm, icon: "checkmark.circle.fill")
-                    }
+                    ActionFeedbackBar(runningAction: store.runningAction, outcome: store.actionOutcome)
                     if let message = store.errorMessage {
                         infoBanner(message, color: Theme.clay, icon: "wifi.exclamationmark")
                     }
@@ -26,7 +24,8 @@ struct PowerView: View {
                             title: "طفّي كلشي",
                             subtitle: "ينوّم الكالي — وكل الشغل يوقف وياه",
                             icon: "octagon.fill",
-                            color: Theme.clay
+                            color: Theme.clay,
+                            actionKey: "all_off"
                         ) { confirmAllOff = true }
                     }
 
@@ -36,28 +35,43 @@ struct PowerView: View {
                                 title: "نوم",
                                 subtitle: "ينام هسه ويرجع بلمسة أو بموعد",
                                 icon: "moon.fill",
-                                color: Theme.palm
+                                color: Theme.palm,
+                                actionKey: "sleep"
                             ) { confirmSleep = true }
 
                             actionButton(
                                 title: "إيقاف",
                                 subtitle: "يطفي الجهاز بالكامل",
                                 icon: "power",
-                                color: Theme.clay
+                                color: Theme.clay,
+                                actionKey: "off"
                             ) { confirmOff = true }
                         }
                     }
 
                     PanelCard(title: "شاشة الكالي", systemImage: "display") {
+                        // The screen's CURRENT known state, always
+                        // visible beside the buttons — read straight
+                        // from status.display_on, never guessed. When
+                        // the agent doesn't report the field, say so.
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(displayStateColor)
+                                .frame(width: 10, height: 10)
+                            Text(displayStateText)
+                                .font(.subheadline.bold())
+                                .foregroundStyle(Theme.ink)
+                        }
                         if let on = store.status?.displayOn {
                             // Agent reports the live monitor state: one
                             // toggle-style button that flips it. No
                             // confirmation — harmless and reversible.
                             actionButton(
                                 title: on ? "إطفاء الشاشة" : "تشغيل الشاشة",
-                                subtitle: on ? "الشاشة شغّالة هسه" : "الشاشة مطفية هسه",
+                                subtitle: on ? "دوس لإطفاء الشاشة" : "دوس لتشغيل الشاشة",
                                 icon: "display",
-                                color: on ? Theme.clay : Theme.palm
+                                color: on ? Theme.clay : Theme.palm,
+                                actionKey: on ? "display_off" : "display_on"
                             ) {
                                 Task {
                                     await store.perform(on ? "display_off" : "display_on")
@@ -65,14 +79,16 @@ struct PowerView: View {
                                 }
                             }
                         } else {
-                            // Older agent without display_on in /status:
-                            // fall back to two plain buttons.
+                            // Agent doesn't report display_on (wedged X
+                            // session / older agent): two plain buttons,
+                            // state line above already says it's unknown.
                             VStack(spacing: 10) {
                                 actionButton(
                                     title: "إطفاء الشاشة",
                                     subtitle: "طفي شاشة الكالي",
                                     icon: "display",
-                                    color: Theme.clay
+                                    color: Theme.clay,
+                                    actionKey: "display_off"
                                 ) {
                                     Task {
                                         await store.perform("display_off")
@@ -84,7 +100,8 @@ struct PowerView: View {
                                     title: "تشغيل الشاشة",
                                     subtitle: "شغّل شاشة الكالي",
                                     icon: "display",
-                                    color: Theme.palm
+                                    color: Theme.palm,
+                                    actionKey: "display_on"
                                 ) {
                                     Task {
                                         await store.perform("display_on")
@@ -105,13 +122,20 @@ struct PowerView: View {
                         Button {
                             confirmSleepUntil = true
                         } label: {
-                            Text("نام حتى \(formatTime12h(wakeTime))")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
+                            HStack(spacing: 8) {
+                                if store.isRunning("sleepuntil") {
+                                    ProgressView()
+                                        .tint(.white)
+                                }
+                                Text(store.isRunning("sleepuntil") ? "جارٍ التنفيذ…" : "نام حتى \(formatTime12h(wakeTime))")
+                                    .font(.headline)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(Theme.palm)
+                        .disabled(store.isActionRunning)
                     }
 
                     if let status = store.status,
@@ -178,6 +202,24 @@ struct PowerView: View {
         }
     }
 
+    /// The screen state line for the «شاشة الكالي» card — a direct
+    /// read of status.display_on. Absent field = honestly unknown.
+    private var displayStateText: String {
+        switch store.status?.displayOn {
+        case .some(true): return "الشاشة: مشتغلة"
+        case .some(false): return "الشاشة: مطفية"
+        case .none: return "حالة الشاشة: غير معروفة هسه"
+        }
+    }
+
+    private var displayStateColor: Color {
+        switch store.status?.displayOn {
+        case .some(true): return Theme.palm
+        case .some(false): return Theme.clay
+        case .none: return Theme.softInk
+        }
+    }
+
     /// 24-hour HH:MM — the panel-agent API contract for the
     /// sleepuntil arg. Never show this to the user; displays use
     /// formatTime12h (12-hour with ص/م).
@@ -200,8 +242,14 @@ struct PowerView: View {
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    private func actionButton(title: String, subtitle: String, icon: String, color: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    /// One big tappable action row. When the store action named by
+    /// `actionKey` is in flight, the row itself shows it — subtitle
+    /// becomes «جارٍ التنفيذ…» and the chevron becomes a spinner —
+    /// and every action row disables while any action runs, so a
+    /// press can never double-fire or look ignored.
+    private func actionButton(title: String, subtitle: String, icon: String, color: Color, actionKey: String? = nil, action: @escaping () -> Void) -> some View {
+        let isRunning = actionKey.map { store.isRunning($0) } ?? false
+        return Button(action: action) {
             HStack(spacing: 12) {
                 Image(systemName: icon)
                     .font(.title3)
@@ -213,14 +261,19 @@ struct PowerView: View {
                     Text(title)
                         .font(.headline)
                         .foregroundStyle(Theme.ink)
-                    Text(subtitle)
+                    Text(isRunning ? "جارٍ التنفيذ…" : subtitle)
                         .font(.caption)
-                        .foregroundStyle(Theme.softInk)
+                        .foregroundStyle(isRunning ? Theme.palm : Theme.softInk)
                 }
                 Spacer()
-                Image(systemName: "chevron.left")
-                    .font(.caption.bold())
-                    .foregroundStyle(Theme.softInk)
+                if isRunning {
+                    ProgressView()
+                        .tint(Theme.palm)
+                } else {
+                    Image(systemName: "chevron.left")
+                        .font(.caption.bold())
+                        .foregroundStyle(Theme.softInk)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(10)
@@ -228,6 +281,8 @@ struct PowerView: View {
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
+        .disabled(store.isActionRunning)
+        .opacity(store.isActionRunning && !isRunning ? 0.55 : 1)
     }
 
     private func logList(_ lines: [String]) -> some View {

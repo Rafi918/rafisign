@@ -4,6 +4,9 @@ enum PanelError: Error {
     case noToken
     case unreachable
     case badStatus(Int)
+    /// The agent answered with an error body carrying its own
+    /// human-readable text — surface it to the user as-is.
+    case serverError(String)
     case badData
 }
 
@@ -83,12 +86,16 @@ struct PanelAPI {
                 continue
             }
             do {
-                let (_, response) = try await session().data(for: request)
+                let (data, response) = try await session().data(for: request)
                 if let http = response as? HTTPURLResponse {
                     if http.statusCode == 200 {
                         return
                     }
-                    lastError = PanelError.badStatus(http.statusCode)
+                    if let text = Self.errorText(from: data) {
+                        lastError = PanelError.serverError(text)
+                    } else {
+                        lastError = PanelError.badStatus(http.statusCode)
+                    }
                 } else {
                     return
                 }
@@ -97,5 +104,25 @@ struct PanelAPI {
             }
         }
         throw lastError
+    }
+
+    /// Best-effort extraction of a human error line from an error
+    /// response body: a JSON object's error/detail/message string,
+    /// or a short plain-text body. Nil when nothing usable is there.
+    private static func errorText(from data: Data) -> String? {
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            for key in ["error", "detail", "message"] {
+                if let s = obj[key] as? String,
+                   !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return s
+                }
+            }
+        }
+        if let s = String(data: data, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !s.isEmpty, s.count <= 200 {
+            return s
+        }
+        return nil
     }
 }

@@ -133,6 +133,50 @@ func formatServerTimestamp(_ raw: String) -> String {
     return "\(day) \(formatTime12h(date))"
 }
 
+/// The one action-feedback banner, shared by every tab that can
+/// fire an action (الطاقة / الوظائف / الشبكة). While an action is
+/// in flight it shows a spinner + «جارٍ التنفيذ…»; when it lands it
+/// shows the outcome — «تم ✅» + the action's line, or «ما صار ❌» +
+/// the error text — and PanelStore keeps it up ≥4 s. Renders
+/// nothing when there is nothing to report.
+struct ActionFeedbackBar: View {
+    let runningAction: String?
+    let outcome: ActionOutcome?
+
+    var body: some View {
+        if runningAction != nil {
+            HStack(spacing: 10) {
+                ProgressView()
+                    .tint(Theme.palm)
+                Text("جارٍ التنفيذ…")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(Theme.ink)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(Theme.palm.opacity(0.12))
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        } else if let outcome {
+            HStack(spacing: 10) {
+                Image(systemName: outcome.success ? "checkmark.circle.fill" : "xmark.circle.fill")
+                    .foregroundStyle(outcome.success ? Theme.palm : Theme.clay)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(outcome.success ? "تم ✅" : "ما صار ❌")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(Theme.ink)
+                    Text(outcome.detail)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.ink)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background((outcome.success ? Theme.palm : Theme.clay).opacity(0.12))
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+    }
+}
+
 /// Formats an uptime in seconds into a short Arabic string.
 func formatUptime(_ seconds: Double) -> String {
     let total = Int(seconds)

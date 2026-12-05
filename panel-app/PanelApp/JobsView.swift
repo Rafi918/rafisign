@@ -19,19 +19,7 @@ struct JobsView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
-                    if let message = store.actionMessage {
-                        HStack(spacing: 10) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(Theme.palm)
-                            Text(message)
-                                .font(.subheadline)
-                                .foregroundStyle(Theme.ink)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
-                        .background(Theme.palm.opacity(0.12))
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    }
+                    ActionFeedbackBar(runningAction: store.runningAction, outcome: store.actionOutcome)
 
                     if let message = store.errorMessage {
                         HStack(spacing: 10) {
@@ -147,13 +135,20 @@ struct JobsView: View {
             Button {
                 confirmTestPrint = true
             } label: {
-                Text("صفحة اختبار")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
+                HStack(spacing: 8) {
+                    if store.isRunning("test_print") {
+                        ProgressView()
+                            .tint(.white)
+                    }
+                    Text(store.isRunning("test_print") ? "جارٍ التنفيذ…" : "صفحة اختبار")
+                        .font(.headline)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
             }
             .buttonStyle(.borderedProminent)
             .tint(Theme.palm)
+            .disabled(store.isActionRunning)
         }
     }
 
@@ -234,12 +229,23 @@ struct JobsView: View {
                             .foregroundStyle(Theme.softInk)
                         }
                         Spacer()
-                        Button("إعادة طباعة") {
-                            reprintTarget = item
+                        if store.isRunning("reprint", arg: item.id) {
+                            HStack(spacing: 6) {
+                                ProgressView()
+                                    .tint(Theme.palm)
+                                Text("جارٍ التنفيذ…")
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(Theme.palm)
+                            }
+                        } else {
+                            Button("إعادة طباعة") {
+                                reprintTarget = item
+                            }
+                            .font(.subheadline.bold())
+                            .buttonStyle(.bordered)
+                            .tint(Theme.palm)
+                            .disabled(store.isActionRunning)
                         }
-                        .font(.subheadline.bold())
-                        .buttonStyle(.bordered)
-                        .tint(Theme.palm)
                     }
                     if item.id != items.last?.id {
                         Divider()

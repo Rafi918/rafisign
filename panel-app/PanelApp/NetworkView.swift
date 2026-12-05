@@ -12,9 +12,7 @@ struct NetworkView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
-                    if let message = store.actionMessage {
-                        banner(message, color: Theme.palm, icon: "checkmark.circle.fill")
-                    }
+                    ActionFeedbackBar(runningAction: store.runningAction, outcome: store.actionOutcome)
                     if let message = store.errorMessage {
                         banner(message, color: Theme.clay, icon: "wifi.exclamationmark")
                     }
@@ -100,13 +98,20 @@ struct NetworkView: View {
                     await store.refresh()
                 }
             } label: {
-                Text("افحص السرعة")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
+                HStack(spacing: 8) {
+                    if store.isRunning("speed_test") {
+                        ProgressView()
+                            .tint(.white)
+                    }
+                    Text(store.isRunning("speed_test") ? "جارٍ التنفيذ…" : "افحص السرعة")
+                        .font(.headline)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
             }
             .buttonStyle(.borderedProminent)
             .tint(Theme.palm)
+            .disabled(store.isActionRunning)
         }
     }
 
