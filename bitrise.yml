@@ -44,7 +44,9 @@ workflows:
             export archive_path="$BITRISE_SOURCE_DIR/panel-archive"
             xcodebuild archive -archivePath "$archive_path" -scheme RafiPanel -project RafiPanel.xcodeproj -sdk iphoneos -arch arm64 -configuration Release CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
             mkdir -p "$BITRISE_SOURCE_DIR/Payload"
-            cp -R "$archive_path/Products/Applications/RafiPanel.app" "$BITRISE_SOURCE_DIR/Payload/"
+            APP_SRC="$archive_path.xcarchive/Products/Applications/RafiPanel.app"
+            if [ ! -d "$APP_SRC" ]; then APP_SRC=$(find "$BITRISE_SOURCE_DIR" -type d -name "RafiPanel.app" -path "*Products/Applications*" | head -1); fi
+            cp -R "$APP_SRC" "$BITRISE_SOURCE_DIR/Payload/"
             cd "$BITRISE_SOURCE_DIR"
             zip -r RafiPanel.ipa Payload
             ls -la ./RafiPanel.ipa
