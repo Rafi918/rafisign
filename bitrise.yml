@@ -39,6 +39,7 @@ workflows:
             #!/usr/bin/env bash
             set -euxo pipefail
             cd "$BITRISE_SOURCE_DIR/panel-app"
+            cp "$BITRISE_SOURCE_DIR/panel-app/PanelApp/Info.plist" "$BITRISE_SOURCE_DIR/PanelInfo-source.plist"
             brew install xcodegen
             xcodegen generate
             export archive_path="$BITRISE_SOURCE_DIR/panel-archive"
@@ -50,7 +51,7 @@ workflows:
             PANEL_MV=$(grep -m1 'MARKETING_VERSION' "$BITRISE_SOURCE_DIR/panel-app/project.yml" | sed -E 's/.*:[[:space:]]*"?([^"]*)"?[[:space:]]*$/\1/')
             PANEL_CV=$(grep -m1 'CURRENT_PROJECT_VERSION' "$BITRISE_SOURCE_DIR/panel-app/project.yml" | sed -E 's/.*:[[:space:]]*"?([^"]*)"?[[:space:]]*$/\1/')
             echo "Stamping Info.plist with MARKETING_VERSION=$PANEL_MV CURRENT_PROJECT_VERSION=$PANEL_CV"
-            sed -e "s/\$(MARKETING_VERSION)/$PANEL_MV/g" -e "s/\$(CURRENT_PROJECT_VERSION)/$PANEL_CV/g" "$BITRISE_SOURCE_DIR/panel-app/PanelApp/Info.plist" > "$BITRISE_SOURCE_DIR/Payload/RafiPanel.app/Info.plist"
+            sed -e "s/\$(MARKETING_VERSION)/$PANEL_MV/g" -e "s/\$(CURRENT_PROJECT_VERSION)/$PANEL_CV/g" "$BITRISE_SOURCE_DIR/PanelInfo-source.plist" > "$BITRISE_SOURCE_DIR/Payload/RafiPanel.app/Info.plist"
             STAMPED_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$BITRISE_SOURCE_DIR/Payload/RafiPanel.app/Info.plist")
             if [ "$STAMPED_VER" != "$PANEL_MV" ]; then echo "ERROR: stamped CFBundleShortVersionString '$STAMPED_VER' != project.yml MARKETING_VERSION '$PANEL_MV'"; exit 1; fi
             /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity" "$BITRISE_SOURCE_DIR/Payload/RafiPanel.app/Info.plist" > /dev/null
