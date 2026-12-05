@@ -50,27 +50,76 @@ workflows:
             # 1.3.0 crashed instantly on launch on a stock device:
             # WebDriverAgentLib hard-loads @rpath/XCTest.framework/XCTest
             # and no developer image is mounted, so dyld could not resolve
-            # it from a normal app launch. An Xcode-built
-            # WebDriverAgentRunner-Runner.app ships its own XCTest stack in
-            # Frameworks/ — harvest exactly that set from a build-for-testing
-            # runner build on THIS image (binaries copied at build time,
-            # never committed to git). Testing.framework is deliberately
-            # skipped: upstream documents WDA does not need it (~6 MB).
-            # See panel-app/INTEGRATION-REPORT.md section 9.
+            # it from a normal app launch. Fix: bundle the XCTest stack
+            # inside the app, in the shape of an Xcode-built
+            # WebDriverAgentRunner-Runner.app. Testing.framework is
+            # deliberately skipped: upstream documents WDA does not need
+            # it (~6 MB). See panel-app/INTEGRATION-REPORT.md section 9.
+            #
+            # The stack is copied at build time from THIS image's own
+            # Xcode (binaries are never committed to git). The original
+            # 1.3.1 harvest took it from the build-for-testing runner
+            # app's Frameworks/ folder — build #109 proved that source
+            # wrong on this image: "** TEST BUILD SUCCEEDED **", then
+            # the harvest died instantly because a modern Xcode runner
+            # app is THIN (no Frameworks/ folder at all; the stack is
+            # expected from the device/testmanagerd). The stack now
+            # comes from Xcode's own iPhoneOS platform directories,
+            # where the device builds actually live:
+            #   <DEVELOPER_DIR>/Platforms/iPhoneOS.platform/Developer/
+            #     Library/Frameworks/{XCTest,...}.framework
+            #     the two dylibs are located by find over that same
+            #     platform Developer subtree (usr/lib,
+            #     Library/PrivateFrameworks, ...), first match wins.
+            # The build-for-testing below is kept as pure validation
+            # that the vendored runner tree still builds for testing on
+            # this image; its products are no longer harvested. Every
+            # source is resolved and printed BEFORE anything is copied;
+            # on any miss the script prints find candidates from the
+            # whole developer dir and fails loudly, so the build log
+            # stays self-explaining if the shape changes again.
             xcodebuild build-for-testing -project Vendor/WebDriverAgent/WebDriverAgent.xcodeproj -scheme WebDriverAgentRunner -configuration Debug -sdk iphoneos -destination "generic/platform=iOS" -derivedDataPath "$BITRISE_SOURCE_DIR/wda-runner-derived" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
-            RUNNER_APP=$(find "$BITRISE_SOURCE_DIR/wda-runner-derived" -type d -name "WebDriverAgentRunner-Runner.app" -path "*Build/Products/*" | head -1)
-            echo "Runner app harvested from: $RUNNER_APP"
-            test -n "$RUNNER_APP"
-            test -d "$RUNNER_APP/Frameworks"
+            DEVELOPER_DIR=$(xcode-select -p)
+            PLATFORM_DIR="$DEVELOPER_DIR/Platforms/iPhoneOS.platform"
+            PLATFORM_FRAMEWORKS="$PLATFORM_DIR/Developer/Library/Frameworks"
+            echo "XCTest stack source: DEVELOPER_DIR=$DEVELOPER_DIR"
+            echo "Platform dir: $PLATFORM_DIR"
+            echo "--- Platform Frameworks dir listing (diagnostic) ---"
+            ls -la "$PLATFORM_FRAMEWORKS" || true
             for fw in XCTest.framework XCTestCore.framework XCUIAutomation.framework XCTAutomationSupport.framework XCUnit.framework; do
-              test -d "$RUNNER_APP/Frameworks/$fw" || { echo "ERROR: $fw missing from runner build — XCTest stack shape changed on this Xcode image"; exit 1; }
-              rm -rf "Vendor/Frameworks/$fw"
-              cp -R "$RUNNER_APP/Frameworks/$fw" "Vendor/Frameworks/$fw"
+              if [ ! -d "$PLATFORM_FRAMEWORKS/$fw" ]; then
+                echo "ERROR: $fw missing at expected location: $PLATFORM_FRAMEWORKS/$fw"
+                echo "Candidates for $fw under $DEVELOPER_DIR:"
+                find "$DEVELOPER_DIR" -name "$fw" 2>/dev/null | head -20 || true
+                echo "ERROR: XCTest stack shape changed on this Xcode image — see candidates above"
+                exit 1
+              fi
+              echo "SOURCE $fw -> $PLATFORM_FRAMEWORKS/$fw"
             done
-            test -f "$RUNNER_APP/Frameworks/libXCTestSwiftSupport.dylib" || { echo "ERROR: libXCTestSwiftSupport.dylib missing from runner build"; exit 1; }
-            cp "$RUNNER_APP/Frameworks/libXCTestSwiftSupport.dylib" "Vendor/Frameworks/libXCTestSwiftSupport.dylib"
-            test -f "$RUNNER_APP/libXCTestBundleInject.dylib" || { echo "ERROR: libXCTestBundleInject.dylib missing at runner app root"; exit 1; }
-            cp "$RUNNER_APP/libXCTestBundleInject.dylib" "Vendor/Frameworks/libXCTestBundleInject.dylib"
+            for dylib in libXCTestSwiftSupport.dylib libXCTestBundleInject.dylib; do
+              CANDIDATES=$(find "$PLATFORM_DIR/Developer" -name "$dylib" 2>/dev/null || true)
+              if [ -z "$CANDIDATES" ]; then
+                echo "ERROR: $dylib not found anywhere under $PLATFORM_DIR/Developer"
+                echo "Candidates for $dylib under $DEVELOPER_DIR:"
+                find "$DEVELOPER_DIR" -name "$dylib" 2>/dev/null | head -20 || true
+                echo "ERROR: XCTest stack shape changed on this Xcode image — see candidates above"
+                exit 1
+              fi
+              echo "Candidates for $dylib under the platform Developer subtree:"
+              echo "$CANDIDATES"
+              RESOLVED=$(printf '%s\n' "$CANDIDATES" | head -n 1)
+              echo "SOURCE $dylib -> $RESOLVED"
+              if [ "$dylib" = "libXCTestSwiftSupport.dylib" ]; then XCTEST_SWIFT_SUPPORT="$RESOLVED"; else XCTEST_BUNDLE_INJECT="$RESOLVED"; fi
+            done
+            for fw in XCTest.framework XCTestCore.framework XCUIAutomation.framework XCTAutomationSupport.framework XCUnit.framework; do
+              rm -rf "Vendor/Frameworks/$fw"
+              cp -R "$PLATFORM_FRAMEWORKS/$fw" "Vendor/Frameworks/$fw"
+              test -d "Vendor/Frameworks/$fw" || { echo "ERROR: $fw failed to stage into Vendor/Frameworks"; exit 1; }
+            done
+            cp "$XCTEST_SWIFT_SUPPORT" "Vendor/Frameworks/libXCTestSwiftSupport.dylib"
+            test -f "Vendor/Frameworks/libXCTestSwiftSupport.dylib" || { echo "ERROR: libXCTestSwiftSupport.dylib failed to stage into Vendor/Frameworks"; exit 1; }
+            cp "$XCTEST_BUNDLE_INJECT" "Vendor/Frameworks/libXCTestBundleInject.dylib"
+            test -f "Vendor/Frameworks/libXCTestBundleInject.dylib" || { echo "ERROR: libXCTestBundleInject.dylib failed to stage into Vendor/Frameworks"; exit 1; }
             echo "Bundled XCTest stack staged in Vendor/Frameworks:"
             du -sh Vendor/Frameworks/*
             ls -la Vendor/Frameworks
