@@ -23,6 +23,10 @@ targets:
       path: PanelApp/Info.plist
     settings:
       base:
+        GENERATE_INFOPLIST_FILE: "NO"
+        INFOPLIST_FILE: PanelApp/Info.plist
+        MARKETING_VERSION: "1.1.0"
+        CURRENT_PROJECT_VERSION: "3"
         PRODUCT_BUNDLE_IDENTIFIER: me.dev-rafi.panel
         PRODUCT_NAME: RafiPanel
         TARGETED_DEVICE_FAMILY: "1,2"
