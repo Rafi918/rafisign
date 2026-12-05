@@ -6,11 +6,33 @@ struct JobsView: View {
     @EnvironmentObject var store: PanelStore
 
     @State private var confirmTestPrint = false
+    @State private var reprintTarget: PrintArchiveItem?
+
+    private var reprintConfirmBinding: Binding<Bool> {
+        Binding(
+            get: { reprintTarget != nil },
+            set: { if !$0 { reprintTarget = nil } }
+        )
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
+                    if let message = store.actionMessage {
+                        HStack(spacing: 10) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(Theme.palm)
+                            Text(message)
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.ink)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                        .background(Theme.palm.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+
                     if let message = store.errorMessage {
                         HStack(spacing: 10) {
                             Image(systemName: "wifi.exclamationmark")
@@ -27,6 +49,10 @@ struct JobsView: View {
 
                     if let printer = store.status?.printer {
                         printerCard(printer)
+                    }
+
+                    if let archive = store.status?.printArchive, !archive.isEmpty {
+                        archiveCard(archive)
                     }
 
                     if let jobs = store.status?.jobs {
@@ -80,6 +106,22 @@ struct JobsView: View {
             } message: {
                 Text("الطابعة راح تطبع صفحة وحدة مكتوب عليها إنها اختبار.")
             }
+            .alert("إعادة طباعة", isPresented: reprintConfirmBinding) {
+                Button("إلغاء", role: .cancel) {
+                    reprintTarget = nil
+                }
+                Button("اطبع") {
+                    if let item = reprintTarget {
+                        Task {
+                            await store.perform("reprint", arg: item.id)
+                            await store.refresh()
+                        }
+                    }
+                    reprintTarget = nil
+                }
+            } message: {
+                Text("تطبع \(reprintTarget?.name ?? "الملف") من جديد؟")
+            }
         }
     }
 
@@ -99,6 +141,9 @@ struct JobsView: View {
                 StatBlock(value: "\(printer.printedToday ?? 0)", label: "انطبع اليوم")
                 StatBlock(value: "\(printer.queueJobs ?? 0)", label: "شغل بالانتظار")
             }
+            if let supplies = printer.supplies {
+                suppliesBlock(supplies)
+            }
             Button {
                 confirmTestPrint = true
             } label: {
@@ -109,6 +154,98 @@ struct JobsView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(Theme.palm)
+        }
+    }
+
+    // MARK: - Printer supplies (v1.2)
+
+    private func suppliesBlock(_ supplies: PrinterSupplies) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let ink = supplies.ink, !ink.isEmpty {
+                Text("الحبر")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(Theme.ink)
+                ForEach(Array(ink.enumerated()), id: \.offset) { _, item in
+                    inkRow(item)
+                }
+            }
+            switch (supplies.paper ?? "").lowercased() {
+            case "empty":
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                    Text("الورق خالص")
+                        .font(.subheadline.bold())
+                }
+                .foregroundStyle(.red)
+            case "ok":
+                Text("الورق موجود")
+                    .font(.caption)
+                    .foregroundStyle(Theme.softInk)
+            default:
+                EmptyView()
+            }
+        }
+    }
+
+    private func inkRow(_ ink: InkLevel) -> some View {
+        let level = ink.clampedLevel
+        return HStack(spacing: 10) {
+            Text(ink.displayName)
+                .font(.subheadline)
+                .foregroundStyle(Theme.ink)
+                .frame(width: 52, alignment: .leading)
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(Theme.softInk.opacity(0.18))
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(level < 20 ? Theme.clay : Theme.palm)
+                        .frame(width: geo.size.width * CGFloat(level) / 100)
+                }
+            }
+            .frame(height: 10)
+            Text("\(level)٪")
+                .font(.caption.bold())
+                .foregroundStyle(Theme.ink)
+                .frame(width: 40)
+        }
+    }
+
+    // MARK: - Print archive (v1.2)
+
+    private func archiveCard(_ items: [PrintArchiveItem]) -> some View {
+        PanelCard(title: "أرشيف المطبوعات", systemImage: "archivebox.fill") {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(items) { item in
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.name ?? "ملف")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(Theme.ink)
+                            HStack(spacing: 6) {
+                                if let date = item.date {
+                                    Text(formatServerTimestamp(date))
+                                }
+                                if let pages = item.pages {
+                                    Text("· \(pages) صفحة")
+                                }
+                            }
+                            .font(.caption)
+                            .foregroundStyle(Theme.softInk)
+                        }
+                        Spacer()
+                        Button("إعادة طباعة") {
+                            reprintTarget = item
+                        }
+                        .font(.subheadline.bold())
+                        .buttonStyle(.bordered)
+                        .tint(Theme.palm)
+                    }
+                    if item.id != items.last?.id {
+                        Divider()
+                    }
+                }
+            }
         }
     }
 

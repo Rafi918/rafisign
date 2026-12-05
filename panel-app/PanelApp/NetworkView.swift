@@ -1,4 +1,5 @@
 import SwiftUI
+import Charts
 
 /// الشبكة — v1.1: internet speed check, ad-block counters for today,
 /// and who is on the home Wi-Fi (from Kali's ARP table + leases).
@@ -73,6 +74,14 @@ struct NetworkView: View {
                         .font(.caption)
                         .foregroundStyle(Theme.softInk)
                 }
+                if let history = speed.history {
+                    let points = history
+                        .filter { $0.dateValue != nil && $0.downMbps != nil }
+                        .sorted { ($0.dateValue ?? .distantPast) < ($1.dateValue ?? .distantPast) }
+                    if points.count >= 2 {
+                        speedChart(points)
+                    }
+                }
             } else {
                 Text("ما انفحصت السرعة بعد")
                     .font(.subheadline)
@@ -98,6 +107,48 @@ struct NetworkView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(Theme.palm)
+        }
+    }
+
+    // MARK: - Speed history chart (v1.2)
+
+    private func speedChart(_ points: [SpeedPoint]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("سرعات الفحوصات الأخيرة")
+                .font(.caption.bold())
+                .foregroundStyle(Theme.softInk)
+            Chart {
+                ForEach(Array(points.enumerated()), id: \.offset) { _, point in
+                    BarMark(
+                        x: .value("الوقت", point.dateValue ?? Date()),
+                        y: .value("السرعة", point.downMbps ?? 0)
+                    )
+                    .foregroundStyle(Theme.clay)
+                    .cornerRadius(3)
+                }
+            }
+            .frame(height: 110)
+            .chartXAxis {
+                AxisMarks(values: .automatic(desiredCount: 4)) { value in
+                    AxisGridLine()
+                        .foregroundStyle(Theme.softInk.opacity(0.2))
+                    AxisValueLabel {
+                        if let d = value.as(Date.self) {
+                            Text(formatTime12h(d))
+                                .font(.caption2)
+                                .foregroundStyle(Theme.softInk)
+                        }
+                    }
+                }
+            }
+            .chartYAxis {
+                AxisMarks { _ in
+                    AxisGridLine()
+                        .foregroundStyle(Theme.softInk.opacity(0.2))
+                    AxisValueLabel()
+                        .font(.caption2)
+                }
+            }
         }
     }
 

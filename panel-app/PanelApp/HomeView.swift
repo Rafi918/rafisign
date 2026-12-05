@@ -11,6 +11,21 @@ struct HomeView: View {
                     if let message = store.errorMessage {
                         errorBanner(message)
                     }
+                    if let days = CertInfo.daysRemaining, days <= 2 {
+                        HStack(spacing: 10) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                            Text(days < 0
+                                 ? "شهادة اللوحة انتهت — جدّدها من المحرك"
+                                 : "تنبيه: شهادة اللوحة باقي لها \(days) يوم بس — جدّدها من المحرك قبل ما تخلص")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(Theme.ink)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                        .background(Color.orange.opacity(0.15))
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
                     if let status = store.status {
                         statusCards(status)
                     } else if store.isLoading {
@@ -149,6 +164,27 @@ struct HomeView: View {
                 label: "مرة انقطعت الكهرباء اليوم",
                 tint: status.powerCutsToday > 0 ? Theme.clay : Theme.ink
             )
+        }
+
+        // TV channel self-heal (v1.2)
+        if let tv = status.tv {
+            PanelCard(title: "التلفزيون", systemImage: "tv.fill") {
+                if let lastHeal = tv.lastHeal {
+                    Text("آخر إصلاح للقنوات: \(formatServerTimestamp(lastHeal))")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.ink)
+                }
+                if let alive = tv.alive, let total = tv.total {
+                    StatBlock(value: "\(alive) من \(total)", label: "قناة حية")
+                }
+                HStack(spacing: 8) {
+                    Image(systemName: (tv.pushed ?? false) ? "checkmark.circle.fill" : "clock.fill")
+                        .foregroundStyle((tv.pushed ?? false) ? Theme.palm : Theme.clay)
+                    Text((tv.pushed ?? false) ? "القائمة وصلت للتلفزيون" : "القائمة تنتظر تشغيل التلفزيون")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.ink)
+                }
+            }
         }
     }
 

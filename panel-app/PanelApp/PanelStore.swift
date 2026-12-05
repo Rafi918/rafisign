@@ -63,6 +63,8 @@ final class PanelStore: ObservableObject {
                 actionMessage = "انرسل — شاشة الكالي اشتغلت"
             case "test_print":
                 actionMessage = "انرسلت صفحة الاختبار — الطابعة راح تطبعها هسه"
+            case "reprint":
+                actionMessage = "انرسل — الملف حينطبع من جديد هسه"
             case "speed_test":
                 actionMessage = "بدأ فحص السرعة — النتيجة تظهر بقسم الشبكة بعد ثواني"
             case "all_off":

@@ -40,6 +40,10 @@ struct PanelStatus: Decodable {
     var speed: SpeedStatus?
     var adblock: AdblockStatus?
     var bots: [BotStatus]?
+    /// v1.2 sections — optional like everything else: the agent adds
+    /// them when it can, and the UI hides whatever is absent.
+    var printArchive: [PrintArchiveItem]?
+    var tv: TVStatus?
 
     enum CodingKeys: String, CodingKey {
         case device
@@ -60,6 +64,8 @@ struct PanelStatus: Decodable {
         case speed
         case adblock
         case bots
+        case printArchive = "print_archive"
+        case tv
     }
 
     init(from decoder: Decoder) throws {
@@ -94,6 +100,8 @@ struct PanelStatus: Decodable {
         speed = (try? c.decodeIfPresent(SpeedStatus.self, forKey: .speed)) ?? nil
         adblock = (try? c.decodeIfPresent(AdblockStatus.self, forKey: .adblock)) ?? nil
         bots = (try? c.decodeIfPresent([BotStatus].self, forKey: .bots)) ?? nil
+        printArchive = (try? c.decodeIfPresent([PrintArchiveItem].self, forKey: .printArchive)) ?? nil
+        tv = (try? c.decodeIfPresent(TVStatus.self, forKey: .tv)) ?? nil
     }
 }
 
@@ -206,11 +214,42 @@ struct PrinterStatus: Decodable {
     var online: Bool?
     var queueJobs: Int?
     var printedToday: Int?
+    /// v1.2: ink levels + paper state, when the agent can read them.
+    var supplies: PrinterSupplies?
 
     enum CodingKeys: String, CodingKey {
         case online
         case queueJobs = "queue_jobs"
         case printedToday = "printed_today"
+        case supplies
+    }
+}
+
+/// Ink + paper state of the Brother printer (v1.2).
+struct PrinterSupplies: Decodable {
+    var ink: [InkLevel]?
+    /// "ok" | "empty" | "unknown"
+    var paper: String?
+}
+
+/// One ink marker's remaining level (0–100).
+struct InkLevel: Decodable {
+    var name: String?
+    var level: Int?
+
+    /// Arabic display name for the marker; unknown names pass through raw.
+    var displayName: String {
+        let raw = (name ?? "").trimmingCharacters(in: .whitespaces)
+        let v = raw.lowercased()
+        if v.contains("black") || v == "bk" || v == "k" { return "أسود" }
+        if v.contains("cyan") || v == "c" { return "سماوي" }
+        if v.contains("magenta") || v == "m" { return "وردي" }
+        if v.contains("yellow") || v == "y" { return "أصفر" }
+        return raw.isEmpty ? "حبر" : raw
+    }
+
+    var clampedLevel: Int {
+        min(max(level ?? 0, 0), 100)
     }
 }
 
@@ -244,11 +283,32 @@ struct SpeedStatus: Decodable {
     var downMbps: Double?
     var pingMs: Double?
     var at: Double?
+    /// v1.2: past checks for the history chart (oldest → newest).
+    var history: [SpeedPoint]?
 
     enum CodingKeys: String, CodingKey {
         case downMbps = "down_mbps"
         case pingMs = "ping_ms"
         case at
+        case history
+    }
+}
+
+/// One past speed check. `at` arrives as a STRING timestamp here
+/// (unlike SpeedStatus.at, which is epoch seconds).
+struct SpeedPoint: Decodable {
+    var at: String?
+    var downMbps: Double?
+    var pingMs: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case at
+        case downMbps = "down_mbps"
+        case pingMs = "ping_ms"
+    }
+
+    var dateValue: Date? {
+        at.flatMap { parseServerDate($0) }
     }
 }
 
@@ -260,6 +320,44 @@ struct AdblockStatus: Decodable {
     enum CodingKeys: String, CodingKey {
         case blockedToday = "blocked_today"
         case queriesToday = "queries_today"
+    }
+}
+
+// MARK: - v1.2 sections (all optional in the payload)
+
+/// One file in the print archive — a past print-factory output the
+/// agent can reprint on demand (POST /action reprint, arg = id).
+struct PrintArchiveItem: Decodable, Identifiable {
+    var rawId: String?
+    var name: String?
+    /// Server timestamp string (see parseServerDate for the shapes).
+    var date: String?
+    var pages: Int?
+
+    var id: String { rawId ?? name ?? "archive-item" }
+
+    enum CodingKeys: String, CodingKey {
+        case rawId = "id"
+        case name
+        case date
+        case pages
+    }
+}
+
+/// TV channel self-heal state from the agent's `tv` object.
+struct TVStatus: Decodable {
+    /// Server timestamp string of the last channel-heal run.
+    var lastHeal: String?
+    var alive: Int?
+    var total: Int?
+    /// True once the healed list has been pushed to the TV box.
+    var pushed: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case lastHeal = "last_heal"
+        case alive
+        case total
+        case pushed
     }
 }
 

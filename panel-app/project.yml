@@ -10,8 +10,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.1.2"
-    CURRENT_PROJECT_VERSION: "5"
+    MARKETING_VERSION: "1.2.0"
+    CURRENT_PROJECT_VERSION: "6"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
 targets:
   RafiPanel:
@@ -25,8 +25,8 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: "NO"
         INFOPLIST_FILE: PanelApp/Info.plist
-        MARKETING_VERSION: "1.1.2"
-        CURRENT_PROJECT_VERSION: "5"
+        MARKETING_VERSION: "1.2.0"
+        CURRENT_PROJECT_VERSION: "6"
         PRODUCT_BUNDLE_IDENTIFIER: me.dev-rafi.panel
         PRODUCT_NAME: RafiPanel
         TARGETED_DEVICE_FAMILY: "1,2"

@@ -96,6 +96,23 @@ struct SettingsView: View {
                         }
                     }
 
+                    if let days = CertInfo.daysRemaining {
+                        PanelCard(title: "شهادة اللوحة", systemImage: "checkmark.seal.fill") {
+                            if days < 0 {
+                                Text("الشهادة انتهت — جدّد اللوحة من المحرك")
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(Theme.clay)
+                            } else {
+                                Text("شهادة اللوحة: باقي \(days) يوم")
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(days <= 2 ? Color.orange : Theme.ink)
+                                Text("هاي شهادة توقيع اللوحة نفسها. من تخلص، اللوحة ما تنفتح إلا تجدّدها من المحرك.")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.softInk)
+                            }
+                        }
+                    }
+
                     PanelCard(title: "تحديث التطبيق", systemImage: "arrow.down.circle.fill") {
                         Text("النسخة الحالية: \(UpdateChecker.currentVersion)")
                             .font(.subheadline)

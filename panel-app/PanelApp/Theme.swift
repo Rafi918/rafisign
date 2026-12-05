@@ -88,6 +88,51 @@ func formatLogLine(_ line: String) -> String {
     return line.replacingCharacters(in: fullRange, with: "\(hour12):\(minute) \(symbol)")
 }
 
+/// Parses a server timestamp string into a Date. The agent sends a
+/// few shapes: ISO-8601 ("2026-12-05T13:30:00" / with Z / fractional
+/// seconds), "yyyy-MM-dd HH:mm:ss", or a bare epoch-seconds string.
+/// Returns nil for anything else — callers hide the UI then.
+func parseServerDate(_ raw: String) -> Date? {
+    let text = raw.trimmingCharacters(in: .whitespaces)
+    if text.isEmpty { return nil }
+    if let epoch = Double(text) {
+        return Date(timeIntervalSince1970: epoch)
+    }
+    let iso = ISO8601DateFormatter()
+    iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let d = iso.date(from: text) { return d }
+    iso.formatOptions = [.withInternetDateTime]
+    if let d = iso.date(from: text) { return d }
+    let df = DateFormatter()
+    df.locale = Locale(identifier: "en_US_POSIX")
+    for fmt in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd HH:mm"] {
+        df.dateFormat = fmt
+        if let d = df.date(from: text) { return d }
+    }
+    return nil
+}
+
+/// Display form of a server timestamp: "اليوم ٥:٣٠ م", "أمس ٩:٠٥ ص",
+/// or "٥ ديسمبر ٥:٣٠ م" — always 12-hour with ص/م. Unparseable input
+/// falls back to the log-line rewrite (which 12-hour-ifies an embedded
+/// HH:MM:SS) and then to the raw string.
+func formatServerTimestamp(_ raw: String) -> String {
+    guard let date = parseServerDate(raw) else { return formatLogLine(raw) }
+    let cal = Calendar.current
+    let day: String
+    if cal.isDateInToday(date) {
+        day = "اليوم"
+    } else if cal.isDateInYesterday(date) {
+        day = "أمس"
+    } else {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "ar")
+        df.dateFormat = "d MMMM"
+        day = df.string(from: date)
+    }
+    return "\(day) \(formatTime12h(date))"
+}
+
 /// Formats an uptime in seconds into a short Arabic string.
 func formatUptime(_ seconds: Double) -> String {
     let total = Int(seconds)
