@@ -45,13 +45,31 @@ targets:
       # present-but-unloadable weak framework killed the process
       # before main(). Fix: bundle the XCTest stack inside the app —
       # the exact shape of an Xcode-built WebDriverAgentRunner-Runner
-      # .app. The panel-build prep step harvests these from a
-      # build-for-testing runner build on the Bitrise image at build
-      # time (binaries are NEVER committed to git). link: false is
-      # deliberate: the app must gain NO load commands for them —
-      # they sit in Frameworks/ purely so WDA's @rpath search
-      # (@executable_path/Frameworks) finds them when WDA loads.
-      # See INTEGRATION-REPORT.md §9 before touching this.
+      # .app. The panel-build prep step copies the stack from the
+      # Bitrise image's own Xcode at build time (binaries are NEVER
+      # committed to git). link: false is deliberate: the app must
+      # gain NO load commands for them — they sit in Frameworks/
+      # purely so WDA's @rpath search (@executable_path/Frameworks)
+      # finds them when WDA loads. See INTEGRATION-REPORT.md §9
+      # before touching this.
+      #
+      # The bundled set is NOT hand-maintained. The prep step
+      # computes the load-time CLOSURE on the build machine: seeded
+      # from WebDriverAgentLib's own @rpath deps, it walks
+      # `otool -l` output item by item, resolving every @rpath dep
+      # from the image's iPhoneOS platform directories, then
+      # REWRITES the block between the markers below to exactly the
+      # harvested set and asserts it matches Vendor/Frameworks/ on
+      # disk. The entries committed between the markers are the
+      # EXPECTED closure on the current Xcode image — if a future
+      # image's closure differs, the build rewrites this block in
+      # its own working copy and the log shows the closure tree.
+      # XCUnit.framework and libXCTestBundleInject.dylib are
+      # deliberately absent: nothing in the closure references them
+      # (XCUnit does not even exist in the Xcode 27.2 iPhoneOS
+      # platform tree — build #113; BundleInject is
+      # runner-executable injection machinery). See §9.10.
+      # === BEGIN closure-generated XCTest stack (rewritten by the panel-build prep step — do not hand-edit) ===
       - framework: Vendor/Frameworks/XCTest.framework
         embed: true
         codeSign: true
@@ -68,18 +86,11 @@ targets:
         embed: true
         codeSign: true
         link: false
-      - framework: Vendor/Frameworks/XCUnit.framework
-        embed: true
-        codeSign: true
-        link: false
       - framework: Vendor/Frameworks/libXCTestSwiftSupport.dylib
         embed: true
         codeSign: true
         link: false
-      - framework: Vendor/Frameworks/libXCTestBundleInject.dylib
-        embed: true
-        codeSign: true
-        link: false
+      # === END closure-generated XCTest stack ===
     settings:
       base:
         GENERATE_INFOPLIST_FILE: "NO"

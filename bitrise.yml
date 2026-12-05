@@ -60,31 +60,51 @@ workflows:
             # it (~6 MB). See panel-app/INTEGRATION-REPORT.md section 9.
             #
             # The stack is copied at build time from THIS image's own
-            # Xcode (binaries are never committed to git). The original
-            # 1.3.1 harvest took it from the build-for-testing runner
-            # app's Frameworks/ folder — build #109 proved that source
-            # wrong on this image: "** TEST BUILD SUCCEEDED **", then
-            # the harvest died instantly because a modern Xcode runner
-            # app is THIN (no Frameworks/ folder at all; the stack is
-            # expected from the device/testmanagerd). The stack now
-            # comes from Xcode's own iPhoneOS platform directories.
-            # Build #111 then proved the exact layout on this image:
-            # only XCTest.framework sits in
-            #   <PLATFORM>/Developer/Library/Frameworks/
-            # while XCTestCore / XCUIAutomation /
-            # XCTAutomationSupport / XCUnit live in
-            #   <PLATFORM>/Developer/Library/PrivateFrameworks/
-            # (with further copies inside the SDK itself). Acceptance
-            # is therefore TIERED: the first existing copy under the
-            # iPhoneOS platform Developer subtree wins, in the order
-            # Library/Frameworks, Library/PrivateFrameworks, usr/lib,
-            # then the SDKs' own Developer/Library/{Private,}Frameworks
-            # and usr/lib, then any other location under that subtree —
-            # and every chosen copy is arch-verified with lipo as a
-            # device binary (arm64 present, x86_64 absent) before it
-            # is staged. There is deliberately NO fallback to another
-            # platform's copy: a simulator build would be the wrong
-            # binary entirely. See INTEGRATION-REPORT.md section 9.9.
+            # Xcode (binaries are never committed to git). The harvest
+            # changed shape three times as builds exposed the image's
+            # real layout: #109 killed the runner-app harvest (a modern
+            # Xcode runner app is THIN — no Frameworks/ folder at all;
+            # the stack is expected from the device/testmanagerd); #111
+            # showed the stack is SPLIT across the platform's
+            # Library/Frameworks and Library/PrivateFrameworks (hence
+            # the tiered resolver below); #113 killed the fixed 7-item
+            # list itself: XCUnit.framework — copied from Appium's docs
+            # describing what OLD runner templates embed — does not
+            # exist ANYWHERE under this image's iPhoneOS platform
+            # Developer tree, and (see the closure note below) nothing
+            # in the stack's load graph references it. A hand-maintained
+            # list is the bug, not the data.
+            #
+            # The bundled set is therefore a COMPUTED LOAD-TIME
+            # CLOSURE. The walk is seeded from WebDriverAgentLib's own
+            # @rpath deps (printed below as a sanity check —
+            # XCTest.framework must be among them, and per the 1.3.0
+            # binary diagnosis it is WDA's ONLY @rpath dep). Each
+            # item's load commands are read with otool; every
+            # @rpath / @executable_path / @loader_path dep is resolved
+            # from the platform Developer tree (tiered resolver,
+            # lipo-verified as a device binary), staged into
+            # Vendor/Frameworks, and walked in turn until the closure
+            # is complete. Absolute-path deps (/System/Library/**,
+            # /usr/lib/**) are OS-provided and skipped; the Swift
+            # runtime (libswift*.dylib, shipped with iOS since 12.2)
+            # is noted and skipped the same way. A referenced but
+            # unresolvable HARD dep fails the build loudly; an
+            # unresolvable WEAK dep is noted and skipped (dyld
+            # tolerates a missing weak dep — that is what weak means).
+            # The two old fixed-list dylibs are no longer special:
+            # libXCTestSwiftSupport enters only if the walk reaches
+            # it; libXCTestBundleInject — runner-executable injection
+            # machinery, referenced by the runner's main binary, not
+            # by any framework — is expected NOT to be reached and
+            # therefore not bundled.
+            #
+            # After the walk, the panel target's embedded-framework
+            # block in project.yml (between the closure markers) is
+            # rewritten to EXACTLY the harvested set and asserted
+            # equal to the Vendor/Frameworks contents, so the app
+            # embeds precisely the closure — no more, no less.
+            #
             # The build-for-testing below is kept as pure validation
             # that the vendored runner tree still builds for testing
             # on this image; its products are not harvested. Every
@@ -149,35 +169,159 @@ workflows:
               esac
               return 0
             }
-            for fw in XCTest.framework XCTestCore.framework XCUIAutomation.framework XCTAutomationSupport.framework XCUnit.framework; do
-              echo "Candidates for $fw under $PLATFORM_DEV:"
-              find "$PLATFORM_DEV" -name "$fw" 2>/dev/null | head -20 || true
-              SRC=$(resolve_item "$fw") || { echo "ERROR: no iPhoneOS candidate found for '$fw' under $PLATFORM_DEV — XCTest stack shape changed on this Xcode image"; exit 1; }
-              echo "SOURCE $fw -> $SRC"
-              check_device_binary "$SRC/${fw%.framework}" || exit 1
-              eval "SRC_${fw%.framework}=\"\$SRC\""
+            # dep_items <binary>: print "<item>|<weak>" for every load
+            # dep whose install name is @rpath/...,
+            # @executable_path/... or @loader_path/... — <item> is
+            # the framework dir name (Foo.framework) or the dylib
+            # file name; <weak> is 1 only when EVERY load command
+            # for that item is LC_LOAD_WEAK_DYLIB, else 0.
+            # Absolute-path deps (/System/Library/**, /usr/lib/**)
+            # are OS-provided and never printed. Parsed from
+            # `otool -l` (not -L) so the weak/hard distinction
+            # survives; a dep that appears both ways counts as hard.
+            # The binary's own LC_ID_DYLIB is NOT a dep and is
+            # filtered out here (otherwise WebDriverAgentLib would
+            # seed the walk with itself).
+            dep_items() {
+              local bin="$1" own
+              case "$bin" in
+                *.framework/*) own=$(basename "$(dirname "$bin")") ;;
+                *) own=$(basename "$bin") ;;
+              esac
+              otool -l "$bin" 2>/dev/null | awk -v own="$own" '
+                $1 == "cmd" { weak = ($2 == "LC_LOAD_WEAK_DYLIB") ? 1 : 0; next }
+                $1 == "name" && $2 ~ /^@/ {
+                  inst = $2
+                  n = split(inst, parts, "/")
+                  item = ""
+                  for (i = 1; i <= n; i++) if (parts[i] ~ /\.framework$/) { item = parts[i]; break }
+                  if (item == "") item = parts[n]
+                  if (item == own) next
+                  if (!(item in seen)) { seen[item] = weak; order[++c] = item }
+                  else if (weak == 0) seen[item] = 0
+                }
+                END { for (i = 1; i <= c; i++) print order[i] "|" seen[order[i]] }
+              '
+            }
+            # append_line <current> <line>: newline-join without a
+            # trailing newline (bash 3.2-safe list handling).
+            append_line() {
+              if [ -z "$1" ]; then printf '%s' "$2"; else printf '%s\n%s' "$1" "$2"; fi
+            }
+            # in_list <list> <item>: exact-line membership test.
+            in_list() {
+              printf '%s\n' "$1" | grep -Fqx -- "$2"
+            }
+            # --- Closure walk: seed = WebDriverAgentLib's own deps ---
+            WDA_BIN="Vendor/Frameworks/WebDriverAgentLib.framework/WebDriverAgentLib"
+            echo "--- WebDriverAgentLib load commands (otool -L sanity: its only @rpath dep must be XCTest.framework) ---"
+            otool -L "$WDA_BIN"
+            SEEDS=$(dep_items "$WDA_BIN")
+            echo "--- WebDriverAgentLib @rpath deps (closure seeds, item|weak) ---"
+            printf '%s\n' "$SEEDS"
+            SEED_ITEMS=$(printf '%s\n' "$SEEDS" | cut -d'|' -f1)
+            case "$SEED_ITEMS" in
+              *XCTest.framework*) ;;
+              *) echo "ERROR: XCTest.framework is not among WebDriverAgentLib's @rpath deps — its load shape changed; refusing to guess the closure seed"; exit 1 ;;
+            esac
+            QUEUE=""
+            VISITED=""
+            SKIPPED=""
+            CLOSURE=""
+            for seed in $SEED_ITEMS; do
+              seed_weak=$(printf '%s\n' "$SEEDS" | awk -F'|' -v s="$seed" '$1 == s { print $2 }')
+              QUEUE=$(append_line "$QUEUE" "$seed|WebDriverAgentLib.framework|$seed_weak")
             done
-            for dylib in libXCTestSwiftSupport.dylib libXCTestBundleInject.dylib; do
-              echo "Candidates for $dylib under $PLATFORM_DEV:"
-              find "$PLATFORM_DEV" -name "$dylib" 2>/dev/null | head -20 || true
-              SRC=$(resolve_item "$dylib") || { echo "ERROR: no iPhoneOS candidate found for '$dylib' under $PLATFORM_DEV — XCTest stack shape changed on this Xcode image"; exit 1; }
-              echo "SOURCE $dylib -> $SRC"
-              check_device_binary "$SRC" || exit 1
-              eval "SRC_${dylib%.dylib}=\"\$SRC\""
+            while [ -n "$QUEUE" ]; do
+              entry=$(printf '%s\n' "$QUEUE" | head -n 1)
+              QUEUE=$(printf '%s\n' "$QUEUE" | tail -n +2)
+              item=${entry%%|*}
+              rest=${entry#*|}
+              parent=${rest%%|*}
+              weak=${rest#*|}
+              if in_list "$VISITED" "$item"; then continue; fi
+              if [ "$weak" = "1" ] && in_list "$SKIPPED" "$item"; then continue; fi
+              echo "Candidates for $item under $PLATFORM_DEV:"
+              find "$PLATFORM_DEV" -name "$item" 2>/dev/null | head -20 || true
+              SRC=$(resolve_item "$item") || {
+                if [ "$weak" = "1" ]; then
+                  echo "NOTE: weak dep '$item' (required by $parent) has no iPhoneOS candidate under $PLATFORM_DEV — skipped; dyld tolerates a missing weak dep"
+                  SKIPPED=$(append_line "$SKIPPED" "$item")
+                  continue
+                fi
+                echo "ERROR: '$item' is required by $parent but no iPhoneOS candidate exists under $PLATFORM_DEV — XCTest stack shape changed on this Xcode image"
+                exit 1
+              }
+              echo "SOURCE $item -> $SRC"
+              case "$item" in
+                *.framework) ITEM_BIN="$SRC/${item%.framework}" ;;
+                *) ITEM_BIN="$SRC" ;;
+              esac
+              check_device_binary "$ITEM_BIN" || exit 1
+              VISITED=$(append_line "$VISITED" "$item")
+              CLOSURE=$(append_line "$CLOSURE" "$item <- $parent")
+              rm -rf "Vendor/Frameworks/$item"
+              if [ -d "$SRC" ]; then cp -R "$SRC" "Vendor/Frameworks/$item"; else cp "$SRC" "Vendor/Frameworks/$item"; fi
+              test -e "Vendor/Frameworks/$item" || { echo "ERROR: $item failed to stage into Vendor/Frameworks"; exit 1; }
+              case "$item" in
+                *.framework) STAGED_BIN="Vendor/Frameworks/$item/${item%.framework}" ;;
+                *) STAGED_BIN="Vendor/Frameworks/$item" ;;
+              esac
+              for dep_line in $(dep_items "$STAGED_BIN"); do
+                dep=${dep_line%%|*}
+                dep_weak=${dep_line#*|}
+                if [ "$dep" = "$item" ]; then continue; fi
+                case "$dep" in
+                  libswift*.dylib) echo "NOTE: $dep is referenced by $item but is OS-provided (the Swift runtime ships with iOS) — not bundled" ;;
+                  *) QUEUE=$(append_line "$QUEUE" "$dep|$item|$dep_weak") ;;
+                esac
+              done
             done
-            for fw in XCTest.framework XCTestCore.framework XCUIAutomation.framework XCTAutomationSupport.framework XCUnit.framework; do
-              eval "SRC=\$SRC_${fw%.framework}"
-              rm -rf "Vendor/Frameworks/$fw"
-              cp -R "$SRC" "Vendor/Frameworks/$fw"
-              test -d "Vendor/Frameworks/$fw" || { echo "ERROR: $fw failed to stage into Vendor/Frameworks"; exit 1; }
-            done
-            cp "$SRC_libXCTestSwiftSupport" "Vendor/Frameworks/libXCTestSwiftSupport.dylib"
-            test -f "Vendor/Frameworks/libXCTestSwiftSupport.dylib" || { echo "ERROR: libXCTestSwiftSupport.dylib failed to stage into Vendor/Frameworks"; exit 1; }
-            cp "$SRC_libXCTestBundleInject" "Vendor/Frameworks/libXCTestBundleInject.dylib"
-            test -f "Vendor/Frameworks/libXCTestBundleInject.dylib" || { echo "ERROR: libXCTestBundleInject.dylib failed to stage into Vendor/Frameworks"; exit 1; }
+            echo "--- XCTest stack closure (item <- required by) ---"
+            printf '%s\n' "$CLOSURE"
             echo "Bundled XCTest stack staged in Vendor/Frameworks:"
             du -sh Vendor/Frameworks/*
             ls -la Vendor/Frameworks
+            # --- Sync project.yml to the harvested closure ---
+            # The panel target's embedded-framework block (between
+            # the closure markers) is rewritten to EXACTLY the
+            # harvested set, and the result is asserted equal to
+            # the Vendor/Frameworks contents (minus
+            # WebDriverAgentLib, which is built, not harvested,
+            # and declared outside the markers). The version lines
+            # must not move: they are compared before/after.
+            echo "--- Syncing project.yml embedded-framework block to the harvested closure ---"
+            MV_BEFORE=$(grep -m1 'MARKETING_VERSION' project.yml || true)
+            CV_BEFORE=$(grep -m1 'CURRENT_PROJECT_VERSION' project.yml || true)
+            HARVESTED=$(printf '%s\n' "$VISITED" | sort -u)
+            BLOCK_FILE=$(mktemp)
+            printf '%s\n' "$HARVESTED" | while IFS= read -r item; do
+              [ -n "$item" ] || continue
+              printf '      - framework: Vendor/Frameworks/%s\n        embed: true\n        codeSign: true\n        link: false\n' "$item"
+            done > "$BLOCK_FILE"
+            awk -v block="$BLOCK_FILE" '
+              index($0, "BEGIN closure-generated XCTest stack") { print; while ((getline line < block) > 0) print line; skip = 1; next }
+              index($0, "END closure-generated XCTest stack") { skip = 0; print; next }
+              skip == 0 { print }
+            ' project.yml > project.yml.closure-new
+            mv project.yml.closure-new project.yml
+            MV_AFTER=$(grep -m1 'MARKETING_VERSION' project.yml || true)
+            CV_AFTER=$(grep -m1 'CURRENT_PROJECT_VERSION' project.yml || true)
+            [ "$MV_BEFORE" = "$MV_AFTER" ] || { echo "ERROR: MARKETING_VERSION line moved during project.yml sync: '$MV_BEFORE' -> '$MV_AFTER'"; exit 1; }
+            [ "$CV_BEFORE" = "$CV_AFTER" ] || { echo "ERROR: CURRENT_PROJECT_VERSION line moved during project.yml sync: '$CV_BEFORE' -> '$CV_AFTER'"; exit 1; }
+            echo "Version lines unchanged by the sync: $MV_AFTER / $CV_AFTER"
+            YML_SET=$(awk '/BEGIN closure-generated XCTest stack/ { f = 1; next } /END closure-generated XCTest stack/ { f = 0 } f' project.yml | grep -o 'Vendor/Frameworks/[^ "]*' | sed 's|.*/||' | sort -u)
+            DISK_SET=$(ls Vendor/Frameworks | grep -v '^WebDriverAgentLib\.framework$' | sort -u)
+            if [ "$YML_SET" != "$DISK_SET" ]; then
+              echo "ERROR: project.yml embedded set != Vendor/Frameworks contents"
+              echo "--- project.yml set ---"
+              printf '%s\n' "$YML_SET"
+              echo "--- Vendor/Frameworks set ---"
+              printf '%s\n' "$DISK_SET"
+              exit 1
+            fi
+            echo "project.yml embedded set == Vendor/Frameworks contents:"
+            printf '%s\n' "$DISK_SET"
     - script@1:
         title: Build Rafi Panel IPA
         inputs:
