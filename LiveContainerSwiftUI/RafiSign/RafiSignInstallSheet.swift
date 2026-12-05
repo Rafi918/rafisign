@@ -846,6 +846,31 @@ final class RafiSignInstallSession: ObservableObject, Identifiable {
                 installType: RafiSignInstallType.guest.rawValue,
                 scanVerdict: scan?.verdictToken),
             for: bundleID)
+
+        // 2.5.6: retain the guest's ORIGINAL source IPA next to its
+        // bundle folder (and record its name in LCAppInfo.plist),
+        // so a later standalone conversion rebuilds from the
+        // pristine file. The on-disk bundle cannot serve: the
+        // signing step above rewrote its executable into a dylib
+        // (patchExecAndSignIfNeed -> LCPatchExecSlice), which
+        // installd refuses as a standalone app. Best-effort by
+        // design — a failed copy never fails the install; the
+        // converter then asks the user for the original IPA.
+        if let localFileURL {
+            let retainedName = "\(appRelativePath).source.ipa"
+            let retainedURL = outputFolder.deletingLastPathComponent()
+                .appendingPathComponent(retainedName)
+            do {
+                if fm.fileExists(atPath: retainedURL.path) {
+                    try fm.removeItem(at: retainedURL)
+                }
+                try fm.copyItem(at: localFileURL, to: retainedURL)
+                finalInfo.originalSourceIPAName = retainedName
+            } catch {
+                // Retention aids a future conversion only; the
+                // install itself already succeeded.
+            }
+        }
         if let scan {
             RafiSignHistory.record(kind: "install", outcome: "ok",
                                    detail: "\(bundleID): guest install, scan=\(scan.verdictToken)\(stripRecordSuffix)")

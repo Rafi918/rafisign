@@ -894,6 +894,21 @@
     [self save];
 }
 
+// RafiSign 2.5.6: file name (not a path) of the guest's retained
+// ORIGINAL source IPA, stored next to the bundle folder. The
+// standalone converter resolves it against the bundle's parent
+// folder; the on-disk bundle itself is unusable for conversion
+// because the install-time patch rewrote its executable into a
+// dylib.
+- (NSString*)originalSourceIPAName {
+    return _info[@"originalSourceIPAName"];
+}
+
+- (void)setOriginalSourceIPAName:(NSString*)originalSourceIPAName {
+    _info[@"originalSourceIPAName"] = originalSourceIPAName;
+    [self save];
+}
+
 - (NSString*)remark {
     return _info[@"remark"];
 }

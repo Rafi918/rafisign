@@ -27,7 +27,12 @@ func performIntentRefresh(identifier: String, mangledTypeName: String, intentPro
 @available(iOS 17.0, *)
 public func RafiSignRefreshAllApps() async throws {
     let progress = Progress(totalUnitCount: 100)
-    try await performIntentRefresh(identifier: "RefreshAllAppsIntent", mangledTypeName: "9SideStore20RefreshAllAppsIntentV", intentProgress: progress)
+    // 2.5.6: the registered action identifier is "RefreshAllIntent"
+    // (RefreshAllAppsIntent.intentClassName below; the host's
+    // INIntentsSupported in build_github.sh registers the same
+    // name). This wrapper previously passed "RefreshAllAppsIntent",
+    // which no registered action answers to.
+    try await performIntentRefresh(identifier: "RefreshAllIntent", mangledTypeName: "9SideStore20RefreshAllAppsIntentV", intentProgress: progress)
 }
 
 @available(iOS 17.0, *)

@@ -12,6 +12,7 @@
 //
 
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct RafiSignGuestPanel: View {
     @ObservedObject var model: LCAppModel
@@ -25,6 +26,10 @@ struct RafiSignGuestPanel: View {
     @State private var convertConfirm = false
     @State private var convertBusy = false
     @State private var convertError: String?
+    // 2.5.6: guests installed before original-IPA retention have
+    // no pristine source to rebuild from; the conversion then
+    // asks the user to provide the original IPA file.
+    @State private var convertNeedsIPA = false
 
     private var appInfo: LCAppInfo { model.appInfo }
     private var bundleID: String { appInfo.bundleIdentifier() ?? "" }
@@ -321,7 +326,7 @@ struct RafiSignGuestPanel: View {
             // is a fresh install — its data does not travel.
             // 2.5.5 (audit-255 B fix 3): and it ships without the
             // app's extensions — stated here, before the tap.
-            Text("راح ينثبّت كتطبيق حقيقي على شاشتك الرئيسية وينحسب من حصّة التطبيقات الحقيقية. بياناته ما تنتقل — يبدي من الصفر، ونسخته داخل رافي ساين تبقى مثل ما هي. النسخة المستقلة تنثبّت بدون إضافات التطبيق (الودجت والمشاركة وسيري).")
+            Text("راح ينثبّت كتطبيق حقيقي على شاشتك الرئيسية وينحسب من حصّة التطبيقات الحقيقية. بياناته ما تنتقل — يبدي من الصفر، ونسخته داخل رافي ساين تبقى مثل ما هي. النسخة المستقلة تنثبّت بدون إضافات التطبيق (الودجت والمشاركة وسيري). للتطبيقات المثبّتة قبل 2.5.6: راح ينطلب ملف الـIPA الأصلي بعد التأكيد، لأن نسختها الأصلية ما كانت تنحفظ.")
         }
         .alert("تعذّر التحويل", isPresented: Binding(
             get: { convertError != nil },
@@ -331,13 +336,30 @@ struct RafiSignGuestPanel: View {
         } message: {
             Text(convertError ?? "")
         }
+        .fileImporter(isPresented: $convertNeedsIPA, allowedContentTypes: [.ipa, .tipa]) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                performConversion(providedIPA: url)
+            }
+        }
     }
 
     private func runConversion() {
+        // 2.5.6: guests installed before original-IPA retention
+        // have no pristine source to rebuild from — ask the user
+        // for the original IPA file first; the conversion then
+        // proceeds identically.
+        guard RafiSignStandaloneConverter.retainedIPAURL(for: model) != nil else {
+            convertNeedsIPA = true
+            return
+        }
+        performConversion(providedIPA: nil)
+    }
+
+    private func performConversion(providedIPA: URL?) {
         convertBusy = true
         Task {
             do {
-                try await RafiSignStandaloneConverter.convert(model)
+                try await RafiSignStandaloneConverter.convert(model, providedIPA: providedIPA)
                 convertBusy = false
                 refreshToken += 1
             } catch {
@@ -483,23 +505,38 @@ struct RafiSignGuestPanel: View {
 /// The guest is COPIED, never moved: its folder, its data
 /// containers and its list entry stay exactly as they are. The
 /// standalone starts with empty data — the panel's confirm dialog
-/// says so before anything runs. The guest bundle on disk carries
-/// no host binary patch (TweakLoader is dlopen'ed by the host
-/// bootstrap at runtime, LCBootstrap.m), and the installer's own
-/// signing replaces the guest signing, so the packaged bundle is
-/// installable as-is.
+/// says so before anything runs.
+///
+/// 2.5.6 (audit-256 Q2): the package is NOT built from the
+/// guest's on-disk bundle. LC's install-time patch rewrites the
+/// guest executable into a dylib (LCMachOUtils LCPatchExecSlice:
+/// filetype MH_DYLIB, TweakLoader load command, shrunken
+/// __PAGEZERO), and installd refuses such a binary as a
+/// standalone app ("does not contain any code that is runnable
+/// on this device" — the 2026-12-05 YouTube conversion). The
+/// package is rebuilt from the guest's ORIGINAL IPA instead:
+/// the copy the install sheet retains next to the guest
+/// (LCAppInfo.originalSourceIPAName), or a file the user
+/// provides for guests installed before 2.5.6. A Mach-O guard
+/// in the pipeline refuses any staged executable that is not
+/// MH_EXECUTE, so a patched binary can never be handed off
+/// again.
 enum RafiSignStandaloneConverter {
     enum ConversionError: LocalizedError {
         case noBundle
         case archiverUnavailable
         case repackageFailed
         case sanitizeLeak
+        case originalIPAMissing
+        case patchedExecutable
 
         var errorDescription: String? {
             switch self {
             case .noBundle: return "ما لكينا ملفات التطبيق حتى نحوّله"
             case .archiverUnavailable, .repackageFailed: return "تعذّر تجهيز ملف التثبيت"
             case .sanitizeLeak: return "التحويل توقّف — بقايا صلاحيات ما نگدر ننقّيها من النسخة"
+            case .originalIPAMissing: return "ما لكينا النسخة الأصلية من ملف التثبيت — اختار ملف الـIPA الأصلي حتى نحوّله"
+            case .patchedExecutable: return "الملف التنفيذي بهاي النسخة معدّل للعمل داخل الحاوية وما يصلح كتطبيق مستقل — وفّر نسخة أصلية نظيفة من الـIPA"
             }
         }
     }
@@ -511,7 +548,31 @@ enum RafiSignStandaloneConverter {
         return plist?["CFBundleIdentifier"] as? String
     }
 
-    static func convert(_ model: LCAppModel) async throws {
+    /// The guest's retained ORIGINAL IPA (2.5.6): the install
+    /// sheet copies the source IPA next to the guest's bundle
+    /// folder at install time and records its file name in
+    /// LCAppInfo.plist. The deterministic name is also tried, in
+    /// case the plist record was lost.
+    static func retainedIPAURL(for model: LCAppModel) -> URL? {
+        let appInfo = model.appInfo
+        guard let bundlePath = appInfo.bundlePath() else { return nil }
+        let bundleURL = URL(fileURLWithPath: bundlePath)
+        let parent = bundleURL.deletingLastPathComponent()
+        var candidates: [String] = []
+        if let recorded = appInfo.originalSourceIPAName, !recorded.isEmpty {
+            candidates.append(recorded)
+        }
+        candidates.append("\(bundleURL.lastPathComponent).source.ipa")
+        for name in candidates {
+            let url = parent.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: url.path) {
+                return url
+            }
+        }
+        return nil
+    }
+
+    static func convert(_ model: LCAppModel, providedIPA: URL? = nil) async throws {
         let appInfo = model.appInfo
         guard let bundlePath = appInfo.bundlePath() else {
             throw ConversionError.noBundle
@@ -524,10 +585,19 @@ enum RafiSignStandaloneConverter {
         let name = appInfo.displayName() ?? installID
         let icon = appInfo.iconIsDarkIcon(false)
 
+        // 2.5.6: package from the ORIGINAL IPA — the retained
+        // copy, or the file the user just provided — never from
+        // the guest's patched on-disk bundle.
+        guard let sourceIPA = providedIPA ?? retainedIPAURL(for: model) else {
+            throw ConversionError.originalIPAMissing
+        }
+        let accessed = sourceIPA.startAccessingSecurityScopedResource()
+        defer { if accessed { sourceIPA.stopAccessingSecurityScopedResource() } }
+
         // The packaging copies a full app bundle — keep it off the
         // main actor so the panel stays alive while it runs.
         let packaged = try await Task.detached(priority: .userInitiated) {
-            try package(appURL: appURL)
+            try package(sourceIPA: sourceIPA)
         }.value
         let ipaURL = packaged.ipaURL
 
@@ -538,25 +608,37 @@ enum RafiSignStandaloneConverter {
         LCUtils.appGroupUserDefault.set(bookmark, forKey: "LCLaunchExtensionFileBookmark")
         RafiSignStandaloneLedger.record(bundleID: installID, name: name, icon: icon)
         RafiSignHistory.record(kind: "install", outcome: "handed-off-pending",
-                               detail: "\(installID): real (standalone) install handed off, converted from the RafiSign guest\(packaged.sanitizeSuffix)")
+                               detail: "\(installID): real (standalone) install handed off, rebuilt from the original IPA\(packaged.sanitizeSuffix)")
         LCUtils.openSideStore(urlStr: ipaURL.absoluteString)
     }
 
-    /// The sheet's `repackageIPA`, mirrored: Payload/<App>.app
-    /// zipped by PKZipArchiver into an .ipa. One deliberate
-    /// difference in the staged copy: it omits `LCAppInfo.plist` —
-    /// RafiSign's own per-guest bookkeeping (containers,
-    /// hidden/locked state), meaningless inside a standalone app.
-    /// The guest's own folder is never touched. The .ipa lands in
-    /// the temp directory (the sheet's handoff files live there
-    /// too; the installer consumes the bookmark immediately).
-    private static func package(appURL: URL) throws -> (ipaURL: URL, sanitizeSuffix: String) {
+    /// Rebuild the standalone .ipa from the guest's ORIGINAL IPA:
+    /// extract it (the same extractor the install sheet uses),
+    /// stage its Payload app, and run the same strip / sanitize /
+    /// verify pipeline — plus the 2.5.6 Mach-O guard — before
+    /// zipping with PKZipArchiver. The staged copy omits
+    /// `LCAppInfo.plist` (RafiSign's per-guest bookkeeping,
+    /// meaningless inside a standalone app) in case the provided
+    /// file was itself exported from a container. The guest's own
+    /// folder is never touched. The .ipa lands in the temp
+    /// directory (the sheet's handoff files live there too; the
+    /// installer consumes the bookmark immediately).
+    private static func package(sourceIPA: URL) throws -> (ipaURL: URL, sanitizeSuffix: String) {
         let fm = FileManager.default
         let work = fm.temporaryDirectory.appendingPathComponent("RafiSignConvert-\(UUID().uuidString)", isDirectory: true)
         let payloadDir = work.appendingPathComponent("Payload", isDirectory: true)
         try fm.createDirectory(at: payloadDir, withIntermediateDirectories: true)
-        let stagedApp = payloadDir.appendingPathComponent(appURL.lastPathComponent)
-        try fm.copyItem(at: appURL, to: stagedApp)
+
+        let extractDir = work.appendingPathComponent("Extract", isDirectory: true)
+        try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
+        let extractProgress = Progress(totalUnitCount: 100)
+        guard extract(sourceIPA.path, extractDir.path, extractProgress) == 0,
+              let payloadContents = try? fm.contentsOfDirectory(atPath: extractDir.appendingPathComponent("Payload").path),
+              let appName = payloadContents.first(where: { $0.hasSuffix(".app") }) else {
+            throw ConversionError.repackageFailed
+        }
+        let stagedApp = payloadDir.appendingPathComponent(appName)
+        try fm.copyItem(at: extractDir.appendingPathComponent("Payload").appendingPathComponent(appName), to: stagedApp)
         try? fm.removeItem(at: stagedApp.appendingPathComponent("LCAppInfo.plist"))
 
         // 2.5.5 (audit-255 B fix 3): the staged copy ships WITHOUT
@@ -604,8 +686,21 @@ enum RafiSignStandaloneConverter {
         let leaks = RafiSignStandaloneSanitizer.verifyLeaks(appURL: stagedApp)
         if !leaks.isEmpty {
             RafiSignHistory.record(kind: "install", outcome: "refused",
-                                   detail: "\(appURL.lastPathComponent): standalone handoff refused — sanitize=leak(\(leaks.joined(separator: "; ")))\(sanitizeSuffix)")
+                                   detail: "\(appName): standalone handoff refused — sanitize=leak(\(leaks.joined(separator: "; ")))\(sanitizeSuffix)")
             throw ConversionError.sanitizeLeak
+        }
+
+        // 2.5.6 (audit-256 Q2): verify the shipped executable is
+        // runnable code. LC's install-time patch turns a guest's
+        // main executable into a dylib, and installd refuses
+        // those; the staged copy must carry an MH_EXECUTE slice.
+        // Anything else — all-dylib, unreadable, unparseable —
+        // refuses the handoff HERE, like the leak check above,
+        // not at installd.
+        guard mainExecutableIsRunnable(stagedApp) else {
+            RafiSignHistory.record(kind: "install", outcome: "refused",
+                                   detail: "\(appName): standalone handoff refused — main executable is not MH_EXECUTE (patched dylib or unreadable)\(sanitizeSuffix)")
+            throw ConversionError.patchedExecutable
         }
 
         guard let archiverClass = NSClassFromString("PKZipArchiver") as? NSObject.Type else {
@@ -621,6 +716,69 @@ enum RafiSignStandaloneConverter {
         try data.write(to: ipaURL, options: .atomic)
         try? fm.removeItem(at: work)
         return (ipaURL, sanitizeSuffix)
+    }
+
+    /// Whether the bundle's main executable carries at least one
+    /// MH_EXECUTE slice. Fail-closed: a missing plist entry, an
+    /// unreadable file, or an unparseable header all count as not
+    /// runnable — the same discipline as the sanitizer.
+    private static func mainExecutableIsRunnable(_ appURL: URL) -> Bool {
+        guard let plist = NSDictionary(contentsOfFile: appURL.appendingPathComponent("Info.plist").path),
+              let execName = plist["CFBundleExecutable"] as? String else {
+            return false
+        }
+        return machOFiletypes(at: appURL.appendingPathComponent(execName)).contains(2) // MH_EXECUTE
+    }
+
+    /// The Mach-O filetype of every slice in the file at `url`
+    /// (thin or fat), read from the slice headers only — the file
+    /// itself is never fully loaded. Returns [] when nothing
+    /// parseable is found.
+    private static func machOFiletypes(at url: URL) -> [UInt32] {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return [] }
+        defer { try? handle.close() }
+        func read(_ offset: UInt64, _ count: Int) -> [UInt8]? {
+            do {
+                try handle.seek(toOffset: offset)
+                guard let d = try handle.read(upToCount: count), d.count == count else { return nil }
+                return [UInt8](d)
+            } catch {
+                return nil
+            }
+        }
+        func be32(_ b: [UInt8], _ i: Int) -> UInt32 {
+            (UInt32(b[i]) << 24) | (UInt32(b[i + 1]) << 16) | (UInt32(b[i + 2]) << 8) | UInt32(b[i + 3])
+        }
+        func le32(_ b: [UInt8], _ i: Int) -> UInt32 {
+            UInt32(b[i]) | (UInt32(b[i + 1]) << 8) | (UInt32(b[i + 2]) << 16) | (UInt32(b[i + 3]) << 24)
+        }
+        guard let magic = read(0, 4) else { return [] }
+        let magicBE = be32(magic, 0)
+        if magicBE == 0xcafebabe || magicBE == 0xcafebabf { // FAT_MAGIC / FAT_MAGIC_64
+            let is64 = magicBE == 0xcafebabf
+            guard let fatHeader = read(0, 8) else { return [] }
+            let sliceCount = min(be32(fatHeader, 4), 16)
+            let archSize = is64 ? 32 : 20
+            var types: [UInt32] = []
+            for i in 0..<sliceCount {
+                guard let arch = read(UInt64(8 + Int(i) * archSize), archSize) else { continue }
+                let sliceOffset: UInt64 = is64
+                    ? (UInt64(be32(arch, 8)) << 32) | UInt64(be32(arch, 12))
+                    : UInt64(be32(arch, 8))
+                // A slice header is little-endian on every
+                // supported architecture; filetype sits at byte 12.
+                if let slice = read(sliceOffset, 16) {
+                    types.append(le32(slice, 12))
+                }
+            }
+            return types
+        }
+        let magicLE = le32(magic, 0)
+        if magicLE == 0xfeedfacf || magicLE == 0xfeedface { // MH_MAGIC_64 / MH_MAGIC
+            guard let header = read(0, 16) else { return [] }
+            return [le32(header, 12)]
+        }
+        return []
     }
 }
 

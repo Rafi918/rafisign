@@ -51,6 +51,7 @@ typedef NS_ENUM(NSInteger, MultitaskSpecified){
 @property (nonatomic, strong) NSString* selected32BitEmulator;
 @property NSDate* lastLaunched;
 @property NSDate* installationDate;
+@property NSString* originalSourceIPAName;
 @property NSString* remark;
 @property bool is32bit;
 @property(readonly) bool is32bitEmulator;
