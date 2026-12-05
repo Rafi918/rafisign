@@ -300,6 +300,16 @@ struct RafiSignStatusHeader: View {
                 Button("زين") { renewal.dismissResult() }
                     .font(.caption)
             }
+        case .awaitingVerification(let message):
+            // 2.5.7 (audit-257): requested, not yet judged — a
+            // neutral clock, never the green check (not verified)
+            // and never the warning triangle (not failed).
+            HStack(spacing: 6) {
+                Label(message, systemImage: "clock")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("زين") { renewal.dismissResult() }
+                    .font(.caption)
+            }
         }
     }
 }

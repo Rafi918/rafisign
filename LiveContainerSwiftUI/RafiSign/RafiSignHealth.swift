@@ -72,6 +72,33 @@ enum RafiSignProfileExpiry {
         }
         return dates.min()
     }
+
+    /// 2.5.7 (audit-257): the host term of effectiveExpiry, read
+    /// alone. The host's embedded profile can only be replaced by
+    /// a reinstall, which replaces the running process with it —
+    /// so a refresh that renewed the host is observable only from
+    /// a LATER process, never by the one that asked. The pending-
+    /// verification marker stores this value before an attempt and
+    /// the launch pass compares against it.
+    static func hostExpiry() -> Date? {
+        guard let host = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision") else { return nil }
+        return expirationDate(ofProvisionAt: host)
+    }
+
+    /// 2.5.7 (audit-257): the guest terms of effectiveExpiry, read
+    /// alone — the half of the comparison an in-process refresh
+    /// CAN move (a guest re-sign rewrites these files in place).
+    static func guestExpiry(apps: [LCAppModel]) -> Date? {
+        var dates: [Date] = []
+        for app in apps {
+            guard let bundlePath = app.appInfo.bundlePath() else { continue }
+            let provision = URL(fileURLWithPath: bundlePath).appendingPathComponent("embedded.mobileprovision")
+            if let d = expirationDate(ofProvisionAt: provision) {
+                dates.append(d)
+            }
+        }
+        return dates.min()
+    }
 }
 
 // MARK: - H5: iOS line detection
@@ -259,6 +286,11 @@ enum RafiSignHealth {
         // B2-1: the guest-signing certificate record heals itself
         // first — silently, before anything tries to sign a guest.
         RafiSignGuestCert.autoRepairPass()
+        // 2.5.7 (audit-257): deliver the pending verdict of the
+        // previous attempt BEFORE anything evaluates — this pass's
+        // own report and budget decision must see the landed stamp
+        // and the deferred attempt record, never a stale picture.
+        consumePendingVerification(apps: apps)
         let report = evaluate(apps: apps)
         scheduleEscalationAlerts(expiry: report.expiry)
         guard report.tier == .watch || report.tier == .warn || report.tier == .urge || report.tier == .critical else { return }
@@ -272,6 +304,95 @@ enum RafiSignHealth {
         await attemptRefresh(source: "watchdog")
     }
 
+    // MARK: 2.5.7 — pending refresh verification (audit-257)
+
+    /// An attempt whose intent completed cleanly but whose
+    /// effective expiry did not move in-process leaves NO verdict
+    /// behind — only this marker. The host term of the comparison
+    /// can only move via a reinstall, which replaces the running
+    /// process, so the earliest honest observation point is the
+    /// NEXT launch. The launch pass consumes the marker once:
+    /// host expiry later than the marker's → the attempt is
+    /// verified (same evidence standard as always: a profile on
+    /// disk provably moved); 24 h with no movement → the attempt
+    /// is recorded "unverified". An intent error never reaches
+    /// here — it records "failed" immediately and clears the
+    /// marker, exactly as before 2.5.7. A newer attempt replaces
+    /// an unconsumed marker (its pre-attempt expiries are the
+    /// fresher evidence).
+    private static let pendingVerificationKey = "RafiSignPendingRefreshVerification"
+
+    static var hasPendingVerification: Bool {
+        UserDefaults.standard.dictionary(forKey: pendingVerificationKey) != nil
+    }
+
+    private static func plantPendingVerification(hostBefore: Date?, guestBefore: Date?, effectiveBefore: Date?, source: String, budgeted: Bool) {
+        let marker: [String: Any] = [
+            "hostBefore": hostBefore?.timeIntervalSince1970 ?? 0,
+            "guestBefore": guestBefore?.timeIntervalSince1970 ?? 0,
+            "effectiveBefore": effectiveBefore?.timeIntervalSince1970 ?? 0,
+            "at": Date().timeIntervalSince1970,
+            "source": source,
+            "budgeted": budgeted,
+        ]
+        UserDefaults.standard.set(marker, forKey: pendingVerificationKey)
+    }
+
+    private static func clearPendingVerification() {
+        UserDefaults.standard.removeObject(forKey: pendingVerificationKey)
+    }
+
+    /// The launch-time verdict for a pending attempt. Called once
+    /// per launch from launchRefreshPass, before any evaluation.
+    static func consumePendingVerification(apps: [LCAppModel]) {
+        guard let marker = UserDefaults.standard.dictionary(forKey: pendingVerificationKey) else { return }
+        let plantedAt = (marker["at"] as? Double) ?? 0
+        let source = (marker["source"] as? String) ?? "unknown"
+        let budgeted = (marker["budgeted"] as? Bool) ?? true
+        let hostBeforeT = (marker["hostBefore"] as? Double) ?? 0
+        let hostBefore = hostBeforeT > 0 ? Date(timeIntervalSince1970: hostBeforeT) : nil
+        let effectiveBeforeT = (marker["effectiveBefore"] as? Double) ?? 0
+        let effectiveBefore = effectiveBeforeT > 0 ? Date(timeIntervalSince1970: effectiveBeforeT) : nil
+
+        // The audit's condition: the HOST term moved. (When no
+        // host profile was readable at attempt time there is no
+        // host term to judge — fall back to the effective expiry,
+        // the pre-2.5.7 standard, read at the same launch point.)
+        let hostNow = RafiSignProfileExpiry.hostExpiry()
+        var verified = false
+        if let hostBefore {
+            verified = hostNow != nil && hostNow! > hostBefore
+        } else if let effectiveBefore {
+            let now = RafiSignProfileExpiry.effectiveExpiry(apps: apps)
+            verified = now != nil && now! > effectiveBefore
+        }
+
+        if verified {
+            clearPendingVerification()
+            if budgeted {
+                RafiSignHistory.recordRefreshAttempt(outcome: "ok", detail: "\(source): host expiry moved (verified at launch)")
+            } else {
+                RafiSignHistory.record(kind: "manual-refresh", outcome: "ok", detail: source)
+                RafiSignStats.bump("refreshSuccess")
+                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "RafiSignLastVerifiedRefresh")
+            }
+            // A verdict landed: screens holding a health snapshot
+            // re-evaluate (the same sweep attemptRefresh posts).
+            NotificationCenter.default.post(name: .rafiSignHealthDidChange, object: nil)
+        } else if Date().timeIntervalSince1970 - plantedAt > 24 * 3600 {
+            clearPendingVerification()
+            if budgeted {
+                RafiSignHistory.recordRefreshAttempt(outcome: "unverified", detail: "\(source): no profile movement within 24h (verdict at launch)")
+            } else {
+                RafiSignHistory.record(kind: "manual-refresh", outcome: "unverified", detail: source)
+            }
+            NotificationCenter.default.post(name: .rafiSignHealthDidChange, object: nil)
+        }
+        // Inside the window with no movement yet: the marker
+        // waits for a later launch. Nothing is recorded and
+        // nothing stamps — the verdict is still out (fail-closed).
+    }
+
     /// One refresh-all through the embedded SideStore's own intent path
     /// (SideStoreSupport wrapper over the upstream machinery), with the
     /// before/after true-expiry comparison that makes a refresh
@@ -283,7 +404,22 @@ enum RafiSignHealth {
     /// their own kind and never consume the automated budget
     /// (spec-audit B-4).
     static func attemptRefresh(source: String, budgeted: Bool = true) async {
-        let before = RafiSignProfileExpiry.effectiveExpiry(apps: DataManager.shared.model.apps)
+        let apps = DataManager.shared.model.apps
+        let before = RafiSignProfileExpiry.effectiveExpiry(apps: apps)
+        // 2.5.7 (audit-257): plant the pending-verification marker
+        // BEFORE the intent runs. The in-process comparison below
+        // can only observe the guest terms move; the host's own
+        // embedded profile can never move inside this process (a
+        // host renewal is a reinstall, which replaces the process),
+        // so when the effective expiry does not move in-process the
+        // verdict is no longer forced here — the marker carries the
+        // pre-attempt expiries to the next launch, where
+        // consumePendingVerification delivers it. Nothing stamps on
+        // the intent's word alone (fail-closed preserved).
+        plantPendingVerification(hostBefore: RafiSignProfileExpiry.hostExpiry(),
+                                 guestBefore: RafiSignProfileExpiry.guestExpiry(apps: apps),
+                                 effectiveBefore: before,
+                                 source: source, budgeted: budgeted)
         do {
             #if canImport(SideStoreSupport)
             if #available(iOS 17.0, *) {
@@ -299,24 +435,34 @@ enum RafiSignHealth {
             // provably moved. An intent that completes without moving
             // it is SideStore's silent-failure class — recording it as
             // "ok" used to calm the ladder and stamp the verified key
-            // on no evidence. It is now recorded "unverified": visible
-            // in history, but it neither calms the ladder nor stamps.
+            // on no evidence.
+            // 2.5.7 (audit-257): W3's "unverified" record is no
+            // longer written here. When the host term is the binding
+            // expiry it CANNOT move in-process, so an immediate
+            // "unverified" condemned every host renewal unheard. A
+            // clean intent with no in-process movement now leaves
+            // the pending marker standing and records NOTHING yet;
+            // the launch pass delivers the verdict (movement → "ok",
+            // 24 h without movement → "unverified" — recorded there,
+            // never dropped, and it neither calms the ladder nor
+            // stamps in the meantime).
             let verified = before != nil && after != nil && after! > before!
-            if budgeted {
-                if verified {
+            if verified {
+                clearPendingVerification()
+                if budgeted {
                     RafiSignHistory.recordRefreshAttempt(outcome: "ok", detail: "\(source): expiry moved \(before!) -> \(after!)")
                 } else {
-                    RafiSignHistory.recordRefreshAttempt(outcome: "unverified", detail: "\(source): intent completed, expiry did not move")
+                    RafiSignHistory.record(kind: "manual-refresh", outcome: "ok", detail: source)
+                    RafiSignStats.bump("refreshSuccess")
+                    UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "RafiSignLastVerifiedRefresh")
                 }
-            } else if verified {
-                RafiSignHistory.record(kind: "manual-refresh", outcome: "ok", detail: source)
-                RafiSignStats.bump("refreshSuccess")
-                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "RafiSignLastVerifiedRefresh")
-            } else {
-                RafiSignHistory.record(kind: "manual-refresh", outcome: "unverified", detail: source)
             }
             scheduleEscalationAlerts(expiry: after ?? before)
         } catch {
+            // An intent error is a final verdict, exactly as
+            // before 2.5.7: the marker is dropped and "failed" is
+            // recorded now (the catch below is untouched).
+            clearPendingVerification()
             let cls = RafiSignErrorClassifier.classify(error: error)
             if budgeted {
                 RafiSignHistory.recordRefreshAttempt(outcome: "failed", errorClass: cls, detail: "\(source): \(error.localizedDescription)")

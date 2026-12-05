@@ -45,6 +45,10 @@ final class RafiSignRenewalController: ObservableObject {
         case tunnelDown        // pending flag planted; guidance showing
         case done(String)      // verified result, plain Arabic
         case failed(String)    // honest failure, plain Arabic
+        // 2.5.7 (audit-257): the intent completed cleanly but the
+        // verdict is deferred to the next launch — neither success
+        // nor failure has happened yet, and the UI says exactly that.
+        case awaitingVerification(String)
     }
 
     @Published var phase: Phase = .idle
@@ -87,7 +91,7 @@ final class RafiSignRenewalController: ObservableObject {
 
     func dismissResult() {
         switch phase {
-        case .done, .failed, .tunnelDown:
+        case .done, .failed, .tunnelDown, .awaitingVerification:
             phase = .idle
         default:
             break
@@ -201,6 +205,13 @@ final class RafiSignRenewalController: ObservableObject {
             phase = .done("انجددت الشهادة — باقي \(String(format: "%.1f", days)) يوم")
         } else if verifiedMoved {
             phase = .done("انجددت الشهادة")
+        } else if RafiSignHealth.hasPendingVerification {
+            // 2.5.7 (audit-257): the intent completed without an
+            // error and a verification marker is now pending — the
+            // host term can only be judged from a later process, so
+            // this is NOT a failure. The launch pass delivers the
+            // final verdict (history + the verified stamp).
+            phase = .awaitingVerification("انطلب التجديد — يتأكد عند إعادة فتح التطبيق")
         } else {
             phase = .failed("المحاولة ما انجحت — شوف شاشة الإصلاح")
         }
