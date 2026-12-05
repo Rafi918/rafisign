@@ -95,7 +95,7 @@ struct PowerView: View {
                         Button {
                             confirmSleepUntil = true
                         } label: {
-                            Text("نام حتى \(timeString(wakeTime))")
+                            Text("نام حتى \(formatTime12h(wakeTime))")
                                 .font(.headline)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
@@ -108,7 +108,7 @@ struct PowerView: View {
                        (status.powerbrain != nil || !status.powerbrainLogTail.isEmpty) {
                         PanelCard(title: "حارس الحرارة", systemImage: "shield.lefthalf.filled") {
                             if let line = status.powerbrain, !line.isEmpty {
-                                Text(line)
+                                Text(formatLogLine(line))
                                     .font(.subheadline)
                                     .foregroundStyle(Theme.ink)
                             }
@@ -149,18 +149,21 @@ struct PowerView: View {
             } message: {
                 Text("الكالي حيطفى بالكامل. ما يرجع إلا بزر التشغيل أو وكزة شبكة إذا مفعّلة.")
             }
-            .alert("نوم حتى \(timeString(wakeTime))؟", isPresented: $confirmSleepUntil) {
+            .alert("نوم حتى \(formatTime12h(wakeTime))؟", isPresented: $confirmSleepUntil) {
                 Button("إلغاء", role: .cancel) {}
                 Button("نام") {
-                    Task { await store.perform("sleepuntil", arg: timeString(wakeTime)) }
+                    Task { await store.perform("sleepuntil", arg: apiTimeString(wakeTime)) }
                 }
             } message: {
-                Text("الكالي حينام هسه ويرجع يشتغل الساعة \(timeString(wakeTime)).")
+                Text("الكالي حينام هسه ويرجع يشتغل الساعة \(formatTime12h(wakeTime)).")
             }
         }
     }
 
-    private func timeString(_ date: Date) -> String {
+    /// 24-hour HH:MM — the panel-agent API contract for the
+    /// sleepuntil arg. Never show this to the user; displays use
+    /// formatTime12h (12-hour with ص/م).
+    private func apiTimeString(_ date: Date) -> String {
         let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
         return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
     }
@@ -212,7 +215,7 @@ struct PowerView: View {
     private func logList(_ lines: [String]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                Text(line)
+                Text(formatLogLine(line))
                     .font(.caption.monospaced())
                     .foregroundStyle(Theme.softInk)
                     .frame(maxWidth: .infinity, alignment: .leading)

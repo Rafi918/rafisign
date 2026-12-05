@@ -22,7 +22,7 @@ struct HomeView: View {
                             .padding(.top, 40)
                     }
                     if let updated = store.lastUpdated {
-                        Text("آخر تحديث: \(updated.formatted(date: .omitted, time: .standard))")
+                        Text("آخر تحديث: \(formatTime12h(updated))")
                             .font(.caption)
                             .foregroundStyle(Theme.softInk)
                     }

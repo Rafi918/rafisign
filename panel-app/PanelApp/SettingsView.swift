@@ -29,7 +29,7 @@ struct SettingsView: View {
                             .font(.subheadline)
                             .foregroundStyle(Theme.softInk)
 
-                        SecureField("الصق الرمز هنا", text: $tokenField)
+                        SecureField(text: $tokenField, prompt: Text("الصق الرمز هنا").foregroundColor(Theme.softInk))
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled(true)
                             .padding(12)
@@ -37,6 +37,7 @@ struct SettingsView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                         Button {
+                            guard !tokenField.trimmingCharacters(in: .whitespaces).isEmpty else { return }
                             KeychainStore.saveToken(tokenField)
                             tokenField = ""
                             savedNote = true
@@ -48,8 +49,14 @@ struct SettingsView: View {
                                 .padding(.vertical, 12)
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(Theme.palm)
-                        .disabled(tokenField.trimmingCharacters(in: .whitespaces).isEmpty)
+                        // Not .disabled: SwiftUI dims a disabled
+                        // borderedProminent button until its white
+                        // label is unreadable on the pale fill
+                        // (device screenshots, 2026-12-05). Instead
+                        // the empty state gets a full-contrast ink
+                        // tint and hit-testing is blocked.
+                        .tint(tokenField.trimmingCharacters(in: .whitespaces).isEmpty ? Theme.softInk : Theme.palm)
+                        .allowsHitTesting(!tokenField.trimmingCharacters(in: .whitespaces).isEmpty)
 
                         if store.hasToken {
                             HStack(spacing: 6) {
@@ -159,7 +166,10 @@ struct SettingsView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(Theme.palm)
-                        .disabled(isUpdateBusy)
+                        // Same readability rule as the save button:
+                        // block taps while busy without the washed-
+                        // out .disabled dimming.
+                        .allowsHitTesting(!isUpdateBusy)
                     }
 
                     Text("لوحة رافي — من تطوير RAFI\ndev-rafi.me")
