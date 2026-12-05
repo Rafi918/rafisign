@@ -1,8 +1,11 @@
 import SwiftUI
 
-/// الوظائف — read-only job states from /status.
+/// الوظائف — read-only job states from /status, plus the printer
+/// section (state + test page) and the bots section (v1.1).
 struct JobsView: View {
     @EnvironmentObject var store: PanelStore
+
+    @State private var confirmTestPrint = false
 
     var body: some View {
         NavigationStack {
@@ -20,6 +23,10 @@ struct JobsView: View {
                         .padding(14)
                         .background(Theme.clay.opacity(0.12))
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+
+                    if let printer = store.status?.printer {
+                        printerCard(printer)
                     }
 
                     if let jobs = store.status?.jobs {
@@ -56,6 +63,10 @@ struct JobsView: View {
                             .foregroundStyle(Theme.softInk)
                             .padding(.top, 40)
                     }
+
+                    if let bots = store.status?.bots, !bots.isEmpty {
+                        botsCard(bots)
+                    }
                 }
                 .padding(16)
             }
@@ -63,6 +74,69 @@ struct JobsView: View {
             .navigationTitle("الوظائف")
             .refreshable {
                 await store.refresh()
+            }
+            .alert("تطبع صفحة اختبار؟", isPresented: $confirmTestPrint) {
+                Button("إلغاء", role: .cancel) {}
+                Button("اطبع") {
+                    Task {
+                        await store.perform("test_print")
+                        await store.refresh()
+                    }
+                }
+            } message: {
+                Text("الطابعة راح تطبع صفحة وحدة مكتوب عليها إنها اختبار.")
+            }
+        }
+    }
+
+    // MARK: - Printer (v1.1)
+
+    private func printerCard(_ printer: PrinterStatus) -> some View {
+        PanelCard(title: "الطابعة", systemImage: "printer.fill") {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill((printer.online ?? false) ? Theme.palm : Theme.clay)
+                    .frame(width: 10, height: 10)
+                Text((printer.online ?? false) ? "متصلة وجاهزة" : "ما تبين على الشبكة هسه")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(Theme.ink)
+            }
+            HStack(alignment: .bottom, spacing: 24) {
+                StatBlock(value: "\(printer.printedToday ?? 0)", label: "انطبع اليوم")
+                StatBlock(value: "\(printer.queueJobs ?? 0)", label: "شغل بالانتظار")
+            }
+            Button {
+                confirmTestPrint = true
+            } label: {
+                Text("صفحة اختبار")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Theme.palm)
+        }
+    }
+
+    // MARK: - Bots (v1.1)
+
+    private func botsCard(_ bots: [BotStatus]) -> some View {
+        PanelCard(title: "البوتات", systemImage: "bubble.left.and.bubble.right.fill") {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(bots) { bot in
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(bot.isRunning ? Theme.palm : Theme.softInk)
+                            .frame(width: 9, height: 9)
+                        Text(bot.name ?? "بوت")
+                            .font(.subheadline.bold())
+                            .foregroundStyle(Theme.ink)
+                        Spacer()
+                        Text(bot.label)
+                            .font(.subheadline)
+                            .foregroundStyle(bot.isRunning ? Theme.palm : Theme.softInk)
+                    }
+                }
             }
         }
     }

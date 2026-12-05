@@ -17,6 +17,10 @@ struct RootView: View {
                 .tabItem {
                     Label("الوظائف", systemImage: "checklist")
                 }
+            NetworkView()
+                .tabItem {
+                    Label("الشبكة", systemImage: "wifi")
+                }
             SettingsView()
                 .tabItem {
                     Label("الإعدادات", systemImage: "gearshape.fill")

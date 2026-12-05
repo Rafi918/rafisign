@@ -8,6 +8,7 @@ struct PowerView: View {
     @State private var confirmSleep = false
     @State private var confirmOff = false
     @State private var confirmSleepUntil = false
+    @State private var confirmAllOff = false
 
     var body: some View {
         NavigationStack {
@@ -18,6 +19,15 @@ struct PowerView: View {
                     }
                     if let message = store.errorMessage {
                         infoBanner(message, color: Theme.clay, icon: "wifi.exclamationmark")
+                    }
+
+                    PanelCard(title: "إيقاف طارئ", systemImage: "exclamationmark.octagon.fill") {
+                        actionButton(
+                            title: "طفّي كلشي",
+                            subtitle: "ينوّم الكالي — وكل الشغل يوقف وياه",
+                            icon: "octagon.fill",
+                            color: Theme.clay
+                        ) { confirmAllOff = true }
                     }
 
                     PanelCard(title: "التحكم بالطاقة", systemImage: "power") {
@@ -132,6 +142,14 @@ struct PowerView: View {
             .navigationTitle("الطاقة")
             .refreshable {
                 await store.refresh()
+            }
+            .alert("تطفي كلشي؟", isPresented: $confirmAllOff) {
+                Button("إلغاء", role: .cancel) {}
+                Button("طفّي كلشي", role: .destructive) {
+                    Task { await store.perform("all_off") }
+                }
+            } message: {
+                Text("الكالي حينام هسه، وكل الشغل يوقف لحد ما يرجع يشتغل.")
             }
             .alert("تنام؟", isPresented: $confirmSleep) {
                 Button("إلغاء", role: .cancel) {}

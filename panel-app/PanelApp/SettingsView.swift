@@ -29,7 +29,7 @@ struct SettingsView: View {
                             .font(.subheadline)
                             .foregroundStyle(Theme.softInk)
 
-                        SecureField(text: $tokenField, prompt: Text("الصق الرمز هنا").foregroundColor(Theme.softInk))
+                        SecureField("الصق الرمز هنا", text: $tokenField, prompt: Text("الصق الرمز هنا").foregroundColor(Theme.softInk))
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled(true)
                             .padding(12)

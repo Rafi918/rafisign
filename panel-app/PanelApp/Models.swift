@@ -32,6 +32,14 @@ struct PanelStatus: Decodable {
     /// Absent on older agent builds — nil then, and the UI falls back
     /// to separate on/off buttons instead of a state-driven toggle.
     var displayOn: Bool?
+    /// v1.1 sections — ALL optional: agents older than v1.1 don't send
+    /// them, and every one decodes tolerantly so a bad shape can never
+    /// sink the whole status.
+    var printer: PrinterStatus?
+    var wifiDevices: [WifiDevice]?
+    var speed: SpeedStatus?
+    var adblock: AdblockStatus?
+    var bots: [BotStatus]?
 
     enum CodingKeys: String, CodingKey {
         case device
@@ -47,6 +55,11 @@ struct PanelStatus: Decodable {
         case powerCutsToday = "power_cuts_today"
         case jobs
         case displayOn = "display_on"
+        case printer
+        case wifiDevices = "wifi_devices"
+        case speed
+        case adblock
+        case bots
     }
 
     init(from decoder: Decoder) throws {
@@ -75,6 +88,12 @@ struct PanelStatus: Decodable {
         // Optional on purpose: older agents don't send display_on, and a
         // wrong-typed value must never sink the whole status decode.
         displayOn = (try? c.decodeIfPresent(Bool.self, forKey: .displayOn)) ?? nil
+        // v1.1 sections, same tolerant pattern.
+        printer = (try? c.decodeIfPresent(PrinterStatus.self, forKey: .printer)) ?? nil
+        wifiDevices = (try? c.decodeIfPresent([WifiDevice].self, forKey: .wifiDevices)) ?? nil
+        speed = (try? c.decodeIfPresent(SpeedStatus.self, forKey: .speed)) ?? nil
+        adblock = (try? c.decodeIfPresent(AdblockStatus.self, forKey: .adblock)) ?? nil
+        bots = (try? c.decodeIfPresent([BotStatus].self, forKey: .bots)) ?? nil
     }
 }
 
@@ -178,5 +197,92 @@ struct JobsStatus: Decodable {
         case cinema
         case channelHeal = "channel_heal"
         case homeAdblock = "home_adblock"
+    }
+}
+
+// MARK: - v1.1 sections (all optional in the payload)
+
+/// Printer state from the agent's `printer` object: CUPS queue
+/// `brother` on Kali + today's count from the print-factory log.
+struct PrinterStatus: Decodable {
+    var online: Bool?
+    var queueJobs: Int?
+    var printedToday: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case online
+        case queueJobs = "queue_jobs"
+        case printedToday = "printed_today"
+    }
+}
+
+/// One device seen on the home LAN (ARP / DHCP lease on Kali).
+/// `lastSeen` is epoch seconds of the last poll where the device
+/// answered; nil when it has only been seen stale so far.
+struct WifiDevice: Decodable, Identifiable {
+    var name: String?
+    var ip: String?
+    var mac: String?
+    var lastSeen: Double?
+
+    var id: String { mac ?? ip ?? UUID().uuidString }
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case ip
+        case mac
+        case lastSeen = "last_seen"
+    }
+
+    /// Display name: the known name if any, else the IP address.
+    var displayName: String {
+        if let name, !name.isEmpty { return name }
+        return ip ?? "جهاز"
+    }
+}
+
+/// Last speed-check result kept by the agent (`at` = epoch seconds).
+struct SpeedStatus: Decodable {
+    var downMbps: Double?
+    var pingMs: Double?
+    var at: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case downMbps = "down_mbps"
+        case pingMs = "ping_ms"
+        case at
+    }
+}
+
+/// Today's DNS ad-block counters from the dnsmasq log on Kali.
+struct AdblockStatus: Decodable {
+    var blockedToday: Int?
+    var queriesToday: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case blockedToday = "blocked_today"
+        case queriesToday = "queries_today"
+    }
+}
+
+/// One bot's state as Kali can honestly see it: "running" only when a
+/// matching process is alive on Kali itself; bots deployed elsewhere
+/// report "unknown" — never a guess.
+struct BotStatus: Decodable, Identifiable {
+    var name: String?
+    var state: String?
+
+    var id: String { name ?? UUID().uuidString }
+
+    var isRunning: Bool {
+        (state ?? "").lowercased() == "running"
+    }
+
+    var label: String {
+        switch (state ?? "").lowercased() {
+        case "running": return "شغّال"
+        case "stopped", "off": return "واقف"
+        default: return "غير معروف"
+        }
     }
 }
