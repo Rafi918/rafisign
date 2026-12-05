@@ -39,7 +39,6 @@ workflows:
             #!/usr/bin/env bash
             set -euxo pipefail
             cd "$BITRISE_SOURCE_DIR/panel-app"
-            cp "$BITRISE_SOURCE_DIR/panel-app/PanelApp/Info.plist" "$BITRISE_SOURCE_DIR/PanelInfo-source.plist"
             brew install xcodegen
             xcodegen generate
             export archive_path="$BITRISE_SOURCE_DIR/panel-archive"
@@ -48,14 +47,25 @@ workflows:
             APP_SRC="$archive_path.xcarchive/Products/Applications/RafiPanel.app"
             if [ ! -d "$APP_SRC" ]; then APP_SRC=$(find "$BITRISE_SOURCE_DIR" -type d -name "RafiPanel.app" -path "*Products/Applications*" | head -1); fi
             cp -R "$APP_SRC" "$BITRISE_SOURCE_DIR/Payload/"
+            PANEL_PLIST="$BITRISE_SOURCE_DIR/Payload/RafiPanel.app/Info.plist"
             PANEL_MV=$(grep -m1 'MARKETING_VERSION' "$BITRISE_SOURCE_DIR/panel-app/project.yml" | sed -E 's/.*:[[:space:]]*"?([^"]*)"?[[:space:]]*$/\1/')
             PANEL_CV=$(grep -m1 'CURRENT_PROJECT_VERSION' "$BITRISE_SOURCE_DIR/panel-app/project.yml" | sed -E 's/.*:[[:space:]]*"?([^"]*)"?[[:space:]]*$/\1/')
-            echo "Stamping Info.plist with MARKETING_VERSION=$PANEL_MV CURRENT_PROJECT_VERSION=$PANEL_CV"
-            sed -e "s/\$(MARKETING_VERSION)/$PANEL_MV/g" -e "s/\$(CURRENT_PROJECT_VERSION)/$PANEL_CV/g" "$BITRISE_SOURCE_DIR/PanelInfo-source.plist" > "$BITRISE_SOURCE_DIR/Payload/RafiPanel.app/Info.plist"
-            STAMPED_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$BITRISE_SOURCE_DIR/Payload/RafiPanel.app/Info.plist")
-            if [ "$STAMPED_VER" != "$PANEL_MV" ]; then echo "ERROR: stamped CFBundleShortVersionString '$STAMPED_VER' != project.yml MARKETING_VERSION '$PANEL_MV'"; exit 1; fi
-            /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity" "$BITRISE_SOURCE_DIR/Payload/RafiPanel.app/Info.plist" > /dev/null
-            echo "Info.plist stamped OK: version $STAMPED_VER, NSAppTransportSecurity present"
+            PANEL_BID=$(grep -m1 'PRODUCT_BUNDLE_IDENTIFIER' "$BITRISE_SOURCE_DIR/panel-app/project.yml" | sed -E 's/.*:[[:space:]]*"?([^"]*)"?[[:space:]]*$/\1/')
+            echo "Patching archive Info.plist: version $PANEL_MV ($PANEL_CV), bundle id $PANEL_BID"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $PANEL_MV" "$PANEL_PLIST"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $PANEL_CV" "$PANEL_PLIST"
+            /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$PANEL_PLIST" || true
+            /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$PANEL_PLIST" || /usr/libexec/PlistBuddy -c "Set :NSAppTransportSecurity:NSAllowsArbitraryLoads true" "$PANEL_PLIST"
+            /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string لوحة رافي" "$PANEL_PLIST" || /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName لوحة رافي" "$PANEL_PLIST"
+            PATCHED_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$PANEL_PLIST")
+            if [ "$PATCHED_VER" != "$PANEL_MV" ]; then echo "ERROR: patched CFBundleShortVersionString '$PATCHED_VER' != project.yml MARKETING_VERSION '$PANEL_MV'"; exit 1; fi
+            PATCHED_ATS=$(/usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity:NSAllowsArbitraryLoads" "$PANEL_PLIST")
+            if [ "$PATCHED_ATS" != "true" ]; then echo "ERROR: NSAppTransportSecurity NSAllowsArbitraryLoads is '$PATCHED_ATS', expected 'true'"; exit 1; fi
+            PATCHED_BID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$PANEL_PLIST")
+            if [ "$PATCHED_BID" != "$PANEL_BID" ]; then echo "ERROR: CFBundleIdentifier '$PATCHED_BID' != project.yml PRODUCT_BUNDLE_IDENTIFIER '$PANEL_BID'"; exit 1; fi
+            PATCHED_EXE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$PANEL_PLIST")
+            if echo "$PATCHED_EXE" | grep -qF '$('; then echo "ERROR: CFBundleExecutable '$PATCHED_EXE' contains an unsubstituted variable"; exit 1; fi
+            echo "Info.plist patched OK: version $PATCHED_VER, ATS on, bundle id $PATCHED_BID, executable $PATCHED_EXE"
             cd "$BITRISE_SOURCE_DIR"
             zip -r RafiPanel.ipa Payload
             zip -j RafiPanel-IPA.zip RafiPanel.ipa
