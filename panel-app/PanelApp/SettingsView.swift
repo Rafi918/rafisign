@@ -96,6 +96,11 @@ struct SettingsView: View {
                         }
                     }
 
+                    // وضع التحكم بالآيفون — embedded WebDriverAgent
+                    // server (proof of concept, 1.3.0). See AgentMode.swift
+                    // and INTEGRATION-REPORT.md.
+                    AgentModeSection()
+
                     if let days = CertInfo.daysRemaining {
                         PanelCard(title: "شهادة اللوحة", systemImage: "checkmark.seal.fill") {
                             if days < 0 {

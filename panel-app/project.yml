@@ -1,4 +1,4 @@
-# XcodeGen spec for لوحة رافي (Rafi Panel).
+# XcodeGen spec for لوحة رافي (Rafi Panel) — 1.3.0 STAGING (agent mode PoC).
 # Generate the project with:  xcodegen generate
 # (Or create the project by hand in Xcode using BUILD-NOTES.md — same settings.)
 name: RafiPanel
@@ -10,9 +10,16 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.2.1"
-    CURRENT_PROJECT_VERSION: "7"
+    MARKETING_VERSION: "1.3.0"
+    CURRENT_PROJECT_VERSION: "8"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+# وضع التحكم بالآيفون: WebDriverAgentLib is a VENDORED LOCAL package —
+# upstream appium/WebDriverAgent ships no Package.swift (verified at
+# v16.15.3). See Vendor/WebDriverAgent/UPSTREAM.md and
+# INTEGRATION-REPORT.md before touching this.
+packages:
+  WebDriverAgent:
+    path: Vendor/WebDriverAgent
 targets:
   RafiPanel:
     type: application
@@ -21,12 +28,15 @@ targets:
       - path: PanelApp
     info:
       path: PanelApp/Info.plist
+    dependencies:
+      - package: WebDriverAgent
+        product: WebDriverAgentLib
     settings:
       base:
         GENERATE_INFOPLIST_FILE: "NO"
         INFOPLIST_FILE: PanelApp/Info.plist
-        MARKETING_VERSION: "1.2.1"
-        CURRENT_PROJECT_VERSION: "7"
+        MARKETING_VERSION: "1.3.0"
+        CURRENT_PROJECT_VERSION: "8"
         PRODUCT_BUNDLE_IDENTIFIER: me.dev-rafi.panel
         PRODUCT_NAME: RafiPanel
         TARGETED_DEVICE_FAMILY: "1,2"
@@ -34,3 +44,10 @@ targets:
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: ""
         SWIFT_EMIT_LOC_STRINGS: "NO"
+        # Agent mode: XCTest.framework (weak-linked by the vendored
+        # package) lives in the platform's Developer folder at build
+        # time — the same search path WebDriverAgent's own Xcode
+        # project uses. Harmless for the rest of the app.
+        FRAMEWORK_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(PLATFORM_DIR)/Developer/Library/Frameworks"

@@ -28,6 +28,8 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>اللوحة تحتاج الوصول لشبكة البيت حتى تتواصل مع الكالي، ومن يشتغل وضع التحكم بالآيفون حتى توصلها أجهزة الشبكة المحلية.</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UISupportedInterfaceOrientations</key>

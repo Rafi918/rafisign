@@ -1,0 +1,13 @@
+// Custom module map for the vendored WebDriverAgentLib target.
+//
+// SPM would normally synthesise a module map from the public headers in
+// this folder; an explicit map is provided because the panel only needs
+// two upstream headers (FBWebServer, FBConfiguration) and the upstream
+// umbrella header cannot be used (it references CDStructures.h, which is
+// absent from the v16.15.3 source release).
+framework module WebDriverAgentLib {
+  header "WebDriverAgentLib.h"
+  header "FBWebServer.h"
+  header "FBConfiguration.h"
+  export *
+}
