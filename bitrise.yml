@@ -49,7 +49,8 @@ workflows:
             cp -R "$APP_SRC" "$BITRISE_SOURCE_DIR/Payload/"
             cd "$BITRISE_SOURCE_DIR"
             zip -r RafiPanel.ipa Payload
-            ls -la ./RafiPanel.ipa
+            zip -j RafiPanel-IPA.zip RafiPanel.ipa
+            ls -la ./RafiPanel-IPA.zip
     - deploy-to-bitrise-io@2:
         inputs:
-        - deploy_path: "$BITRISE_SOURCE_DIR/RafiPanel.ipa"
+        - deploy_path: "$BITRISE_SOURCE_DIR/RafiPanel-IPA.zip"
