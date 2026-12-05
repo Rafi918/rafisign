@@ -1,4 +1,4 @@
-# XcodeGen spec for لوحة رافي (Rafi Panel) — 1.3.0 STAGING (agent mode PoC).
+# XcodeGen spec for لوحة رافي (Rafi Panel) — 1.3.1 STAGING (agent mode PoC).
 # Generate the project with:  xcodegen generate
 # (Or create the project by hand in Xcode using BUILD-NOTES.md — same settings.)
 name: RafiPanel
@@ -10,8 +10,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.3.0"
-    CURRENT_PROJECT_VERSION: "8"
+    MARKETING_VERSION: "1.3.1"
+    CURRENT_PROJECT_VERSION: "9"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
 targets:
   RafiPanel:
@@ -37,12 +37,55 @@ targets:
         embed: true
         codeSign: true
         weak: true
+      # 1.3.1: 1.3.0 crashed INSTANTLY on launch on a stock device.
+      # WebDriverAgentLib hard-loads @rpath/XCTest.framework/XCTest
+      # (LC_LOAD_DYLIB in its shipped binary — verified from the 1.3.0
+      # IPA), and with no developer image mounted there is no XCTest
+      # anywhere dyld can reach from a normal app launch, so the
+      # present-but-unloadable weak framework killed the process
+      # before main(). Fix: bundle the XCTest stack inside the app —
+      # the exact shape of an Xcode-built WebDriverAgentRunner-Runner
+      # .app. The panel-build prep step harvests these from a
+      # build-for-testing runner build on the Bitrise image at build
+      # time (binaries are NEVER committed to git). link: false is
+      # deliberate: the app must gain NO load commands for them —
+      # they sit in Frameworks/ purely so WDA's @rpath search
+      # (@executable_path/Frameworks) finds them when WDA loads.
+      # See INTEGRATION-REPORT.md §9 before touching this.
+      - framework: Vendor/Frameworks/XCTest.framework
+        embed: true
+        codeSign: true
+        link: false
+      - framework: Vendor/Frameworks/XCTestCore.framework
+        embed: true
+        codeSign: true
+        link: false
+      - framework: Vendor/Frameworks/XCUIAutomation.framework
+        embed: true
+        codeSign: true
+        link: false
+      - framework: Vendor/Frameworks/XCTAutomationSupport.framework
+        embed: true
+        codeSign: true
+        link: false
+      - framework: Vendor/Frameworks/XCUnit.framework
+        embed: true
+        codeSign: true
+        link: false
+      - framework: Vendor/Frameworks/libXCTestSwiftSupport.dylib
+        embed: true
+        codeSign: true
+        link: false
+      - framework: Vendor/Frameworks/libXCTestBundleInject.dylib
+        embed: true
+        codeSign: true
+        link: false
     settings:
       base:
         GENERATE_INFOPLIST_FILE: "NO"
         INFOPLIST_FILE: PanelApp/Info.plist
-        MARKETING_VERSION: "1.3.0"
-        CURRENT_PROJECT_VERSION: "8"
+        MARKETING_VERSION: "1.3.1"
+        CURRENT_PROJECT_VERSION: "9"
         PRODUCT_BUNDLE_IDENTIFIER: me.dev-rafi.panel
         PRODUCT_NAME: RafiPanel
         TARGETED_DEVICE_FAMILY: "1,2"
