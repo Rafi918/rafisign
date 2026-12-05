@@ -10,9 +10,9 @@ it before anything signs.
 # siboot.catalog's RAFISIGN_* pin; a repin moves all three together.
 # IPA_VERSION is the pinned build's own CFBundleShortVersionString
 # (until the 2.5.0 repin: the 1.0.0 build below).
-IPA_VERSION = "2.5.6"
-IPA_URL = "https://github.com/Rafi918/rafisign/releases/download/v2.5.6/RafiSign.ipa"
-IPA_SHA256 = "4b5e5203d97a5821a2c096c6be5fdd68ce98895939ce012ba8fc8ccca3b40fed"
+IPA_VERSION = "2.5.7"
+IPA_URL = "https://github.com/Rafi918/rafisign/releases/download/v2.5.7/RafiSign.ipa"
+IPA_SHA256 = "32e00fd099396cfb78711a2e7bf4b373e375f2da39995edc1c533f0517f56d00"
 IPA_NAME = "RafiSign.ipa"
 # The kept copy's name in the downloads folder (catalog.downloads_dir()).
 KEPT_NAME = "RafiSign.ipa"
