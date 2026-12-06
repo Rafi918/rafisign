@@ -310,6 +310,7 @@ public enum LCTabIdentifier: Hashable {
     case tweaks
     case settings
     case catalog // RafiSign batch 1 (F9)
+    case home // RafiSign 2.6.0 (Zeus take ⑫): the storefront Friends Mode home
 }
 
 

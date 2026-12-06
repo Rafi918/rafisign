@@ -136,7 +136,9 @@ struct RafiSignRepairView: View {
     /// password, typed by the user, held only in this view's
     /// state and cleared when the import starts.
     private var certImportPasswordSheet: some View {
-        NavigationStack {
+        // NavigationView, not NavigationStack: this module builds
+        // for iOS 15 (the catalog tab's precedent).
+        NavigationView {
             Form {
                 Section(header: Text("استيراد شهادة")) {
                     Text("اكتب كلمة سر ملف الشهادة (.p12) — التطبيق يكتبها بمخزن المفاتيح ويفحص الشهادة قبل ما يثق بيها")
@@ -152,6 +154,7 @@ struct RafiSignRepairView: View {
             }
             .navigationTitle("استيراد شهادة")
         }
+        .navigationViewStyle(StackNavigationViewStyle())
     }
 
     private func runCertImport() {

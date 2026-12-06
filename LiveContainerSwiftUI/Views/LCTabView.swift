@@ -16,6 +16,9 @@ struct LCTabView: View {
     @EnvironmentObject var sharedModel : SharedModel
     @EnvironmentObject var sceneDelegate: SceneDelegate
     @State var shouldToggleMainWindowOpen = false
+    // RafiSign 2.6.0 (⑫): the Friends Mode launch landing fires
+    // exactly once for this view's lifetime.
+    @State private var didLandHome = false
     @Environment(\.scenePhase) var scenePhase
     @StateObject var downloadHelper = DownloadHelper()
 
@@ -23,6 +26,16 @@ struct LCTabView: View {
     
     var body: some View {
         TabView(selection: $sharedModel.selectedTab) {
+            // RafiSign 2.6.0 (Zeus take ⑫): the storefront home is
+            // the Friends Mode face — first tab, Friends Mode only.
+            // Advanced Mode keeps the exact tab set it has today.
+            if RafiSignMode.friendsModeEnabled && DataManager.shared.model.multiLCStatus != 2 {
+                RafiSignHomeView()
+                    .tabItem {
+                        Label("الرئيسية", systemImage: "house.fill")
+                    }
+                    .tag(LCTabIdentifier.home)
+            }
             if DataManager.shared.model.multiLCStatus != 2 {
                 LCSourcesView()
                     .tabItem {
@@ -103,6 +116,19 @@ struct LCTabView: View {
             }
         }
         .task {
+            // RafiSign 2.6.0 (⑫): Friends Mode lands on the new
+            // home. Once only, and never while a deep link is
+            // pending: every deep-link producer (dispatchURL, the
+            // catalog/update install routes) sets its target tab
+            // explicitly before setting the link, so a route in
+            // flight always outranks this landing, before or after.
+            if !didLandHome {
+                didLandHome = true
+                if RafiSignMode.friendsModeEnabled, sharedModel.deepLink == nil,
+                   DataManager.shared.model.multiLCStatus != 2 {
+                    sharedModel.selectedTab = .home
+                }
+            }
             closeDuplicatedWindow()
             checkLastLaunchError()
             checkTeamId()
@@ -127,6 +153,27 @@ struct LCTabView: View {
         }
         .onOpenURL { url in
             dispatchURL(url: url)
+        }
+        // RafiSign 2.6.0 (Zeus take ⑫⑤): Friends Mode chrome — the
+        // system tab bar is hidden and the floating pill bar takes
+        // its place, bound to the same selection. The bottom inset
+        // keeps scrollable content clear of the floating bar.
+        // Advanced Mode: neither modifier changes anything.
+        .rafiSignTabBarHidden(RafiSignMode.friendsModeEnabled)
+        .overlay(alignment: .bottom) {
+            // iOS 16+ only: below that the system bar cannot be
+            // hidden (see rafiSignTabBarHidden), so the floating
+            // bar stays away and Friends Mode keeps today's chrome.
+            if RafiSignMode.friendsModeEnabled, #available(iOS 16.0, *) {
+                RafiSignFloatingTabBar()
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, 4)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if RafiSignMode.friendsModeEnabled, #available(iOS 16.0, *) {
+                Color.clear.frame(height: 60)
+            }
         }
     }
     
