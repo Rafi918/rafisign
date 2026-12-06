@@ -50,8 +50,8 @@ mv ./tmp/SideStoreSupport.framework Payload/LiveContainer.app/Frameworks
 # download SideStore
 cd tmp
 wget https://github.com/LiveContainer/SideStore/releases/download/nightly/SideStore.ipa
-# RafiSign pin: SideStore 0.7.0-20261107.512+044bd72a (verified 2026-11-30). If the floating nightly ever changes, fail loudly instead of shipping an untested build.
-EXPECTED_SIDESTORE_SHA256="f65f5a5e1adca962e663563bc8ade90f64da98dd7f1d1b51f2d5b33002ced00e"
+# RafiSign pin: SideStore 0.7.0-20261206.542+6c257acf (verified 2026-12-06: downloaded from the official LiveContainer/SideStore nightly URL, sha matched the build-server copy byte-for-byte, bundle com.SideStore.SideStore, same appex structure). If the floating nightly ever changes, fail loudly instead of shipping an untested build.
+EXPECTED_SIDESTORE_SHA256="f69c34af4075e6356852d0d2385bd7ad64c5e24c822f8dbdd1359e4325ca41f8"
 ACTUAL_SIDESTORE_SHA256="$(shasum -a 256 SideStore.ipa | awk '{print $1}')"
 if [ "$ACTUAL_SIDESTORE_SHA256" != "$EXPECTED_SIDESTORE_SHA256" ]; then
   echo "ERROR: SideStore.ipa checksum mismatch (expected $EXPECTED_SIDESTORE_SHA256, got $ACTUAL_SIDESTORE_SHA256). The nightly build changed; verify the new build before updating this pin."
