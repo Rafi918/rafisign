@@ -136,24 +136,33 @@ enum RafiSignStandaloneLedger {
     /// Slots used against Apple's quota: RafiSign itself always
     /// holds the first one (F0's hard pin states the same fact for
     /// routing; this is the quota side of it). CONFIRMED installs
-    /// hold a slot. So do PENDING handoffs made during THIS
-    /// session (2.5.4, audit-254 F3): a this-session handoff may
-    /// still land, so while it is in flight the room it will take
-    /// is already spoken for. Counting it is what stops two or
-    /// three same-session conversions from sailing past the quota
-    /// gate together and failing silently inside the installer —
-    /// the counter must never promise room Apple will refuse.
-    /// The same term covers the install-over case: re-recording a
-    /// confirmed app returns it to pending with a refreshed
-    /// (this-session) date, so its still-installed copy keeps
-    /// holding its slot while the new install is in flight
-    /// instead of freeing a phantom slot for a different app.
-    /// A pending entry from an EARLIER session still holds no
-    /// slot: its install had a full session to land, so until
-    /// reconcile confirms it, it is not counted.
+    /// hold a slot. So do ALL PENDING handoffs (2.5.8, audit-258
+    /// F7 — the rule below replaces the 2.5.4 this-session-only
+    /// term):
+    ///
+    /// The 2.5.4 rule counted only this-session pendings, on the
+    /// theory that an earlier-session pending would be resolved by
+    /// reconcile — confirmed if it landed, pruned if it did not.
+    /// That theory holds only where the verification channel
+    /// works. On a free-team host (this app's entire audience) the
+    /// channel is unavailable (2.5.5 canary verdict): reconcile
+    /// leaves every entry pending forever, so a standalone that DID
+    /// land in an earlier session stopped holding its slot the
+    /// moment the app restarted — the choice card then promised a
+    /// free slot Apple would refuse at the portal. The counter
+    /// must never promise room Apple will refuse, so pending now
+    /// counts in EVERY session: the fail direction is toward FULL.
+    /// A handoff whose install truly never landed holds its slot
+    /// until the user removes the entry in the ledger manager
+    /// («حذف من القائمة») or confirms it («أكّد التثبيت») — both
+    /// paths already exist, and an honest "full" the user can act
+    /// on beats a phantom "free" that fails inside the installer.
+    /// The install-over case is covered by the same term:
+    /// re-recording a confirmed app returns it to pending, and its
+    /// still-installed copy keeps holding its slot while the new
+    /// install is in flight.
     static var usedSlots: Int {
-        1 + confirmedEntries().count
-            + pendingEntries().filter { $0.installedAt >= sessionStart }.count
+        1 + confirmedEntries().count + pendingEntries().count
     }
     static var remainingSlots: Int { max(0, quota - usedSlots) }
     static var isFull: Bool { remainingSlots == 0 }

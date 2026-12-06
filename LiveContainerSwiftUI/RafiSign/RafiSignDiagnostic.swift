@@ -57,6 +57,9 @@ enum RafiSignDiagnostic {
         if let lastEntry = RafiSignHistory.all().last {
             lines.append("آخر حدث: \(lastEntry.kind) — \(lastEntry.outcome)")
         }
+        if report.waveWarning {
+            lines.append("تنبيه: خوادم أبل ترفض الطلبات على نطاق واسع هسه — لا تعيد المحاولة حتى تهدأ")
+        }
         lines.append("")
         lines.append("RafiSign diagnostic")
         lines.append("app: \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"))")
@@ -107,6 +110,36 @@ enum RafiSignDiagnostic {
             lines.append("last-verified-refresh: \(last.ISO8601Format())")
         } else {
             lines.append("last-verified-refresh: none")
+        }
+        // 2.5.8 (richer diagnostic export): the SideStore-state
+        // snapshot — every value read from the very profile files
+        // SideStore itself installs and reads (AppIDName + dates),
+        // never from a parallel estimate. The portal-side App ID
+        // registry (10/week) has NO on-device source; the header
+        // line says so instead of inventing a count. The account
+        // type is labelled DERIVED: a free team's profile lives
+        // 7 days from creation, a longer lifetime means it is not
+        // the free pattern. No Apple ID, no seed contents — the
+        // §6.3 allowlist discipline is unchanged.
+        lines.append("sidestore-state: source=profile-files (portal App ID registry is not readable on-device)")
+        if let hostURL = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+           let plist = RafiSignProfileExpiry.provisionPlist(at: hostURL) {
+            let appID = plist["AppIDName"] as? String ?? "?"
+            let created = plist["CreationDate"] as? Date
+            let expires = plist["ExpirationDate"] as? Date
+            lines.append("  profile host: appid=\(appID) created=\(created?.ISO8601Format() ?? "?") expires=\(expires?.ISO8601Format() ?? "?")")
+            if let created, let expires {
+                let lifetimeDays = expires.timeIntervalSince(created) / 86400
+                lines.append("  account-type: derived-from-profile-lifetime=\(lifetimeDays <= 8 ? "free-7-day" : "longer-than-free")")
+            }
+        }
+        for app in apps {
+            guard let bundlePath = app.appInfo.bundlePath() else { continue }
+            let provision = URL(fileURLWithPath: bundlePath).appendingPathComponent("embedded.mobileprovision")
+            guard let plist = RafiSignProfileExpiry.provisionPlist(at: provision) else { continue }
+            let appID = plist["AppIDName"] as? String ?? "?"
+            let expires = plist["ExpirationDate"] as? Date
+            lines.append("  profile guest \(app.appInfo.relativeBundlePath ?? "?"): appid=\(appID) expires=\(expires?.ISO8601Format() ?? "?")")
         }
         lines.append("budget: \(report.budget) attempts-today=\(RafiSignHistory.automatedAttemptsToday().count)")
         lines.append("guard:")

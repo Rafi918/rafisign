@@ -164,6 +164,11 @@ struct RafiSignHealthReport {
     /// (or the repair screen's manual action), nil when healthy.
     var guestCertIssue: String?
     var guestCertUpdatedAt: Date?
+    /// 2.5.8 (audit-258 F5): true while Apple's servers are refusing
+    /// broadly (rate-limited failures clustering inside the stop
+    /// window) — the surfaces warn the مستخدم to stop retrying,
+    /// the behavioural layer the -20209 lock protection rests on.
+    var waveWarning: Bool
 }
 
 enum RafiSignHealth {
@@ -189,6 +194,16 @@ enum RafiSignHealth {
             tier = .unknown
         }
         let guestCert = RafiSignGuestCert.status()
+        // 2.5.8 (audit-258 F5): a refusal wave is a pattern across
+        // BOTH attempt kinds — two rate-limited failures inside the
+        // stop window, or the class already stopped by the budget.
+        let waveCutoff = Date().addingTimeInterval(-RafiSignHistory.sameClassStopWindow)
+        let recentRateFails = RafiSignHistory.all().filter {
+            $0.outcome == "failed"
+                && $0.errorClass == RafiSignErrorClass.rateLimited.rawValue
+                && $0.ts > waveCutoff
+        }.count
+        let wave = recentRateFails >= 2 || RafiSignHistory.classIsStopped(.rateLimited)
         let report = RafiSignHealthReport(
             expiry: expiry,
             daysRemaining: days,
@@ -199,7 +214,8 @@ enum RafiSignHealth {
             line: RafiSignIOSLine.current,
             budget: RafiSignHistory.budgetDecision(),
             guestCertIssue: guestCert.issue,
-            guestCertUpdatedAt: guestCert.updatedAt
+            guestCertUpdatedAt: guestCert.updatedAt,
+            waveWarning: wave
         )
         // B3-6: the home-screen widget renders this same
         // evaluation — publish it to the app group on every pass.
@@ -228,6 +244,34 @@ enum RafiSignHealth {
         let seedPath = LCPath.docPath.appendingPathComponent("SideStore/Documents/RafiBootHandover.json")
         if FileManager.default.fileExists(atPath: seedPath.path) { return "pending" }
         return "none"
+    }
+
+    /// 2.5.8 (audit-258 F3): the stale-seed guard. An engine update
+    /// (rafiboot update) re-plants `RafiBootHandover.json` — the
+    /// engine's STORED session — into the guest's Documents, and the
+    /// guest's import hook consumes any seed present at its next
+    /// launch, replacing the live keychain session wholesale. That
+    /// is the 2.5.6 incident: a healthy interactive session was
+    /// clobbered by the reimport, the account resolved to
+    /// "Organization", and provisioning broke. The rule: reimport
+    /// only when the existing session is missing or broken. When a
+    /// live session demonstrably exists, the seed has nothing
+    /// legitimate to do, so the host removes it before any guest can
+    /// launch. A fresh install is never touched — no live session
+    /// exists there yet, so the legitimate seed survives to its one
+    /// import. Runs synchronously at launch, ahead of every guest.
+    static func removeStaleHandoverSeedIfNeeded() {
+        guard liveSessionPresent() else { return }
+        let seedURL = LCPath.docPath.appendingPathComponent("SideStore/Documents/RafiBootHandover.json")
+        guard FileManager.default.fileExists(atPath: seedURL.path) else { return }
+        do {
+            try FileManager.default.removeItem(at: seedURL)
+            RafiSignHistory.record(kind: "handover", outcome: "seed-removed-stale",
+                                   detail: "live session present; a re-planted handover seed was removed before any guest launch (2.5.8 F3)")
+        } catch {
+            RafiSignHistory.record(kind: "handover", outcome: "seed-remove-failed",
+                                   detail: "live session present but the stale seed could not be removed: \(error.localizedDescription)")
+        }
     }
 
     /// The audit-specified live-session check (M1): both session items
@@ -393,6 +437,22 @@ enum RafiSignHealth {
         // nothing stamps — the verdict is still out (fail-closed).
     }
 
+    /// 2.5.8 (audit-258 F1/F4): what an attempt actually did, so the
+    /// calling surface can say WHY — never a bare «ما انجحت».
+    enum AttemptOutcome {
+        /// The true expiry moved in-process; verified on the spot.
+        case verified
+        /// The intent completed cleanly; the verdict rides the
+        /// pending marker to the next launch (2.5.7).
+        case pendingVerification
+        /// No attempt was made: the LocalDevVPN tunnel is down, so a
+        /// refresh cannot reach the device endpoint. Recorded as a
+        /// deferral — no budget stamp, no error class, no stats.
+        case deferredNoTunnel
+        /// The intent threw; the class says why (F4 renders it).
+        case failed(RafiSignErrorClass)
+    }
+
     /// One refresh-all through the embedded SideStore's own intent path
     /// (SideStoreSupport wrapper over the upstream machinery), with the
     /// before/after true-expiry comparison that makes a refresh
@@ -403,7 +463,27 @@ enum RafiSignHealth {
     /// readiness proof, the repair screen's button) are recorded under
     /// their own kind and never consume the automated budget
     /// (spec-audit B-4).
-    static func attemptRefresh(source: String, budgeted: Bool = true) async {
+    @discardableResult
+    static func attemptRefresh(source: String, budgeted: Bool = true) async -> AttemptOutcome {
+        // 2.5.8 (audit-258 F1): the tunnel pre-check lives HERE, at
+        // the one seam every attempt flows through. Before 2.5.8 only
+        // the manual button path gated on the tunnel; the watchdog
+        // (launchRefreshPass) called in unguarded, so every launch
+        // with the VPN off — the normal state — burned a budgeted
+        // attempt that failed in the guest, and two same-class
+        // failures inside 6h stopped that class for the automation
+        // that later ran WITH the VPN on. A down tunnel is not a
+        // failure and not an attempt: it records under its own kind
+        // (never read by the budget counters) and due-ness is
+        // untouched, so the next launch with the VPN up retries.
+        // The check is the synchronous interface scan (own OR peer
+        // 10.7.x — the 2026-12-03 fix); the manual path's stronger
+        // UDP-echo verify still runs before it ever calls in.
+        guard RafiSignTunnelCheck.isTunnelUp() else {
+            RafiSignHistory.record(kind: "refresh-deferred", outcome: "deferred",
+                                   detail: "\(source): tunnel down — no attempt made")
+            return .deferredNoTunnel
+        }
         let apps = DataManager.shared.model.apps
         let before = RafiSignProfileExpiry.effectiveExpiry(apps: apps)
         // 2.5.7 (audit-257): plant the pending-verification marker
@@ -420,6 +500,7 @@ enum RafiSignHealth {
                                  guestBefore: RafiSignProfileExpiry.guestExpiry(apps: apps),
                                  effectiveBefore: before,
                                  source: source, budgeted: budgeted)
+        var outcome: AttemptOutcome = .pendingVerification
         do {
             #if canImport(SideStoreSupport)
             if #available(iOS 17.0, *) {
@@ -448,6 +529,7 @@ enum RafiSignHealth {
             // stamps in the meantime).
             let verified = before != nil && after != nil && after! > before!
             if verified {
+                outcome = .verified
                 clearPendingVerification()
                 if budgeted {
                     RafiSignHistory.recordRefreshAttempt(outcome: "ok", detail: "\(source): expiry moved \(before!) -> \(after!)")
@@ -464,6 +546,7 @@ enum RafiSignHealth {
             // recorded now (the catch below is untouched).
             clearPendingVerification()
             let cls = RafiSignErrorClassifier.classify(error: error)
+            outcome = .failed(cls)
             if budgeted {
                 RafiSignHistory.recordRefreshAttempt(outcome: "failed", errorClass: cls, detail: "\(source): \(error.localizedDescription)")
             } else {
@@ -474,6 +557,7 @@ enum RafiSignHealth {
         // moved the true expiry / verified stamp — screens holding
         // a health snapshot re-evaluate now (sweep S3/S4).
         NotificationCenter.default.post(name: .rafiSignHealthDidChange, object: nil)
+        return outcome
     }
 
     // MARK: §2.8.7 — repair-screen multitask checks (report-only)
@@ -543,13 +627,23 @@ enum RafiSignHealth {
         let handover = handoverState()
         lines.append("تسليم الدخول: \(handover)")
 
-        await attemptRefresh(source: "readiness", budgeted: false)
+        let attemptOutcome = await attemptRefresh(source: "readiness", budgeted: false)
         let last = RafiSignHistory.lastVerifiedRefresh
         if let last, Date().timeIntervalSince(last) < 600 {
             lines.append("التجديد: انجح بمحاولة حقيقية")
         } else {
             passed = false
-            lines.append("التجديد: المحاولة ما انجحت — شوف شاشة الإصلاح")
+            // 2.5.8 (audit-258 F4): say WHY, never the bare line.
+            switch attemptOutcome {
+            case .deferredNoTunnel:
+                lines.append("التجديد: انأجّل — الـ VPN مطفي، شغّل LocalDevVPN وجرّب مرة ثانية")
+            case .failed(let cls):
+                lines.append("التجديد: ما انجح — \(cls.userReason)")
+            case .pendingVerification:
+                lines.append("التجديد: انطلب — يتأكد عند إعادة فتح التطبيق")
+            case .verified:
+                lines.append("التجديد: المحاولة ما انجحت — شوف شاشة الإصلاح")
+            }
         }
 
         let line = RafiSignIOSLine.current

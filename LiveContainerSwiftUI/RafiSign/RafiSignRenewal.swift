@@ -198,7 +198,7 @@ final class RafiSignRenewalController: ObservableObject {
     @MainActor
     private func runRefresh(source: String, apps: [LCAppModel]) async {
         let verifiedBefore = RafiSignHistory.lastVerifiedRefresh
-        await RafiSignHealth.attemptRefresh(source: source, budgeted: false)
+        let outcome = await RafiSignHealth.attemptRefresh(source: source, budgeted: false)
         let report = RafiSignHealth.evaluate(apps: apps)
         let verifiedMoved = (RafiSignHistory.lastVerifiedRefresh ?? .distantPast) > (verifiedBefore ?? .distantPast)
         if verifiedMoved, let days = report.daysRemaining {
@@ -212,6 +212,16 @@ final class RafiSignRenewalController: ObservableObject {
             // this is NOT a failure. The launch pass delivers the
             // final verdict (history + the verified stamp).
             phase = .awaitingVerification("انطلب التجديد — يتأكد عند إعادة فتح التطبيق")
+        } else if case .failed(let cls) = outcome {
+            // 2.5.8 (audit-258 F4): the classifier's verdict IS the
+            // message — the reason and the safe next action, in
+            // plain Arabic. Never the bare line again.
+            phase = .failed(cls.userReason)
+        } else if case .deferredNoTunnel = outcome {
+            // Reachable only if the tunnel dropped between the
+            // button's verify and the attempt (the button path
+            // verifies first, so this is the race, not the norm).
+            phase = .failed("الـ VPN مطفي — شغّل LocalDevVPN وجرّب مرة ثانية")
         } else {
             phase = .failed("المحاولة ما انجحت — شوف شاشة الإصلاح")
         }

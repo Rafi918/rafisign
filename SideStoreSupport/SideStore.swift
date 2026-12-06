@@ -75,10 +75,138 @@ public struct RefreshAllAppsIntent: AppIntent, CustomIntentMigratedAppIntent, Pr
     
     public func perform() async throws -> some IntentResult & ProvidesDialog
     {
+        // 2.5.8 (audit-258 F2): the headless prelude. This struct is
+        // the HOST-side registration (the guest runs its own intent
+        // type in-process, resolved by mangled name), so perform()
+        // runs in the host process — where the RafiSign layer's
+        // stores live. Before 2.5.8 a Shortcuts call bypassed that
+        // layer entirely: no tunnel handling (a raw guest failure
+        // when the VPN was off) and no verification marker (the
+        // outcome was never judged). The prelude restores both,
+        // within what this target can reach: the funnel itself
+        // lives in the app target and cannot be depended on from
+        // here, so the marker is the bridge — the next host launch
+        // verifies the outcome exactly as it does for in-app
+        // attempts (2.5.7). The isSideStore guard is insurance: in
+        // the guest process none of this may run (different store).
+        if !UserDefaults.isSideStore() {
+            try await RafiSignIntentPrelude.waitForTunnelOrThrow()
+            RafiSignIntentPrelude.plantPendingVerificationMarker()
+        }
         try await performIntentRefresh(identifier: "RefreshAllIntent", mangledTypeName: "9SideStore20RefreshAllAppsIntentV", intentProgress: progress)
-        return .result(dialog: "All apps have been refreshed.")
+        // The old dialog claimed "All apps have been refreshed." —
+        // a verification this process cannot have (the host term
+        // is judged at the next launch). Say what is true.
+        return .result(dialog: "انطلب تجديد التطبيقات — النتيجة تتأكد عند فتح رافي ساين")
     }
-    
+
+}
+
+/// 2.5.8 (audit-258 F2/P1): the first-class App Shortcut for the
+/// renewal intent, so a مستخدم finds «تجديد التطبيقات» ready-made
+/// in Shortcuts (and can bind it to an automation) instead of
+/// hunting for the raw action. Arabic phrases first — the audience
+/// is Arabic; the English phrase rides along for mixed-locale
+/// devices.
+@available(iOS 17.0, *)
+public struct RafiSignAppShortcuts: AppShortcutsProvider {
+    public static var appShortcuts: [AppShortcut] {
+        AppShortcut(
+            intent: RefreshAllAppsIntent(),
+            phrases: [
+                "جدّد تطبيقات رافي ساين",
+                "جدّد الشهادة في رافي ساين",
+                "Refresh apps with \(.applicationName)"
+            ],
+            shortTitle: "تجديد التطبيقات",
+            systemImageName: "arrow.clockwise"
+        )
+    }
+}
+
+/// 2.5.8 (audit-258 F2): the intent's headless prelude — tunnel
+/// wait + the pending-verification marker, implemented locally in
+/// this target (the app target's RafiSignTunnelCheck /
+/// RafiSignProfileExpiry cannot be imported from here; the
+/// semantics are mirrored exactly and the duplication is deliberate
+/// and bounded to these two small readers).
+@available(iOS 17.0, *)
+enum RafiSignIntentPrelude {
+
+    /// The tunnel scan, mirroring RafiSignTunnelCheck.isTunnelUp
+    /// (audit-258 §3): an interface is the LocalDevVPN tunnel when
+    /// its OWN address OR its peer address (ifa_dstaddr — the
+    /// 2026-12-03 root cause: the utun's own address is 10.7.1.1,
+    /// 10.7.0.1 is the peer) starts with 10.7. on an up interface.
+    static func tunnelIsUp() -> Bool {
+        var head: UnsafeMutablePointer<ifaddrs>? = nil
+        guard getifaddrs(&head) == 0, let first = head else { return false }
+        defer { freeifaddrs(first) }
+        var current: UnsafeMutablePointer<ifaddrs>? = first
+        while let iface = current {
+            defer { current = iface.pointee.ifa_next }
+            guard iface.pointee.ifa_flags & UInt32(IFF_UP) != 0 else { continue }
+            if numericAddress(iface.pointee.ifa_addr).hasPrefix("10.7.") { return true }
+            if numericAddress(iface.pointee.ifa_dstaddr).hasPrefix("10.7.") { return true }
+        }
+        return false
+    }
+
+    private static func numericAddress(_ addr: UnsafeMutablePointer<sockaddr>?) -> String {
+        guard let addr, addr.pointee.sa_family == sa_family_t(AF_INET) else { return "" }
+        var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+        getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST)
+        return String(cString: host)
+    }
+
+    /// A Shortcuts automation connects the VPN and calls this
+    /// intent immediately after (the Set VPN action returns when
+    /// the connection STARTS, not when the tunnel is usable), so
+    /// the intent waits briefly for the tunnel instead of failing
+    /// on the spot: one scan per second, ten seconds at most. Still
+    /// down → an honest Arabic error Shortcuts can show, never a
+    /// raw guest failure and never a sign-in attempt (the refresh
+    /// machinery's saved session is the only credential path, and
+    /// nothing here touches it).
+    static func waitForTunnelOrThrow() async throws {
+        for _ in 0..<10 {
+            if tunnelIsUp() { return }
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        if tunnelIsUp() { return }
+        throw NSError(domain: "RafiSign", code: 3, userInfo: [NSLocalizedDescriptionKey: "الـ VPN مطفي — شغّل LocalDevVPN أولاً وبعدها شغّل الاختصار"])
+    }
+
+    /// Plants the SAME marker dictionary the app target's
+    /// attemptRefresh plants (key + shape are the contract;
+    /// consumePendingVerification in RafiSignHealth reads it at the
+    /// next launch). hostBefore is parsed from the host's embedded
+    /// profile — the one term the launch verdict judges by
+    /// (audit-257) and the only one readable from this target; the
+    /// guest/effective terms ride as 0 (= absent), which the
+    /// consumer already handles. budgeted = false: an automation
+    /// the user built is a human-initiated refresh, recorded under
+    /// the manual kind, never against the watchdog budget.
+    static func plantPendingVerificationMarker() {
+        var hostBefore: TimeInterval = 0
+        if let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+           let data = try? Data(contentsOf: url),
+           let start = data.range(of: Data("<?xml".utf8)),
+           let end = data.range(of: Data("</plist>".utf8)),
+           let plist = try? PropertyListSerialization.propertyList(from: data[start.lowerBound..<end.upperBound], format: nil) as? [String: Any],
+           let expiry = plist["ExpirationDate"] as? Date {
+            hostBefore = expiry.timeIntervalSince1970
+        }
+        let marker: [String: Any] = [
+            "hostBefore": hostBefore,
+            "guestBefore": 0.0,
+            "effectiveBefore": 0.0,
+            "at": Date().timeIntervalSince1970,
+            "source": "shortcut",
+            "budgeted": false,
+        ]
+        UserDefaults.standard.set(marker, forKey: "RafiSignPendingRefreshVerification")
+    }
 }
 
 

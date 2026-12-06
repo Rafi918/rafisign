@@ -106,6 +106,14 @@ struct RafiSignStatusHeader: View {
                         Label("شهادة توقيع الضيوف: سليمة", systemImage: "checkmark.circle")
                             .font(.caption).foregroundStyle(.green)
                     }
+                    if report.waveWarning {
+                        // 2.5.8 (audit-258 F5): Apple's servers are
+                        // refusing broadly — say so, and say stop.
+                        // Retrying through a wave is how accounts
+                        // reach the -20209 lock.
+                        Label("خوادم أبل ترفض الطلبات على نطاق واسع هسه — لا تعيد المحاولة حتى تهدأ، التكرار ممكن يقفل الحساب", systemImage: "exclamationmark.octagon")
+                            .font(.caption).foregroundStyle(.red)
+                    }
                     renewalRow
                 }
             }

@@ -88,6 +88,33 @@ enum RafiSignErrorClass: String {
         default: return true
         }
     }
+
+    /// 2.5.8 (audit-258 F4): the plain-Arabic reason + safe next
+    /// action a مستخدم sees when an attempt fails with this class.
+    /// Before 2.5.8 the classifier's verdict was recorded in history
+    /// but the UI showed one bare line for every failure — the user
+    /// could not tell a switched-off VPN from an Apple refusal wave.
+    /// Every failure surface renders THIS, never a bare «ما انجحت».
+    var userReason: String {
+        switch self {
+        case .accountLocked:
+            return "الحساب مقفل عند أبل — التكرار يطوّل القفل، لا تحاول هسه وانتظر"
+        case .rateLimited:
+            return "خوادم أبل ترفض الطلبات هسه (ازدحام مؤقت) — لا تعيد المحاولة، انتظر وحاول بعد ساعات"
+        case .identityMismatch:
+            return "بيانات الدخول ما تطابق — سجّل دخول من داخل سايد ستور مرة وحدة"
+        case .serverDown:
+            return "خادم التهيئة ما يرد — جرّب بعد شوية"
+        case .pairing:
+            return "ملف الاقتران ناقص أو قديم — كمّل خطوة الاقتران من شاشة الإصلاح"
+        case .certificateState:
+            return "الشهادة منتهية أو ملغية — يلزم تثبيت من جديد"
+        case .network:
+            return "الاتصال ضعيف — تأكد من النت وجرّب مرة ثانية"
+        case .unknown:
+            return "المحاولة ما انجحت — شوف شاشة الإصلاح"
+        }
+    }
 }
 
 enum RafiSignErrorClassifier {

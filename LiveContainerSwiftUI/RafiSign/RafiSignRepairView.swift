@@ -104,6 +104,13 @@ struct RafiSignRepairView: View {
                     Text("بعد ما صار تجديد مؤكد").font(.subheadline).foregroundStyle(.secondary)
                 }
                 Text("الحالة: \(report.tier.rawValue)").font(.subheadline).foregroundStyle(.secondary)
+                if report.waveWarning {
+                    // 2.5.8 (audit-258 F5): the wave warning rides
+                    // the repair screen too — this is where a user
+                    // lands after failures, «جدّد هسه» in reach.
+                    Label("خوادم أبل ترفض الطلبات على نطاق واسع هسه — لا تعيد المحاولة حتى تهدأ، التكرار ممكن يقفل الحساب", systemImage: "exclamationmark.octagon")
+                        .font(.subheadline).foregroundStyle(.red)
+                }
             }
             Button {
                 // W7 (§4.2): flag only — a renewal attempt from

@@ -25,6 +25,10 @@ struct LiveContainerSwiftUIApp : SwiftUI.App {
         // RafiSign: pre-apply best settings before anything else can run.
         if !isSecondaryCopy {
             RafiSignFirstRun.seedIfNeeded()
+            // 2.5.8 (audit-258 F3): a re-planted handover seed must
+            // never reach a guest while a healthy session lives —
+            // removed here, synchronously, before any UI or guest.
+            RafiSignHealth.removeStaleHandoverSeedIfNeeded()
         }
         let fm = FileManager()
         var tempApps: [LCAppModel] = []
