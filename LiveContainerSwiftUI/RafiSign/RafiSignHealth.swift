@@ -85,19 +85,22 @@ enum RafiSignProfileExpiry {
         return expirationDate(ofProvisionAt: host)
     }
 
+    /// 2.6.0 (Zeus take ⑦): ONE guest's own expiry, read from its
+    /// own embedded profile. This is the exact read guestExpiry
+    /// always performed per app, extracted so the repair screen's
+    /// per-app countdown lists the same numbers the aggregate is
+    /// computed from — never a second, divergent reader.
+    static func expiry(for app: LCAppModel) -> Date? {
+        guard let bundlePath = app.appInfo.bundlePath() else { return nil }
+        let provision = URL(fileURLWithPath: bundlePath).appendingPathComponent("embedded.mobileprovision")
+        return expirationDate(ofProvisionAt: provision)
+    }
+
     /// 2.5.7 (audit-257): the guest terms of effectiveExpiry, read
     /// alone — the half of the comparison an in-process refresh
     /// CAN move (a guest re-sign rewrites these files in place).
     static func guestExpiry(apps: [LCAppModel]) -> Date? {
-        var dates: [Date] = []
-        for app in apps {
-            guard let bundlePath = app.appInfo.bundlePath() else { continue }
-            let provision = URL(fileURLWithPath: bundlePath).appendingPathComponent("embedded.mobileprovision")
-            if let d = expirationDate(ofProvisionAt: provision) {
-                dates.append(d)
-            }
-        }
-        return dates.min()
+        apps.compactMap { expiry(for: $0) }.min()
     }
 }
 
@@ -169,6 +172,29 @@ struct RafiSignHealthReport {
     /// window) — the surfaces warn the مستخدم to stop retrying,
     /// the behavioural layer the -20209 lock protection rests on.
     var waveWarning: Bool
+}
+
+/// 2.6.0 (Zeus take ⑩): the user's own spacing for AUTOMATED
+/// refresh attempts. Zeus lets its users pick a refresh frequency
+/// because daily-by-default spends attempts the budget would
+/// rather keep; our ladder already spaces attempts by cert
+/// pressure, and this setting adds the user's floor on top of it.
+/// 0 (the default, and the fallback for any unreadable value) is
+/// exactly the pre-2.6.0 behaviour. The gate that honours this
+/// lives in launchRefreshPass and NEVER applies to urgent tiers:
+/// in the cert's last days the ladder outranks the preference.
+enum RafiSignRefreshSettings {
+    static let frequencyDaysKey = "RafiSignAutoRefreshMinDays"
+    static let allowedValues = [0, 2, 3, 5]
+
+    static var minDaysBetweenAutoAttempts: Int {
+        let v = UserDefaults.standard.integer(forKey: frequencyDaysKey)
+        return allowedValues.contains(v) ? v : 0
+    }
+
+    static func setMinDays(_ days: Int) {
+        UserDefaults.standard.set(allowedValues.contains(days) ? days : 0, forKey: frequencyDaysKey)
+    }
 }
 
 enum RafiSignHealth {
@@ -345,6 +371,22 @@ enum RafiSignHealth {
                                    detail: "budget: \(report.budget)")
             return
         }
+        // 2.6.0 (Zeus take ⑩): the user's spacing floor. Inside
+        // the window after a VERIFIED refresh, and only while the
+        // ladder is not urgent, the watchdog stands down — the
+        // attempt pool is spent on pressure, not on the calendar.
+        // A skip is a deferral, recorded under the F1 kind the
+        // budget counters never read; due-ness by the ladder is
+        // untouched, so the first launch past the window (or the
+        // first urgent tier) attempts exactly as before.
+        let minDays = RafiSignRefreshSettings.minDaysBetweenAutoAttempts
+        if minDays > 0, !report.tier.isUrgent,
+           let last = report.lastVerifiedRefresh,
+           Date().timeIntervalSince(last) < Double(minDays) * 86400 {
+            RafiSignHistory.record(kind: "refresh-deferred", outcome: "deferred",
+                                   detail: "watchdog: inside the user-set \(minDays)-day spacing after the last verified refresh (2.6.0)")
+            return
+        }
         await attemptRefresh(source: "watchdog")
     }
 
@@ -430,11 +472,35 @@ enum RafiSignHealth {
             } else {
                 RafiSignHistory.record(kind: "manual-refresh", outcome: "unverified", detail: source)
             }
+            // 2.6.0 (Zeus take ⑤): an "unverified" verdict used to
+            // exist only inside the app — the user who launched,
+            // saw nothing, and backgrounded never learned the
+            // automation's renewal did not land. The verdict now
+            // also leaves as a notification on a short delay
+            // trigger, so it can surface after this launch is over.
+            scheduleUnverifiedVerdictNotification()
             NotificationCenter.default.post(name: .rafiSignHealthDidChange, object: nil)
         }
         // Inside the window with no movement yet: the marker
         // waits for a later launch. Nothing is recorded and
         // nothing stamps — the verdict is still out (fail-closed).
+    }
+
+    /// 2.6.0 (Zeus take ⑤): the unverified-verdict notification.
+    /// A 60-second delay: the verdict is consumed during the
+    /// launch pass, while the user is looking at the app — an
+    /// immediate banner would be noise on top of the in-app
+    /// surfaces that already show it. Delayed, it reaches the
+    /// user who backgrounded the app without reading, which is
+    /// exactly the silent-failure case this closes.
+    private static func scheduleUnverifiedVerdictNotification() {
+        let content = UNMutableNotificationContent()
+        content.title = "RafiSign"
+        content.body = RafiSignWordings.notifyRefreshUnverified
+        content.sound = .default
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 60, repeats: false)
+        let request = UNNotificationRequest(identifier: "rafisign.refresh.unverified", content: content, trigger: trigger)
+        UNUserNotificationCenter.current().add(request) { _ in }
     }
 
     /// 2.5.8 (audit-258 F1/F4): what an attempt actually did, so the
@@ -829,6 +895,100 @@ enum RafiSignGuestCert {
                                            before: before, after: after, keychainMissing: false))
             }
         }
+    }
+
+    // MARK: 2.6.0 (Zeus take ⑧) — certificate portability
+
+    /// The certificate blob exactly as the proven reimport path
+    /// reads it — this IS the .p12 the embedded store keeps. The
+    /// export writes it to a file the user hands over themselves;
+    /// nothing here logs it, exports it in diagnostics, or keeps a
+    /// second copy.
+    static func exportCertificateData() -> Data? {
+        let (status, data) = keychainItem(account: "signingCertificate")
+        guard status == errSecSuccess else { return nil }
+        return data
+    }
+
+    /// The stored certificate password, for the export UI: the
+    /// user needs it to use the exported file anywhere, and it is
+    /// theirs, on their device. Nil when no password item exists
+    /// (an empty-password certificate is a real shape).
+    static var storedCertificatePassword: String? {
+        let (status, data) = keychainItem(account: "signingCertificatePassword")
+        guard status == errSecSuccess, let data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    /// Writes one keychain item at the exact identity the reimport
+    /// path reads (same class, service and account; update first,
+    /// add when absent). Returns false when the store refuses —
+    /// the caller must not proceed on a half-written pair.
+    private static func writeKeychainItem(account: String, data: Data) -> Bool {
+        let identity: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.kdt.livecontainer",
+            kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+        ]
+        let updateStatus = SecItemUpdate(identity as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if updateStatus == errSecSuccess { return true }
+        guard updateStatus == errSecItemNotFound else { return false }
+        var add = identity
+        add[kSecValueData as String] = data
+        // A fresh item is created non-synchronizable (the read
+        // query matches any synchronizability, so the reimport
+        // below still finds it); the password/certificate pair
+        // stays on this device unless the user's own keychain
+        // sync already covers the pre-existing item.
+        add.removeValue(forKey: kSecAttrSynchronizable as String)
+        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+    }
+
+    /// Deletes one item at the same identity (the import
+    /// rollback's second half).
+    private static func deleteKeychainItem(account: String) {
+        let identity: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.kdt.livecontainer",
+            kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+        ]
+        SecItemDelete(identity as CFDictionary)
+    }
+
+    /// Imports a user-supplied .p12: writes the pair at the proven
+    /// identity, then lets the EXISTING reimport judge it — team
+    /// match against the host, freshness, revocation — before
+    /// anything trusts it. The pair is written cert-first; if the
+    /// password write then refuses, the cert write is rolled back
+    /// (restored, or deleted when there was none), so a failed
+    /// import genuinely changes nothing and can say so. A
+    /// validation failure surfaces through the same
+    /// outcome/message the manual reimport button renders.
+    static func importCertificate(p12: Data, password: String, completion: @escaping (ReimportOutcome) -> Void) {
+        let before = status()
+        let (_, oldCert) = keychainItem(account: "signingCertificate")
+        let certWritten = writeKeychainItem(account: "signingCertificate", data: p12)
+        let passwordWritten = certWritten && writeKeychainItem(account: "signingCertificatePassword", data: Data(password.utf8))
+        guard certWritten, passwordWritten else {
+            if certWritten {
+                if let oldCert {
+                    _ = writeKeychainItem(account: "signingCertificate", data: oldCert)
+                } else {
+                    deleteKeychainItem(account: "signingCertificate")
+                }
+            }
+            RafiSignHistory.record(kind: "guest-cert", outcome: "failed",
+                                   detail: "p12 import: keychain write refused; rolled back, nothing changed (2.6.0)")
+            completion(ReimportOutcome(succeeded: false,
+                                       message: "تعذّرت كتابة الشهادة بمخزن المفاتيح — ما تبدّل شي",
+                                       before: before, after: before, keychainMissing: false))
+            return
+        }
+        RafiSignHistory.record(kind: "guest-cert", outcome: "info",
+                               detail: "p12 import: pair written; reimport validation follows (2.6.0)")
+        reimportFromSideStore(completion: completion)
     }
 
     /// The launch pass (called from launchRefreshPass): validate the

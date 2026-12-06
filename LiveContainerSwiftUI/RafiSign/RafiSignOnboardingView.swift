@@ -42,6 +42,7 @@ struct RafiSignOnboardingView: View {
             } else {
                 stepsSection
                 proofSection
+                allSetSection
             }
         }
         .navigationTitle("البداية")
@@ -77,10 +78,16 @@ struct RafiSignOnboardingView: View {
                  "من رابط الاختصار: اضغط «إضافة اختصار» — أو ابنِ الخطوات السبع من البطاقة المطبوعة")
             step("G6", "شغّل الاختصار مرة وحدة بإيدك",
                  "شغّل «تجديد رافي ساين» ووافق على أي طلب يطلع — حتى تشتغل الأتمتة بعدين بدون ما تسألك")
-            step("G7", "سوِّ الأتمتة الأولى: كل يوم ٣:٣٠",
-                 "الاختصارات ← أتمتة ← + ← وقت من اليوم ← يومياً ← ٣:٣٠ ← تشغيل فوراً ← اختر «تجديد رافي ساين» ← تم")
-            step("G8", "سوِّ الأتمتة الثانية: عند الشحن",
+            // 2.6.0 (Zeus take ①): the charger automation is the
+            // PRIMARY trigger now — plugging in is an event that
+            // happens almost every night whatever the clock says,
+            // which is why Zeus's recipe leads with it. The 3:30 AM
+            // clock automation stays as the twin for users whose
+            // phones sit unplugged overnight.
+            step("G7", "سوِّ الأتمتة الأولى: عند الشحن",
                  "الاختصارات ← أتمتة ← + ← الشاحن ← تم التوصيل ← تشغيل فوراً ← اختر «تجديد رافي ساين» ← تم")
+            step("G8", "سوِّ الأتمتة الثانية: كل يوم ٣:٣٠",
+                 "الاختصارات ← أتمتة ← + ← وقت من اليوم ← يومياً ← ٣:٣٠ ← تشغيل فوراً ← اختر «تجديد رافي ساين» ← تم")
             if line != .supported || ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 16 {
                 step("G9", "وضع المطور",
                      "الإعدادات ← الخصوصية والأمان ← وضع المطوّر: شغّله، أعد التشغيل، ووافق")
@@ -147,6 +154,18 @@ struct RafiSignOnboardingView: View {
                     Label("بعد أكو خطوة ناقصة — راجع البطاقات فوك", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
                 }
+            }
+        }
+    }
+
+    // 2.6.0 (Zeus take ⑥): the flow ends at the all-set card —
+    // the same one-place summary the repair screen links to.
+    private var allSetSection: some View {
+        Section(header: Text("الخلاصة")) {
+            NavigationLink {
+                RafiSignAllSetView()
+            } label: {
+                Label("بطاقة الجاهزية — كل شي بمكان واحد", systemImage: "checkmark.seal")
             }
         }
     }

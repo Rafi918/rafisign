@@ -89,11 +89,28 @@ public struct RefreshAllAppsIntent: AppIntent, CustomIntentMigratedAppIntent, Pr
         // verifies the outcome exactly as it does for in-app
         // attempts (2.5.7). The isSideStore guard is insurance: in
         // the guest process none of this may run (different store).
-        if !UserDefaults.isSideStore() {
-            try await RafiSignIntentPrelude.waitForTunnelOrThrow()
-            RafiSignIntentPrelude.plantPendingVerificationMarker()
+        // 2.6.0 (Zeus take ⑤): a failed AUTOMATED refresh must not
+        // be silent. The automation runs unattended (charger /
+        // night), and before 2.6.0 a failure surfaced nowhere until
+        // the user happened to open the app. On any error from the
+        // prelude or the refresh, the host posts a local
+        // notification saying so — then rethrows, so Shortcuts
+        // still sees the failure exactly as before. There is NO
+        // success notification: a clean intent run is not a
+        // verified renewal (the verdict belongs to the next
+        // launch, 2.5.7), and this process must not claim one.
+        do {
+            if !UserDefaults.isSideStore() {
+                try await RafiSignIntentPrelude.waitForTunnelOrThrow()
+                RafiSignIntentPrelude.plantPendingVerificationMarker()
+            }
+            try await performIntentRefresh(identifier: "RefreshAllIntent", mangledTypeName: "9SideStore20RefreshAllAppsIntentV", intentProgress: progress)
+        } catch {
+            if !UserDefaults.isSideStore() {
+                RafiSignIntentPrelude.notifyRefreshFailed(error: error)
+            }
+            throw error
         }
-        try await performIntentRefresh(identifier: "RefreshAllIntent", mangledTypeName: "9SideStore20RefreshAllAppsIntentV", intentProgress: progress)
         // The old dialog claimed "All apps have been refreshed." —
         // a verification this process cannot have (the host term
         // is judged at the next launch). Say what is true.
@@ -175,6 +192,31 @@ enum RafiSignIntentPrelude {
         }
         if tunnelIsUp() { return }
         throw NSError(domain: "RafiSign", code: 3, userInfo: [NSLocalizedDescriptionKey: "الـ VPN مطفي — شغّل LocalDevVPN أولاً وبعدها شغّل الاختصار"])
+    }
+
+    /// 2.6.0 (Zeus take ⑤): the failure notification for the
+    /// unattended path. Posted from the intent, under the host
+    /// app's own identity (this target already posts the guest's
+    /// notification requests through RefreshHandler.add). The
+    /// tunnel case gets its own body — it is the one failure the
+    /// user can fix in ten seconds, and it is the analog of the
+    /// "no connection" notification other signers surface. Every
+    /// other failure gets the honest generic line: the class-level
+    /// reasons live in the app target's classifier, which this
+    /// target cannot reach, and inventing a reason here would be
+    /// worse than pointing at the repair screen. One post per
+    /// failed attempt — the intent IS one attempt.
+    static func notifyRefreshFailed(error: Error) {
+        let nsError = error as NSError
+        let tunnelDown = nsError.domain == "RafiSign" && nsError.code == 3
+        let content = UNMutableNotificationContent()
+        content.title = "RafiSign"
+        content.body = tunnelDown
+            ? "التجديد التلقائي ما اشتغل — الـ VPN مطفي. شغّل LocalDevVPN وخلّي الاختصار يشتغل مرة ثانية"
+            : "التجديد التلقائي ما انجح — افتح رافي ساين وشوف شاشة الإصلاح"
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: "rafisign.refresh.failed", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request) { _ in }
     }
 
     /// Plants the SAME marker dictionary the app target's

@@ -38,6 +38,9 @@ enum RafiSignWordings {
     static let notifyT48 = "الشهادة تخلص بعد يومين — افتح RafiSign وخلّي LocalDevVPN مشتغل"
     static let notifyT24 = "الشهادة تخلص باجر — افتح RafiSign وخلّي LocalDevVPN مشتغل واضغط «جدّد هسه»"
     static let notifyT12 = "الشهادة تخلص بعد ساعات — افتح RafiSign هسه وخلّي LocalDevVPN مشتغل واضغط «جدّد هسه»"
+    /// 2.6.0 (Zeus take ⑤): the launch verdict for an automated
+    /// attempt that never proved itself within 24 h.
+    static let notifyRefreshUnverified = "آخر تجديد تلقائي ما تأكد نجاحه — افتح RafiSign واضغط «جدّد هسه» والـ VPN مشتغل"
 
     // repair-rope §3.1 B-class tell for a refresh that landed only at a
     // late escalation tier.

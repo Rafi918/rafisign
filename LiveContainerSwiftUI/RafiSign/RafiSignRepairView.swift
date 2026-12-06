@@ -10,6 +10,7 @@
 //
 
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct RafiSignRepairView: View {
     @EnvironmentObject var sharedModel: SharedModel
@@ -26,6 +27,17 @@ struct RafiSignRepairView: View {
     @State private var guestCertStatus: RafiSignGuestCert.Status?
     @State private var guestCertMessage: String?
     @State private var guestCertBusy = false
+    // 2.6.0 (Zeus takes ⑧/⑩): cert export/import plumbing + the
+    // refresh-frequency picker mirror (the cap-stepper pattern:
+    // the view owns the display state, the store is written
+    // through onChange).
+    @State private var certShareURL: URL?
+    @State private var sharingCert = false
+    @State private var importingCert = false
+    @State private var pendingImportURL: URL?
+    @State private var importPassword = ""
+    @State private var showingImportPassword = false
+    @State private var autoRefreshDays: Int = RafiSignRefreshSettings.minDaysBetweenAutoAttempts
     @State private var guidanceNeeded = false
     @State private var linkDefaults: [LinkDefaultRow] = []
     @State private var selfUpdateOffer: RafiSignSelfUpdate.Offer?
@@ -48,6 +60,9 @@ struct RafiSignRepairView: View {
     var body: some View {
         List {
             statusSection
+            expirySection
+            autoRefreshSection
+            allSetSection
             guestCertSection
             RafiSignPairingCard()
             handoverSection
@@ -90,6 +105,94 @@ struct RafiSignRepairView: View {
             guidanceNeeded = RafiSignGuestCert.guidanceNeeded
             diagnosticText = RafiSignDiagnostic.buildText(apps: apps)
         }
+        // 2.6.0 (⑧): the cert export share — the temp file is
+        // deleted the moment the sheet closes; the .p12 never
+        // lingers in the temp directory.
+        .sheet(isPresented: $sharingCert, onDismiss: {
+            if let url = certShareURL {
+                try? FileManager.default.removeItem(at: url)
+                certShareURL = nil
+            }
+        }) {
+            if let url = certShareURL {
+                ActivityViewController(activityItems: [url])
+            }
+        }
+        .fileImporter(isPresented: $importingCert,
+                      allowedContentTypes: [UTType(filenameExtension: "p12") ?? .data],
+                      allowsMultipleSelection: false) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                pendingImportURL = url
+                importPassword = ""
+                showingImportPassword = true
+            }
+        }
+        .sheet(isPresented: $showingImportPassword) {
+            certImportPasswordSheet
+        }
+    }
+
+    /// 2.6.0 (⑧): the import password prompt — the .p12's own
+    /// password, typed by the user, held only in this view's
+    /// state and cleared when the import starts.
+    private var certImportPasswordSheet: some View {
+        NavigationStack {
+            Form {
+                Section(header: Text("استيراد شهادة")) {
+                    Text("اكتب كلمة سر ملف الشهادة (.p12) — التطبيق يكتبها بمخزن المفاتيح ويفحص الشهادة قبل ما يثق بيها")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    SecureField("كلمة سر الملف", text: $importPassword)
+                }
+                Button("استيراد") { runCertImport() }
+                Button("إلغاء", role: .cancel) {
+                    showingImportPassword = false
+                    pendingImportURL = nil
+                    importPassword = ""
+                }
+            }
+            .navigationTitle("استيراد شهادة")
+        }
+    }
+
+    private func runCertImport() {
+        guard let url = pendingImportURL else { showingImportPassword = false; return }
+        showingImportPassword = false
+        pendingImportURL = nil
+        guestCertBusy = true
+        let scoped = url.startAccessingSecurityScopedResource()
+        let data = try? Data(contentsOf: url)
+        if scoped { url.stopAccessingSecurityScopedResource() }
+        guard let data else {
+            guestCertMessage = "تعذّرت قراءة ملف الشهادة"
+            guestCertBusy = false
+            importPassword = ""
+            return
+        }
+        let password = importPassword
+        importPassword = ""
+        RafiSignGuestCert.importCertificate(p12: data, password: password) { outcome in
+            guestCertStatus = outcome.after
+            guidanceNeeded = RafiSignGuestCert.guidanceNeeded
+            diagnosticText = RafiSignDiagnostic.buildText(apps: apps)
+            guestCertMessage = outcome.message
+            guestCertBusy = false
+        }
+    }
+
+    private func exportCertFile() {
+        guard let data = RafiSignGuestCert.exportCertificateData() else {
+            guestCertMessage = "ما كو شهادة محفوظة حتى تنصدّر"
+            return
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("RafiSign-Certificate.p12")
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            guestCertMessage = "تعذّرت كتابة ملف الشهادة"
+            return
+        }
+        certShareURL = url
+        sharingCert = true
     }
 
     // MARK: Status (ladder + expiry + one refresh button)
@@ -153,6 +256,82 @@ struct RafiSignRepairView: View {
         }
     }
 
+    // MARK: Per-app expiry (2.6.0, Zeus take ⑦)
+
+    /// Every profile this process can honestly read — the host's
+    /// own and each guest's — with its own countdown. A guest
+    /// whose profile cannot be read is LISTED as unread, never
+    /// silently dropped (the F7 discipline). Standalones are not
+    /// listed: their profiles live outside this container, and
+    /// this screen does not invent numbers for them — the footer
+    /// says so.
+    private var expirySection: some View {
+        Section(header: Text("صلاحية كل تطبيق"),
+                footer: Text("التطبيقات المستقلة برّه رافي ساين ما تنقرأ ملفاتها من هنا — صلاحيتها تظهر داخلها نفسها")) {
+            if let host = RafiSignProfileExpiry.hostExpiry() {
+                expiryRow("RafiSign نفسه", expiry: host)
+            } else {
+                HStack {
+                    Text("RafiSign نفسه")
+                    Spacer()
+                    Text("ما انقرأت").foregroundStyle(.secondary)
+                }
+            }
+            ForEach(Array(apps.enumerated()), id: \.offset) { _, app in
+                let name = app.appInfo.displayName() ?? app.appInfo.bundleIdentifier() ?? "تطبيق"
+                if let expiry = RafiSignProfileExpiry.expiry(for: app) {
+                    expiryRow(name, expiry: expiry)
+                } else {
+                    HStack {
+                        Text(name)
+                        Spacer()
+                        Text("ما انقرأت").foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    private func expiryRow(_ name: String, expiry: Date) -> some View {
+        let days = expiry.timeIntervalSinceNow / 86400
+        return HStack {
+            Text(name)
+            Spacer()
+            Text("باقي \(String(format: "%.1f", days)) يوم")
+                .foregroundStyle(days < 1 ? .red : .secondary)
+        }
+    }
+
+    // MARK: Auto-refresh spacing (2.6.0, Zeus take ⑩)
+
+    private var autoRefreshSection: some View {
+        Section(header: Text("التجديد التلقائي")) {
+            Picker("أيام بين المحاولات التلقائية", selection: $autoRefreshDays) {
+                Text("حسب ضغط الشهادة (الافتراضي)").tag(0)
+                Text("يومين").tag(2)
+                Text("٣ أيام").tag(3)
+                Text("٥ أيام").tag(5)
+            }
+            .onChange(of: autoRefreshDays) { newValue in
+                RafiSignRefreshSettings.setMinDays(newValue)
+            }
+            Text("الأيام الأخيرة قبل انتهاء الشهادة يتجاوز التطبيق هذا الإعداد دائماً — ضغط الشهادة أهم من توفير المحاولات")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    // MARK: All-set card link (2.6.0, Zeus take ⑥)
+
+    private var allSetSection: some View {
+        Section {
+            NavigationLink {
+                RafiSignAllSetView()
+            } label: {
+                Label("بطاقة الجاهزية — كل شي بمكان واحد", systemImage: "checkmark.seal")
+            }
+        }
+    }
+
     // MARK: Guest-signing certificate record (B2-1)
 
     /// The record heals itself at every launch (RafiSignGuestCert);
@@ -206,6 +385,31 @@ struct RafiSignRepairView: View {
             if let guestCertMessage {
                 Text(guestCertMessage).font(.footnote).foregroundStyle(.secondary)
             }
+            // 2.6.0 (Zeus take ⑧): cert portability. The export is
+            // the user's own signing key, handed over by the
+            // user's own share action — the warning is part of the
+            // feature, not fine print. The import is judged by the
+            // same reimport validation as everything else here
+            // before anything trusts it.
+            if RafiSignGuestCert.exportCertificateData() != nil {
+                Text("هذا الملف هو مفتاح توقيعك نفسه — احفظه بمكان آمن ولا ترسله لأي أحد")
+                    .font(.footnote).foregroundStyle(.orange)
+                if let pw = RafiSignGuestCert.storedCertificatePassword, !pw.isEmpty {
+                    Text("كلمة سر الملف: \(pw)").font(.footnote)
+                }
+                Button {
+                    exportCertFile()
+                } label: {
+                    Label("تصدير الشهادة (.p12)", systemImage: "square.and.arrow.up")
+                }
+                .disabled(guestCertBusy)
+            }
+            Button {
+                importingCert = true
+            } label: {
+                Label("استيراد شهادة (.p12)", systemImage: "square.and.arrow.down")
+            }
+            .disabled(guestCertBusy)
         }
     }
 
