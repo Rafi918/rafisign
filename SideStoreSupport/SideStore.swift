@@ -114,8 +114,8 @@ public struct RafiSignAppShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: RefreshAllAppsIntent(),
             phrases: [
-                "جدّد تطبيقات رافي ساين",
-                "جدّد الشهادة في رافي ساين",
+                "جدّد تطبيقات \(.applicationName)",
+                "جدّد الشهادة في \(.applicationName)",
                 "Refresh apps with \(.applicationName)"
             ],
             shortTitle: "تجديد التطبيقات",
