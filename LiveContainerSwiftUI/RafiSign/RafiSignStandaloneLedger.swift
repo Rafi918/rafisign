@@ -161,8 +161,33 @@ enum RafiSignStandaloneLedger {
     /// re-recording a confirmed app returns it to pending, and its
     /// still-installed copy keeps holding its slot while the new
     /// install is in flight.
+    /// 2.6.2 (device-proven defect, 2026-12-07): bundle IDs that
+    /// name THIS app itself — the host's own identity and the
+    /// identities of its built-in components. The formula's +1
+    /// IS the host's slot; an entry recorded under one of these
+    /// IDs (a self-update handoff, a component handed off as if
+    /// it were a separate app) presents the same single slot a
+    /// second time and inflates the counter past the number of
+    /// apps actually installed — on Rafi's device the picker
+    /// read «مستعمل 5 من 3» while exactly three standalone apps
+    /// existed (the host, RafiPanel, YouTube), the other two
+    /// counted IDs being a second RafiSign identity and the
+    /// embedded SideStore's own ID in the account's registry.
+    /// Such entries are excluded at COUNT time (existing
+    /// devices heal with no migration) and refused at RECORD
+    /// time (no new ones are written).
+    static var selfIdentities: Set<String> {
+        var ids: Set<String> = ["com.kdt.livecontainer", "com.SideStore.SideStore"]
+        if let own = Bundle.main.bundleIdentifier { ids.insert(own) }
+        return ids
+    }
+
+    static func isSelfIdentity(_ bundleID: String) -> Bool {
+        selfIdentities.contains(bundleID)
+    }
+
     static var usedSlots: Int {
-        1 + confirmedEntries().count + pendingEntries().count
+        1 + entries().filter { !isSelfIdentity($0.bundleID) }.count
     }
     static var remainingSlots: Int { max(0, quota - usedSlots) }
     static var isFull: Bool { remainingSlots == 0 }
@@ -192,6 +217,11 @@ enum RafiSignStandaloneLedger {
     /// handoff — never duplicated, since Apple will not hold two
     /// copies of one bundle ID and neither will the ledger.
     static func record(bundleID: String, name: String, icon: UIImage?) {
+        // 2.6.2: never record this app itself or one of its
+        // built-in components as a standalone entry — the
+        // host's slot is the formula's +1, and a self entry
+        // would count that one slot twice (see selfIdentities).
+        guard !isSelfIdentity(bundleID) else { return }
         var all = entries()
         all.removeAll { $0.bundleID == bundleID }
         all.append(Entry(bundleID: bundleID, name: name, installedAt: Date(), state: .pending))

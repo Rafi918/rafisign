@@ -15,24 +15,30 @@ func performIntentRefresh(identifier: String, mangledTypeName: String, intentPro
     if UserDefaults.isSideStore() {
         try await SideStoreIntentCaller.shared.callRefreshIntent(mangledTypeName: mangledTypeName)
     } else {
-        RefreshHandler.shared.progress = intentProgress
-        try await RefreshHandler.shared.startRefresh(identifier: identifier, mangledName: mangledTypeName)
+        // 2.6.2 (device-proven defect, 2026-12-07): the host
+        // branch no longer launches the LiveProcess guest to run
+        // SideStore's RefreshAllAppsIntent in-process — that path
+        // renewed only the host app (the intent's 27-second
+        // deadline + foreground-continuation cannot complete in
+        // a LiveProcess guest, and the concurrent refresh
+        // pipelines die with the executor when the host's own
+        // install lands; the full analysis lives in the app
+        // target's RafiSignGuestRefresh.swift). The renewal now
+        // executes as SideStore's own manual full-refresh inside
+        // the fully launched guest. This intent runs in the host
+        // process, so all it does here is plant the request flag
+        // in the host's own defaults: the host consumes it at
+        // the next foreground/launch (snapshot the ledger, plant
+        // the guest one-shot, open the guest) and the verdict
+        // rides the pending-verification marker the prelude
+        // planted, exactly as before. RefreshHandler and the
+        // LiveProcess XPC machinery remain for the guest's
+        // notification forwarding; they are no longer a refresh
+        // path.
+        UserDefaults.standard.set(Date().timeIntervalSince1970,
+                                  forKey: "RafiSignShortcutRefreshRequestedAt")
+        intentProgress.completedUnitCount = 100
     }
-}
-
-/// RafiSign batch 1 (repair-rope M5): the public entry the host-side
-/// watchdog uses to trigger a refresh-all through the exact same path
-/// as the RefreshAllAppsIntent above. Added as a thin wrapper only —
-/// the upstream intent machinery below is untouched.
-@available(iOS 17.0, *)
-public func RafiSignRefreshAllApps() async throws {
-    let progress = Progress(totalUnitCount: 100)
-    // 2.5.6: the registered action identifier is "RefreshAllIntent"
-    // (RefreshAllAppsIntent.intentClassName below; the host's
-    // INIntentsSupported in build_github.sh registers the same
-    // name). This wrapper previously passed "RefreshAllAppsIntent",
-    // which no registered action answers to.
-    try await performIntentRefresh(identifier: "RefreshAllIntent", mangledTypeName: "9SideStore20RefreshAllAppsIntentV", intentProgress: progress)
 }
 
 @available(iOS 17.0, *)
@@ -105,6 +111,21 @@ public struct RefreshAllAppsIntent: AppIntent, CustomIntentMigratedAppIntent, Pr
                 RafiSignIntentPrelude.plantPendingVerificationMarker()
             }
             try await performIntentRefresh(identifier: "RefreshAllIntent", mangledTypeName: "9SideStore20RefreshAllAppsIntentV", intentProgress: progress)
+            if !UserDefaults.isSideStore() {
+                // 2.6.2: the refresh itself now runs inside the
+                // SideStore guest (see performIntentRefresh's new
+                // host branch). Bring the host forward so it can
+                // consume the planted request immediately — open
+                // the guest and hand the renewal over. Best
+                // effort by design: a context that cannot
+                // foreground (or a user who declines) leaves the
+                // flag standing for the next host activation, and
+                // must never surface as a refresh failure — nothing
+                // has failed, and the failure notification below is
+                // reserved for the prelude/refresh errors it has
+                // always meant.
+                try? await requestToContinueInForeground()
+            }
         } catch {
             if !UserDefaults.isSideStore() {
                 RafiSignIntentPrelude.notifyRefreshFailed(error: error)

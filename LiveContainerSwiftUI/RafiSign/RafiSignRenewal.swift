@@ -25,12 +25,23 @@
 //     the spec's own fallback (the guide's exact-label route with
 //     return detection) is what ships.
 //
-//  Discipline carried over, untouched: the refresh is the embedded
-//  SideStoreCore machinery driven in-process (SideStore's guest UI
-//  is never entered), it is a MANUAL attempt (budgeted: false — the
-//  repair screen's «جدّد هسه» precedent), and attemptRefresh never
-//  signs in and never retries auth, so the sign-in-once rules and
-//  the H2 budget are exactly as strong as before this file existed.
+//  Discipline carried over, untouched: it is a MANUAL attempt
+//  (budgeted: false — the repair screen's «جدّد هسه» precedent),
+//  and attemptRefresh never signs in and never retries auth, so
+//  the sign-in-once rules and the H2 budget are exactly as strong
+//  as before this file existed.
+//
+//  2.6.2 reverses ONE clause of the old discipline, deliberately
+//  and on device evidence: "SideStore's guest UI is never
+//  entered" is gone. The in-process intent path renewed only
+//  the host app (Rafi's report + A/B test, 2026-12-07); the
+//  refresh now runs inside the fully launched SideStore guest
+//  as its own manual full-refresh operation — see
+//  RafiSignGuestRefresh.swift for the full analysis. What this
+//  file's flow sees is unchanged in shape: attemptRefresh still
+//  returns the outcome, and .pendingVerification (the guest is
+//  open, the verdict lands at the next launch) is now the
+//  outcome every successful handover produces.
 //
 
 import Foundation
@@ -190,6 +201,13 @@ final class RafiSignRenewalController: ObservableObject {
         NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification,
                                                object: nil, queue: .main) { _ in
             resumePendingIfNeeded()
+            // 2.6.2: a shortcut-planted renewal request is also
+            // consumed on the warm return — this observer is how
+            // the intent's requestToContinueInForeground lands
+            // here. (The launch pass consumes it on cold starts.)
+            Task { @MainActor in
+                _ = RafiSignGuestRefresh.consumeShortcutRequestIfNeeded()
+            }
         }
     }
 
@@ -206,12 +224,16 @@ final class RafiSignRenewalController: ObservableObject {
         } else if verifiedMoved {
             phase = .done("انجددت الشهادة")
         } else if RafiSignHealth.hasPendingVerification {
-            // 2.5.7 (audit-257): the intent completed without an
-            // error and a verification marker is now pending — the
-            // host term can only be judged from a later process, so
-            // this is NOT a failure. The launch pass delivers the
-            // final verdict (history + the verified stamp).
-            phase = .awaitingVerification("انطلب التجديد — يتأكد عند إعادة فتح التطبيق")
+            // 2.5.7 (audit-257): a verification marker is now
+            // pending — the host term can only be judged from a
+            // later process, so this is NOT a failure. The launch
+            // pass delivers the final verdict (history + the
+            // verified stamp).
+            // 2.6.2: the refresh itself is running inside the
+            // SideStore guest the funnel just opened — say so,
+            // so the user lets it finish there instead of
+            // wondering where the renewal went.
+            phase = .awaitingVerification("التجديد شغال داخل سايد ستور — خليه يخلص، والنتيجة تتأكد عند إعادة فتح رافي ساين")
         } else if case .failed(let cls) = outcome {
             // 2.5.8 (audit-258 F4): the classifier's verdict IS the
             // message — the reason and the safe next action, in

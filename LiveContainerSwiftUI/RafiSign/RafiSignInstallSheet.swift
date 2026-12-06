@@ -446,6 +446,27 @@ final class RafiSignInstallSession: ObservableObject, Identifiable {
     var quotaRemaining: Int { RafiSignStandaloneLedger.remainingSlots }
     var quotaFull: Bool { RafiSignStandaloneLedger.isFull }
 
+    /// 2.6.2 (device-proven defect, 2026-12-07): this IPA's
+    /// bundle ID already has a standalone ledger entry — in ANY
+    /// state. Apple holds exactly one copy of a bundle ID, so
+    /// installing it again is an install-over of the copy that
+    /// already holds the slot: it cannot consume a new slot,
+    /// and the quota must never block it. (On Rafi's device the
+    /// RafiPanel 1.3.2 IPA was refused as a "new" real app while
+    /// RafiPanel itself was one of the three installed
+    /// standalones.) This mirrors the guest panel's audited
+    /// conversion rule verbatim in spirit: a fresh conversion
+    /// needs a free slot; re-converting an app that already has
+    /// a ledger entry needs none. The 2.5.3 confirmed-only rule
+    /// still governs the «موجود عندك من قبل» CLAIM above
+    /// (realDuplicate) — a pending handoff is not claimed as a
+    /// copy the user has — but the quota GATE follows the slot
+    /// arithmetic, not the claim: pending or confirmed, the
+    /// entry's slot is the slot this install lands in.
+    var realInstallOver: Bool {
+        !bundleID.isEmpty && RafiSignStandaloneLedger.contains(bundleID: bundleID)
+    }
+
     var canCancel: Bool {
         switch stage {
         case .preparing, .identity, .verdict, .choice, .error: return true
@@ -1386,11 +1407,21 @@ struct RafiSignInstallSheetView: View {
                     typeRow(
                         type: .real,
                         title: "تطبيق حقيقي",
-                        lines: ["ينزل على شاشتك الرئيسية باسمه وصورته الأصلية",
-                                "ياخذ خانة وحدة من حصّة أبل",
-                                "ينثبّت بدون إضافات التطبيق (الودجت والمشاركة وسيري)"],
-                        disabled: session.quotaFull,
-                        disabledNote: session.quotaFull ? "الحصّة مليانة — احذف تطبيق حقيقي أول، أو اختار داخل رافي ساين" : nil)
+                        lines: session.realInstallOver
+                            ? ["ينزل على شاشتك الرئيسية باسمه وصورته الأصلية",
+                               "مثبّت عندك من قبل — التثبيت يحدّثه فوق النسخة الحالية وما ياخذ خانة جديدة",
+                               "ينثبّت بدون إضافات التطبيق (الودجت والمشاركة وسيري)"]
+                            : ["ينزل على شاشتك الرئيسية باسمه وصورته الأصلية",
+                               "ياخذ خانة وحدة من حصّة أبل",
+                               "ينثبّت بدون إضافات التطبيق (الودجت والمشاركة وسيري)"],
+                        // 2.6.2: the quota blocks only a genuinely
+                        // NEW standalone. An install-over of a
+                        // ledger entry lands in the slot that
+                        // entry already holds (realInstallOver).
+                        disabled: session.quotaFull && !session.realInstallOver,
+                        disabledNote: session.quotaFull && !session.realInstallOver
+                            ? "الحصّة مليانة — احذف تطبيق حقيقي أول، أو اختار داخل رافي ساين"
+                            : nil)
                     typeRow(
                         type: .guest,
                         title: "داخل رافي ساين",

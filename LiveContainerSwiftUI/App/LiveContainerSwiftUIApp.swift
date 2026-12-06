@@ -95,8 +95,9 @@ struct LiveContainerSwiftUIApp : SwiftUI.App {
         // Fix wave: the whole pass is skipped in a secondary copy (see
         // isSecondaryCopy above) — the seed, guard and caps/catalog
         // writers would race the primary on the shared suite, and the
-        // watchdog refresh calls RafiSignRefreshAllApps() in
-        // SideStoreSupport.framework, which a copy does not have.
+        // watchdog's renewal handover (2.6.2: plant the guest
+        // request and open the builtin SideStore guest) belongs to
+        // the primary copy alone.
         if !isSecondaryCopy {
             RafiSignFirstRun.seedLCDefaultsIfNeeded()
             RafiSignSettingsGuard.verifyAndRepair()

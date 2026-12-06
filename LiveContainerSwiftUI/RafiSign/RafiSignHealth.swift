@@ -363,6 +363,17 @@ enum RafiSignHealth {
         consumePendingVerification(apps: apps)
         let report = evaluate(apps: apps)
         scheduleEscalationAlerts(expiry: report.expiry)
+        // 2.6.2: a standing shortcut request is consumed before
+        // the watchdog considers its own attempt — the user
+        // explicitly asked for a renewal, the guest is being
+        // opened for it, and a second (watchdog) handover in the
+        // same launch would race the first. The verdict for the
+        // shortcut's attempt rides its marker exactly like any
+        // other (the intent prelude planted it; the consumer
+        // attached the ledger baseline).
+        if await MainActor.run(body: { RafiSignGuestRefresh.consumeShortcutRequestIfNeeded() }) {
+            return
+        }
         guard report.tier == .watch || report.tier == .warn || report.tier == .urge || report.tier == .critical else { return }
         guard case .allowed = report.budget else {
             // A refusal is NOT an attempt: it records under its own
@@ -412,8 +423,8 @@ enum RafiSignHealth {
         UserDefaults.standard.dictionary(forKey: pendingVerificationKey) != nil
     }
 
-    private static func plantPendingVerification(hostBefore: Date?, guestBefore: Date?, effectiveBefore: Date?, source: String, budgeted: Bool) {
-        let marker: [String: Any] = [
+    private static func plantPendingVerification(hostBefore: Date?, guestBefore: Date?, effectiveBefore: Date?, source: String, budgeted: Bool, appsBefore: [String: Date] = [:]) {
+        var marker: [String: Any] = [
             "hostBefore": hostBefore?.timeIntervalSince1970 ?? 0,
             "guestBefore": guestBefore?.timeIntervalSince1970 ?? 0,
             "effectiveBefore": effectiveBefore?.timeIntervalSince1970 ?? 0,
@@ -421,6 +432,31 @@ enum RafiSignHealth {
             "source": source,
             "budgeted": budgeted,
         ]
+        // 2.6.2: the per-app ledger snapshot (RafiSignLedgerExpiry)
+        // rides the marker so the launch verdict can record WHICH
+        // apps renewed — the host-term verdict alone is what let
+        // a host-only renewal pass as a renewal for years of
+        // funnel design. Absent when the ledger was unreadable;
+        // the verdict then behaves exactly as before 2.6.2.
+        if !appsBefore.isEmpty {
+            marker["appsBefore"] = appsBefore.mapValues { $0.timeIntervalSince1970 }
+        }
+        UserDefaults.standard.set(marker, forKey: pendingVerificationKey)
+    }
+
+    /// 2.6.2: merges a ledger snapshot into a marker that is
+    /// already standing — the shortcut flow, whose intent
+    /// prelude plants the marker before the host has had any
+    /// chance to read the ledger (the snapshot is taken when
+    /// the host consumes the request, still before the guest
+    /// opens, so it is a true pre-attempt baseline). A marker
+    /// that already carries a snapshot keeps its own (the
+    /// fresher, attempt-time evidence wins).
+    static func attachLedgerSnapshotToPendingMarker(_ snapshot: [String: Date]) {
+        guard !snapshot.isEmpty,
+              var marker = UserDefaults.standard.dictionary(forKey: pendingVerificationKey),
+              marker["appsBefore"] == nil else { return }
+        marker["appsBefore"] = snapshot.mapValues { $0.timeIntervalSince1970 }
         UserDefaults.standard.set(marker, forKey: pendingVerificationKey)
     }
 
@@ -439,6 +475,12 @@ enum RafiSignHealth {
         let hostBefore = hostBeforeT > 0 ? Date(timeIntervalSince1970: hostBeforeT) : nil
         let effectiveBeforeT = (marker["effectiveBefore"] as? Double) ?? 0
         let effectiveBefore = effectiveBeforeT > 0 ? Date(timeIntervalSince1970: effectiveBeforeT) : nil
+        // 2.6.2: the per-app baseline, when the attempt carried
+        // one. Judged at the same two verdict exits as the host
+        // term (recordPerAppVerdicts) — never earlier, so a
+        // per-app line is a verdict, not a hope.
+        let appsBefore: [String: Date] = ((marker["appsBefore"] as? [String: Double]) ?? [:])
+            .mapValues { Date(timeIntervalSince1970: $0) }
 
         // The audit's condition: the HOST term moved. (When no
         // host profile was readable at attempt time there is no
@@ -454,6 +496,7 @@ enum RafiSignHealth {
         }
 
         if verified {
+            recordPerAppVerdicts(appsBefore: appsBefore, source: source)
             clearPendingVerification()
             if budgeted {
                 RafiSignHistory.recordRefreshAttempt(outcome: "ok", detail: "\(source): host expiry moved (verified at launch)")
@@ -466,6 +509,7 @@ enum RafiSignHealth {
             // re-evaluate (the same sweep attemptRefresh posts).
             NotificationCenter.default.post(name: .rafiSignHealthDidChange, object: nil)
         } else if Date().timeIntervalSince1970 - plantedAt > 24 * 3600 {
+            recordPerAppVerdicts(appsBefore: appsBefore, source: source)
             clearPendingVerification()
             if budgeted {
                 RafiSignHistory.recordRefreshAttempt(outcome: "unverified", detail: "\(source): no profile movement within 24h (verdict at launch)")
@@ -484,6 +528,31 @@ enum RafiSignHealth {
         // Inside the window with no movement yet: the marker
         // waits for a later launch. Nothing is recorded and
         // nothing stamps — the verdict is still out (fail-closed).
+    }
+
+    /// 2.6.2: the per-app half of a launch verdict. Compares
+    /// the attempt's ledger baseline against a fresh snapshot
+    /// and records one history line per app — "ok" only when
+    /// that app's own expiry provably moved, "unmoved"
+    /// otherwise (including an app that vanished from the
+    /// ledger). This is the record the host-only renewal hid
+    /// behind for so long: the aggregate verdict can say what
+    /// it says about the host term, but no app is ever silently
+    /// carried by another app's movement. An unreadable ledger
+    /// at verdict time records nothing (the aggregate verdict
+    /// above still lands — the pre-2.6.2 behaviour).
+    private static func recordPerAppVerdicts(appsBefore: [String: Date], source: String) {
+        guard !appsBefore.isEmpty, let now = RafiSignLedgerExpiry.snapshot() else { return }
+        let fmt = ISO8601DateFormatter()
+        for (bundleID, beforeDate) in appsBefore.sorted(by: { $0.key < $1.key }) {
+            if let afterDate = now[bundleID], afterDate > beforeDate {
+                RafiSignHistory.record(kind: "refresh-app", outcome: "ok",
+                                       detail: "\(bundleID): expiry moved \(fmt.string(from: beforeDate)) -> \(fmt.string(from: afterDate)) (\(source))")
+            } else {
+                RafiSignHistory.record(kind: "refresh-app", outcome: "unmoved",
+                                       detail: "\(bundleID): expiry did not move from \(fmt.string(from: beforeDate)) (\(source))")
+            }
+        }
     }
 
     /// 2.6.0 (Zeus take ⑤): the unverified-verdict notification.
@@ -519,11 +588,24 @@ enum RafiSignHealth {
         case failed(RafiSignErrorClass)
     }
 
-    /// One refresh-all through the embedded SideStore's own intent path
-    /// (SideStoreSupport wrapper over the upstream machinery), with the
-    /// before/after true-expiry comparison that makes a refresh
-    /// "verified": the expiry must move later, or a verified-refresh
-    /// timestamp from the guest must appear.
+    /// One refresh-all for EVERY app in the embedded SideStore's
+    /// ledger. 2.6.2 execution (device-proven defect — the full
+    /// analysis lives in RafiSignGuestRefresh.swift): the attempt
+    /// no longer drives SideStore's RefreshAllAppsIntent inside
+    /// the LiveProcess guest, the path that renewed only the
+    /// host. It plants the pending-verification marker (2.5.7,
+    /// now carrying the per-app ledger baseline), plants the
+    /// one-shot guest request, and opens the builtin SideStore
+    /// guest, whose My Apps hook runs SideStore's own manual
+    /// full-refresh operation to completion. The outcome is
+    /// therefore ALWAYS .pendingVerification from this process:
+    /// the verdict — aggregate and per-app — is delivered by
+    /// consumePendingVerification at the next launch, fail-closed
+    /// exactly as 2.5.7 designed. (.verified/.failed remain in
+    /// the enum for the surfaces that switch over it; this
+    /// funnel no longer produces them, because nothing in this
+    /// process can honestly judge a refresh that runs in the
+    /// guest after this process is handed over.)
     /// - Parameter budgeted: automated attempts (watchdog) draw from
     /// the H2 budget counter. Human-initiated attempts (the V2-4
     /// readiness proof, the repair screen's button) are recorded under
@@ -553,77 +635,42 @@ enum RafiSignHealth {
         let apps = DataManager.shared.model.apps
         let before = RafiSignProfileExpiry.effectiveExpiry(apps: apps)
         // 2.5.7 (audit-257): plant the pending-verification marker
-        // BEFORE the intent runs. The in-process comparison below
-        // can only observe the guest terms move; the host's own
-        // embedded profile can never move inside this process (a
-        // host renewal is a reinstall, which replaces the process),
-        // so when the effective expiry does not move in-process the
-        // verdict is no longer forced here — the marker carries the
-        // pre-attempt expiries to the next launch, where
-        // consumePendingVerification delivers it. Nothing stamps on
-        // the intent's word alone (fail-closed preserved).
+        // BEFORE the refresh runs. The host's own embedded profile
+        // can never move inside this process (a host renewal is a
+        // reinstall, which replaces the process), so the verdict
+        // was never honestly available here — the marker carries
+        // the pre-attempt expiries to the next launch, where
+        // consumePendingVerification delivers it. Nothing stamps
+        // on the refresh's word alone (fail-closed preserved).
+        // 2.6.2: the marker also carries the per-app ledger
+        // baseline (read from the guest's own store, while the
+        // guest is not running), so the launch verdict records
+        // every app's movement individually.
+        let ledgerBefore = RafiSignLedgerExpiry.snapshot()
         plantPendingVerification(hostBefore: RafiSignProfileExpiry.hostExpiry(),
                                  guestBefore: RafiSignProfileExpiry.guestExpiry(apps: apps),
                                  effectiveBefore: before,
-                                 source: source, budgeted: budgeted)
-        var outcome: AttemptOutcome = .pendingVerification
-        do {
-            #if canImport(SideStoreSupport)
-            if #available(iOS 17.0, *) {
-                try await RafiSignRefreshAllApps()
-            } else {
-                throw NSError(domain: "RafiSign", code: 1, userInfo: [NSLocalizedDescriptionKey: "Refresh intents require iOS 17+"])
-            }
-            #else
-            throw NSError(domain: "RafiSign", code: 2, userInfo: [NSLocalizedDescriptionKey: "SideStoreSupport not linked"])
-            #endif
-            let after = RafiSignProfileExpiry.effectiveExpiry(apps: DataManager.shared.model.apps)
-            // W3: a refresh is VERIFIED only when the true expiry
-            // provably moved. An intent that completes without moving
-            // it is SideStore's silent-failure class — recording it as
-            // "ok" used to calm the ladder and stamp the verified key
-            // on no evidence.
-            // 2.5.7 (audit-257): W3's "unverified" record is no
-            // longer written here. When the host term is the binding
-            // expiry it CANNOT move in-process, so an immediate
-            // "unverified" condemned every host renewal unheard. A
-            // clean intent with no in-process movement now leaves
-            // the pending marker standing and records NOTHING yet;
-            // the launch pass delivers the verdict (movement → "ok",
-            // 24 h without movement → "unverified" — recorded there,
-            // never dropped, and it neither calms the ladder nor
-            // stamps in the meantime).
-            let verified = before != nil && after != nil && after! > before!
-            if verified {
-                outcome = .verified
-                clearPendingVerification()
-                if budgeted {
-                    RafiSignHistory.recordRefreshAttempt(outcome: "ok", detail: "\(source): expiry moved \(before!) -> \(after!)")
-                } else {
-                    RafiSignHistory.record(kind: "manual-refresh", outcome: "ok", detail: source)
-                    RafiSignStats.bump("refreshSuccess")
-                    UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "RafiSignLastVerifiedRefresh")
-                }
-            }
-            scheduleEscalationAlerts(expiry: after ?? before)
-        } catch {
-            // An intent error is a final verdict, exactly as
-            // before 2.5.7: the marker is dropped and "failed" is
-            // recorded now (the catch below is untouched).
-            clearPendingVerification()
-            let cls = RafiSignErrorClassifier.classify(error: error)
-            outcome = .failed(cls)
-            if budgeted {
-                RafiSignHistory.recordRefreshAttempt(outcome: "failed", errorClass: cls, detail: "\(source): \(error.localizedDescription)")
-            } else {
-                RafiSignHistory.record(kind: "manual-refresh", outcome: "failed", errorClass: cls, detail: "\(source): \(error.localizedDescription)")
-            }
-        }
-        // Wave E (B3-8): success or failure, the attempt may have
-        // moved the true expiry / verified stamp — screens holding
-        // a health snapshot re-evaluate now (sweep S3/S4).
+                                 source: source, budgeted: budgeted,
+                                 appsBefore: ledgerBefore ?? [:])
+        // 2.6.2 execution: hand the renewal to the SideStore
+        // guest. The one-shot request is what the guest's My
+        // Apps hook consumes to run SideStore's own manual
+        // full-refresh operation (RafiSignGuestRefresh.swift);
+        // opening the guest is the handover itself. There is no
+        // throwing call left in this funnel — a handover that
+        // cannot be judged in-process is pending by definition,
+        // and the failure classes the old intent path produced
+        // (its errors were the intent machinery's, not the
+        // refresh's) are gone with it.
+        RafiSignGuestRefresh.plantOneShotRequest(source: source)
+        await MainActor.run { LCUtils.openSideStore() }
+        RafiSignHistory.record(kind: "refresh-request", outcome: "guest-launched",
+                               detail: "\(source): renewal handed to the SideStore guest (full-refresh operation)")
+        scheduleEscalationAlerts(expiry: before)
+        // Wave E (B3-8): screens holding a health snapshot
+        // re-evaluate now (sweep S3/S4).
         NotificationCenter.default.post(name: .rafiSignHealthDidChange, object: nil)
-        return outcome
+        return .pendingVerification
     }
 
     // MARK: §2.8.7 — repair-screen multitask checks (report-only)
