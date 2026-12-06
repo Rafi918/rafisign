@@ -144,8 +144,7 @@ enum RafiSignLedgerExpiry {
     }
 
     private static func storeFileURL() -> URL? {
-        let groupID = LCSharedUtils.appGroupID()
-        guard !groupID.isEmpty, groupID != "Unknown",
+        guard let groupID = LCSharedUtils.appGroupID(), !groupID.isEmpty, groupID != "Unknown",
               let container = FileManager.default
                 .containerURL(forSecurityApplicationGroupIdentifier: groupID)
         else { return nil }
