@@ -125,10 +125,11 @@ struct PowerView: View {
                             HStack(spacing: 8) {
                                 if store.isRunning("sleepuntil") {
                                     ProgressView()
-                                        .tint(.white)
+                                        .tint(Theme.ivory)
                                 }
                                 Text(store.isRunning("sleepuntil") ? "جارٍ التنفيذ…" : "نام حتى \(formatTime12h(wakeTime))")
                                     .font(.headline)
+                                    .foregroundStyle(Theme.ivory)
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)
@@ -253,7 +254,7 @@ struct PowerView: View {
             HStack(spacing: 12) {
                 Image(systemName: icon)
                     .font(.title3)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.ivory)
                     .frame(width: 42, height: 42)
                     .background(color)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))

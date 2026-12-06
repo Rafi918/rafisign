@@ -1,4 +1,7 @@
-# XcodeGen spec for لوحة رافي (Rafi Panel) — 1.3.2 (agent-mode daemon-session crash fix).
+# XcodeGen spec for «رافي» (Rafi, formerly لوحة رافي) — 1.4.0: merged
+# keyboard app (Stage A): rename to «رافي» (bundle id unchanged),
+# Carbon×Volt identity, RafiKeyboard extension + encrypted shared
+# clipboard (Shared/ClipStore.swift), agent-mode XPC lifetime fix.
 # Generate the project with:  xcodegen generate
 # (Or create the project by hand in Xcode using BUILD-NOTES.md — same settings.)
 name: RafiPanel
@@ -10,8 +13,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.3.2"
-    CURRENT_PROJECT_VERSION: "10"
+    MARKETING_VERSION: "1.4.0"
+    CURRENT_PROJECT_VERSION: "11"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
 targets:
   RafiPanel:
@@ -19,9 +22,28 @@ targets:
     platform: iOS
     sources:
       - path: PanelApp
+      # Shared/ClipStore.swift — the encrypted clipboard store,
+      # compiled into BOTH the app and the keyboard extension.
+      - path: Shared
     info:
       path: PanelApp/Info.plist
+    entitlements:
+      # App Group: the shared clipboard container. Keychain group:
+      # the clipboard master key — deliberately the app's OWN bundle
+      # id, which equals the app's default keychain group, so the
+      # pre-existing panel-token item (Keychain.swift, no explicit
+      # group) stays in the same group and is NOT orphaned by adding
+      # explicit groups. The extension declares the identical groups.
+      path: PanelApp/RafiPanel.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.me.dev-rafi.panel
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)me.dev-rafi.panel
     dependencies:
+      # كيبورد رافي — the keyboard extension, embedded in the app.
+      - target: RafiKeyboard
+        embed: true
       # وضع التحكم بالآيفون: WebDriverAgentLib is vendored VERBATIM at
       # Vendor/WebDriverAgent (upstream layout — upstream ships no
       # Package.swift; the hand-written SPM scaffold failed header
@@ -95,8 +117,8 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: "NO"
         INFOPLIST_FILE: PanelApp/Info.plist
-        MARKETING_VERSION: "1.3.2"
-        CURRENT_PROJECT_VERSION: "10"
+        MARKETING_VERSION: "1.4.0"
+        CURRENT_PROJECT_VERSION: "11"
         PRODUCT_BUNDLE_IDENTIFIER: me.dev-rafi.panel
         PRODUCT_NAME: RafiPanel
         TARGETED_DEVICE_FAMILY: "1,2"
@@ -114,3 +136,35 @@ targets:
           - "$(inherited)"
           - "$(PROJECT_DIR)/Vendor/Frameworks"
           - "$(PLATFORM_DIR)/Developer/Library/Frameworks"
+  # كيبورد رافي (1.4.0, Stage A): custom keyboard extension.
+  # FOOTPRINT LAW: no custom height is set anywhere — iOS matches
+  # the system keyboard; the layout is the stock Apple Arabic grid
+  # (3 letter rows + function row, NO number row — Rafi's order).
+  # Declared AFTER the app target so the panel-build script's
+  # first-match greps (MARKETING_VERSION / PRODUCT_BUNDLE_IDENTIFIER)
+  # keep resolving to the app's values.
+  RafiKeyboard:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: RafiKeyboard
+      - path: Shared
+    info:
+      path: RafiKeyboard/Info.plist
+    entitlements:
+      path: RafiKeyboard/RafiKeyboard.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.me.dev-rafi.panel
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)me.dev-rafi.panel
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "NO"
+        INFOPLIST_FILE: RafiKeyboard/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: me.dev-rafi.panel.keyboard
+        PRODUCT_NAME: RafiKeyboard
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+        SWIFT_EMIT_LOC_STRINGS: "NO"

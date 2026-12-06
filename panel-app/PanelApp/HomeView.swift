@@ -41,7 +41,7 @@ struct HomeView: View {
                             .font(.caption)
                             .foregroundStyle(Theme.softInk)
                     }
-                    Text("لوحة رافي — RAFI")
+                    Text("رافي — RAFI")
                         .font(.caption2)
                         .foregroundStyle(Theme.softInk)
                         .padding(.top, 4)
@@ -49,7 +49,7 @@ struct HomeView: View {
                 .padding(16)
             }
             .background(Theme.ivory)
-            .navigationTitle("لوحة رافي")
+            .navigationTitle("رافي")
             .refreshable {
                 await store.refresh()
             }

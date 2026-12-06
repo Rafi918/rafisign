@@ -346,7 +346,7 @@ workflows:
             /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $PANEL_CV" "$PANEL_PLIST"
             /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$PANEL_PLIST" || true
             /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$PANEL_PLIST" || /usr/libexec/PlistBuddy -c "Set :NSAppTransportSecurity:NSAllowsArbitraryLoads true" "$PANEL_PLIST"
-            /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string لوحة رافي" "$PANEL_PLIST" || /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName لوحة رافي" "$PANEL_PLIST"
+            /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string رافي" "$PANEL_PLIST" || /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName رافي" "$PANEL_PLIST"
             PATCHED_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$PANEL_PLIST")
             if [ "$PATCHED_VER" != "$PANEL_MV" ]; then echo "ERROR: patched CFBundleShortVersionString '$PATCHED_VER' != project.yml MARKETING_VERSION '$PANEL_MV'"; exit 1; fi
             PATCHED_ATS=$(/usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity:NSAllowsArbitraryLoads" "$PANEL_PLIST")
@@ -356,6 +356,19 @@ workflows:
             PATCHED_EXE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$PANEL_PLIST")
             if echo "$PATCHED_EXE" | grep -qF '$('; then echo "ERROR: CFBundleExecutable '$PATCHED_EXE' contains an unsubstituted variable"; exit 1; fi
             echo "Info.plist patched OK: version $PATCHED_VER, ATS on, bundle id $PATCHED_BID, executable $PATCHED_EXE"
+            # 1.4.0: the keyboard extension must be inside the archive
+            # Payload, with its own bundle id and extension point —
+            # hard-fail otherwise (a silent missing appex would ship
+            # a panel-only app under a keyboard release).
+            KB_APPEX="$BITRISE_SOURCE_DIR/Payload/RafiPanel.app/PlugIns/RafiKeyboard.appex"
+            if [ ! -d "$KB_APPEX" ]; then echo "ERROR: RafiKeyboard.appex missing from the archive Payload"; exit 1; fi
+            KB_BID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$KB_APPEX/Info.plist")
+            if [ "$KB_BID" != "me.dev-rafi.panel.keyboard" ]; then echo "ERROR: keyboard bundle id '$KB_BID' != me.dev-rafi.panel.keyboard"; exit 1; fi
+            KB_POINT=$(/usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$KB_APPEX/Info.plist")
+            if [ "$KB_POINT" != "com.apple.keyboard-service" ]; then echo "ERROR: keyboard extension point '$KB_POINT' != com.apple.keyboard-service"; exit 1; fi
+            KB_OPEN=$(/usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionAttributes:RequestsOpenAccess" "$KB_APPEX/Info.plist")
+            if [ "$KB_OPEN" != "true" ]; then echo "ERROR: keyboard RequestsOpenAccess is '$KB_OPEN', expected 'true'"; exit 1; fi
+            echo "Keyboard extension verified in Payload: $KB_BID ($KB_POINT, open access $KB_OPEN)"
             cd "$BITRISE_SOURCE_DIR"
             zip -r RafiPanel.ipa Payload
             zip -j RafiPanel-IPA.zip RafiPanel.ipa

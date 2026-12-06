@@ -101,10 +101,11 @@ struct NetworkView: View {
                 HStack(spacing: 8) {
                     if store.isRunning("speed_test") {
                         ProgressView()
-                            .tint(.white)
+                            .tint(Theme.ivory)
                     }
                     Text(store.isRunning("speed_test") ? "جارٍ التنفيذ…" : "افحص السرعة")
                         .font(.headline)
+                        .foregroundStyle(Theme.ivory)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)

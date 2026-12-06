@@ -138,10 +138,11 @@ struct JobsView: View {
                 HStack(spacing: 8) {
                     if store.isRunning("test_print") {
                         ProgressView()
-                            .tint(.white)
+                            .tint(Theme.ivory)
                     }
                     Text(store.isRunning("test_print") ? "جارٍ التنفيذ…" : "صفحة اختبار")
                         .font(.headline)
+                        .foregroundStyle(Theme.ivory)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
@@ -282,7 +283,7 @@ struct JobsView: View {
         HStack(spacing: 12) {
             Image(systemName: icon)
                 .font(.title3)
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.ivory)
                 .frame(width: 44, height: 44)
                 .background(state?.isActive == true ? Theme.palm : Theme.softInk)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))

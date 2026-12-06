@@ -21,6 +21,10 @@ struct RootView: View {
                 .tabItem {
                     Label("الشبكة", systemImage: "wifi")
                 }
+            ClipboardView()
+                .tabItem {
+                    Label("الحافظة", systemImage: "clipboard")
+                }
             SettingsView()
                 .tabItem {
                     Label("الإعدادات", systemImage: "gearshape.fill")

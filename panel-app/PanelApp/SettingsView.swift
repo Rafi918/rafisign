@@ -45,6 +45,7 @@ struct SettingsView: View {
                         } label: {
                             Text("حفظ الرمز")
                                 .font(.headline)
+                                .foregroundStyle(Theme.ivory)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
                         }
@@ -183,6 +184,7 @@ struct SettingsView: View {
                         } label: {
                             Text("تحديث التطبيق")
                                 .font(.headline)
+                                .foregroundStyle(Theme.ivory)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
                         }
@@ -194,7 +196,7 @@ struct SettingsView: View {
                         .allowsHitTesting(!isUpdateBusy)
                     }
 
-                    Text("لوحة رافي — من تطوير RAFI\ndev-rafi.me")
+                    Text("رافي — من تطوير RAFI\ndev-rafi.me")
                         .font(.caption)
                         .foregroundStyle(Theme.softInk)
                         .multilineTextAlignment(.center)

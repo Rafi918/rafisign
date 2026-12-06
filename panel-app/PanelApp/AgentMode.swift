@@ -36,7 +36,40 @@ import WebDriverAgentLib
 /// (INTEGRATION-REPORT.md). The server also only lives while the panel
 /// is in the foreground — backgrounding or locking the phone suspends
 /// the app and the server with it.
+///
+/// 1.4.0 — XPC LIFETIME LAW (device crash 2026-12-07 00:12, incident
+/// 1FD90741-E04F-4B10-BE28-599ED34945DD, ~3.5 s after launch):
+/// EXC_BREAKPOINT in _xpc_api_misuse ← -[OS_xpc_connection
+/// _xref_dispose] on the com.apple.dt.testmanagerd.runner queue — the
+/// daemon session's XPC connection was disposed while an async reply
+/// was still outstanding. The dispose itself happens INSIDE
+/// XCTestCore's own connection management (neither this file nor the
+/// vendored FBWebServer category ever disposes, invalidates, or ends
+/// the daemon session — fb_startSharedDaemonSession only initiates;
+/// FBWebServer.stopServing kills the FBSession and stops HTTP, it
+/// never touches the XPC connection). Containment at this layer is
+/// therefore absolute retention + zero teardown triggers:
+///   1. This controller is a process-lifetime singleton (see
+///      `shared`); it is never deallocated. Every FBWebServer instance
+///      ever created is likewise retained for the process lifetime
+///      (see `retiredServers`) — our code never releases anything
+///      that has touched the daemon session.
+///   2. Agent mode starts ONLY from an explicit in-session tap on the
+///      settings toggle (userToggled(on:) is the single public entry;
+///      start() is private). The toggle state is NEVER persisted —
+///      no UserDefaults, no @AppStorage — so a relaunch always comes
+///      up OFF and no crash can lock the user out of Settings.
+///   3. Teardown means exactly one thing: stopServing() on the HTTP
+///      server. The daemon-session connection is left to die with
+///      the process. Failure paths (watchdog, initiation error,
+///      server start failure) surface the error in Settings and
+///      touch nothing else.
 final class AgentModeController: NSObject, ObservableObject, FBWebServerDelegate {
+    /// Process-lifetime singleton. RafiPanelApp injects THIS instance;
+    /// the static reference guarantees the controller — and with it
+    /// every server it has ever created — outlives the process.
+    static let shared = AgentModeController()
+
     @Published private(set) var isRunning = false
     /// True while the daemon session is being initiated (the toggle is
     /// ON but the server is not up yet).
@@ -45,6 +78,12 @@ final class AgentModeController: NSObject, ObservableObject, FBWebServerDelegate
 
     private var server: FBWebServer?
     private var serverThread: Thread?
+    /// Servers that have stopped serving. They are RETAINED, never
+    /// released: an FBWebServer that has served against the daemon
+    /// session must not be deallocated while the process lives (its
+    /// dealloc touches session-adjacent machinery). One small object
+    /// per start/stop cycle — an acceptable, deliberate leak.
+    private var retiredServers: [FBWebServer] = []
     /// Bumped on every start/stop so a late daemon-session completion
     /// (or an expired watchdog) from a superseded attempt is ignored.
     private var startGeneration = 0
@@ -62,7 +101,19 @@ final class AgentModeController: NSObject, ObservableObject, FBWebServerDelegate
         "http://\(Self.wifiIPAddress() ?? "127.0.0.1"):\(serverPort)"
     }
 
-    func start() {
+    /// The ONLY public entry point, called exclusively by the
+    /// settings toggle's binding when the user taps it ON in this
+    /// session. Nothing at launch, on appear, or from any persisted
+    /// state may start agent mode (1.4.0 XPC lifetime law, point 2).
+    func userToggled(on: Bool) {
+        if on {
+            start()
+        } else {
+            stop()
+        }
+    }
+
+    private func start() {
         guard server == nil, !isStarting else { return }
         lastError = nil
 
@@ -138,6 +189,10 @@ final class AgentModeController: NSObject, ObservableObject, FBWebServerDelegate
             server.startServing() // blocks until stopServing()
             DispatchQueue.main.async {
                 guard let self, self.server === server else { return }
+                // Retire — do NOT release (1.4.0 XPC lifetime law,
+                // point 1). The instance stays allocated for the
+                // rest of the process lifetime.
+                self.retiredServers.append(server)
                 self.server = nil
                 self.serverThread = nil
                 self.isRunning = false
@@ -162,19 +217,30 @@ final class AgentModeController: NSObject, ObservableObject, FBWebServerDelegate
             isStarting = false
             return
         }
+        // Teardown = stop the HTTP server ONLY. The daemon-session
+        // connection is never invalidated, ended, or released by us;
+        // it dies with the process (1.4.0 XPC lifetime law, point 3).
+        // The server instance itself is retired (retained) by the
+        // server thread's completion when startServing() returns.
         server?.stopServing()
     }
 
-    deinit {
-        server?.stopServing()
-    }
+    // NOTE: deliberately NO deinit teardown. This controller is a
+    // process-lifetime singleton (see `shared`); nothing here may
+    // stop or release session-adjacent objects on a deallocation
+    // path that could race an outstanding XPC reply.
 
     // MARK: - FBWebServerDelegate
 
     func webServerDidRequestShutdown(_ webServer: FBWebServer) {
-        // The server itself asked to shut down (e.g. a driver called the
-        // shutdown route) — mirror the runner's behaviour.
-        webServer.stopServing()
+        // The server itself asked to shut down (e.g. a driver called
+        // the shutdown route) — route through the controller's stop
+        // path so state stays consistent and the instance is retired
+        // (retained), never released.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.server === webServer else { return }
+            self.stop()
+        }
     }
 
     func webServer(_ webServer: FBWebServer, didFailToStartWithError error: Error) {
@@ -184,6 +250,14 @@ final class AgentModeController: NSObject, ObservableObject, FBWebServerDelegate
             guard let self else { return }
             self.lastError = "السيرفر ما اشتغل: \(error.localizedDescription)"
             self.isRunning = false
+            // Retire (retain) the failed instance and clear the
+            // active reference so a later explicit tap can retry
+            // with a fresh server. The daemon session is untouched.
+            if self.server === webServer {
+                self.retiredServers.append(webServer)
+                self.server = nil
+                self.serverThread = nil
+            }
         }
     }
 
@@ -220,7 +294,7 @@ struct AgentModeSection: View {
         PanelCard(title: "وضع التحكم بالآيفون", systemImage: "antenna.radiowaves.left.and.right") {
             Toggle(isOn: Binding(
                 get: { controller.isRunning || controller.isStarting },
-                set: { $0 ? controller.start() : controller.stop() }
+                set: { controller.userToggled(on: $0) }
             )) {
                 Text("وضع التحكم بالآيفون")
                     .font(.headline)

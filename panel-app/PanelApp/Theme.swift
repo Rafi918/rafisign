@@ -1,14 +1,21 @@
 import SwiftUI
 
-/// لوحة رافي palette: deep palm green + fired clay on warm ivory.
-/// (Never navy, never gold.)
+/// «رافي» palette — Carbon×Volt (1.4.0, the merged app's identity):
+/// carbon #101208 surfaces, volt #C9F24E primary accent, coral
+/// #E04A08 accent-only (danger / secondary actions), cold white
+/// #F4F6EE text. Token NAMES are unchanged from the palm/clay era so
+/// every view reskins through this one file: palm→volt, clay→coral,
+/// ivory→carbon (screen background), card→raised carbon, ink→cold
+/// white, softInk→muted sage. Labels that sat WHITE on a palm fill
+/// were flipped to carbon-on-volt at their call sites (volt is a
+/// light fill; white on it is unreadable).
 enum Theme {
-    static let palm = Color(red: 0.055, green: 0.302, blue: 0.180)   // #0e4d2e
-    static let clay = Color(red: 0.710, green: 0.314, blue: 0.165)   // #b5502a
-    static let ivory = Color(red: 0.980, green: 0.961, blue: 0.925)  // warm ivory
-    static let card = Color.white
-    static let ink = Color(red: 0.13, green: 0.12, blue: 0.10)
-    static let softInk = Color(red: 0.42, green: 0.39, blue: 0.35)
+    static let palm = Color(red: 0.788, green: 0.949, blue: 0.306)   // volt #C9F24E
+    static let clay = Color(red: 0.878, green: 0.290, blue: 0.031)   // coral #E04A08
+    static let ivory = Color(red: 0.063, green: 0.071, blue: 0.031)  // carbon #101208
+    static let card = Color(red: 0.106, green: 0.118, blue: 0.067)   // raised carbon #1B1E11
+    static let ink = Color(red: 0.957, green: 0.965, blue: 0.933)    // cold white #F4F6EE
+    static let softInk = Color(red: 0.608, green: 0.631, blue: 0.518) // muted sage
 }
 
 /// A simple ivory card with a title row and content.
