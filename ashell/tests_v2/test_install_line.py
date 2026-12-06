@@ -139,7 +139,7 @@ class InstallLine(unittest.TestCase):
             else:
                 self.fail("rafiboot didn't start: %s" % lines)
             self.assertIn("Next time, just type rafiboot.", lines)
-            self.assertTrue(any("RAFI 2.5.9" in re.sub(r"\x1b\[[0-9;]*m", "", l) for l in lines), lines)
+            self.assertTrue(any("RAFI 2.6.0" in re.sub(r"\x1b\[[0-9;]*m", "", l) for l in lines), lines)
             url = next(l for l in lines if l.startswith("http://127.0.0.1:"))
             self.assertIn(b"<title>RAFI</title>", urllib.request.urlopen(url, timeout=10).read())
             port = url.split(":")[2].split("/")[0]

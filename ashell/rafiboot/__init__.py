@@ -8,4 +8,4 @@ siboot's own package, its own flow, its own page — see
 RAFI · dev-rafi.me
 """
 
-VERSION = "2.5.9"
+VERSION = "2.6.0"
