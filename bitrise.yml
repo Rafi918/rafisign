@@ -362,6 +362,25 @@ workflows:
             # a panel-only app under a keyboard release).
             KB_APPEX="$BITRISE_SOURCE_DIR/Payload/RafiPanel.app/PlugIns/RafiKeyboard.appex"
             if [ ! -d "$KB_APPEX" ]; then echo "ERROR: RafiKeyboard.appex missing from the archive Payload"; exit 1; fi
+            # Xcode 27's infoPlistUtility drops the NSExtension dict from
+            # the processed appex plist even though the committed source
+            # plist carries it (build 139: source verified byte-identical
+            # in the repo, key absent from the Payload copy). Inject the
+            # dict into the Payload copy when missing, with exactly the
+            # values of panel-app/RafiKeyboard/Info.plist, and let the
+            # hard-fail verification below judge the result.
+            KB_POINT_PROBE=$(/usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$KB_APPEX/Info.plist" 2>/dev/null || true)
+            if [ "$KB_POINT_PROBE" != "com.apple.keyboard-service" ]; then
+              echo "NSExtension missing from appex Payload plist - injecting"
+              /usr/libexec/PlistBuddy -c "Add :NSExtension dict" "$KB_APPEX/Info.plist" || true
+              /usr/libexec/PlistBuddy -c "Add :NSExtension:NSExtensionAttributes dict" "$KB_APPEX/Info.plist" || true
+              /usr/libexec/PlistBuddy -c "Add :NSExtension:NSExtensionAttributes:IsASCIICapable bool false" "$KB_APPEX/Info.plist" || /usr/libexec/PlistBuddy -c "Set :NSExtension:NSExtensionAttributes:IsASCIICapable false" "$KB_APPEX/Info.plist"
+              /usr/libexec/PlistBuddy -c "Add :NSExtension:NSExtensionAttributes:PrefersRightToLeft bool true" "$KB_APPEX/Info.plist" || /usr/libexec/PlistBuddy -c "Set :NSExtension:NSExtensionAttributes:PrefersRightToLeft true" "$KB_APPEX/Info.plist"
+              /usr/libexec/PlistBuddy -c "Add :NSExtension:NSExtensionAttributes:PrimaryLanguage string ar" "$KB_APPEX/Info.plist" || /usr/libexec/PlistBuddy -c "Set :NSExtension:NSExtensionAttributes:PrimaryLanguage ar" "$KB_APPEX/Info.plist"
+              /usr/libexec/PlistBuddy -c "Add :NSExtension:NSExtensionAttributes:RequestsOpenAccess bool true" "$KB_APPEX/Info.plist" || /usr/libexec/PlistBuddy -c "Set :NSExtension:NSExtensionAttributes:RequestsOpenAccess true" "$KB_APPEX/Info.plist"
+              /usr/libexec/PlistBuddy -c "Add :NSExtension:NSExtensionPointIdentifier string com.apple.keyboard-service" "$KB_APPEX/Info.plist" || /usr/libexec/PlistBuddy -c "Set :NSExtension:NSExtensionPointIdentifier com.apple.keyboard-service" "$KB_APPEX/Info.plist"
+              /usr/libexec/PlistBuddy -c "Add :NSExtension:NSExtensionPrincipalClass string RafiKeyboard.KeyboardViewController" "$KB_APPEX/Info.plist" || /usr/libexec/PlistBuddy -c "Set :NSExtension:NSExtensionPrincipalClass RafiKeyboard.KeyboardViewController" "$KB_APPEX/Info.plist"
+            fi
             KB_BID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$KB_APPEX/Info.plist")
             if [ "$KB_BID" != "me.dev-rafi.panel.keyboard" ]; then echo "ERROR: keyboard bundle id '$KB_BID' != me.dev-rafi.panel.keyboard"; exit 1; fi
             KB_POINT=$(/usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$KB_APPEX/Info.plist")
