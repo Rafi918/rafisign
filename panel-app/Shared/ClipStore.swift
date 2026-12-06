@@ -155,7 +155,7 @@ public enum ClipStore {
     }
 
     private static func open(_ sealed: Data, key: SymmetricKey) -> Data? {
-        guard let box = try? AES.GCM.SealedBox(combinedRepresentation: sealed) else { return nil }
+        guard let box = try? AES.GCM.SealedBox(combined: sealed) else { return nil }
         return try? AES.GCM.open(box, using: key)
     }
 
