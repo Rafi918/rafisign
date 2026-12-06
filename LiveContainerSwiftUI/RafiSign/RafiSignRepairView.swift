@@ -16,6 +16,12 @@ struct RafiSignRepairView: View {
     @State private var report: RafiSignHealthReport?
     @State private var diagnosticText: String = ""
     @State private var refreshing = false
+    /// 2.5.9 (audit-258 second pass): the «جدّد هسه» outcome line —
+    /// before 2.5.9 this button discarded attemptRefresh's result,
+    /// so a deferred (VPN off) or failed attempt changed nothing
+    /// visible on this screen. It renders the same mapping the
+    /// renewal card uses (F4), never silence.
+    @State private var attemptNote: String?
     @State private var sharingDiagnostic = false
     @State private var guestCertStatus: RafiSignGuestCert.Status?
     @State private var guestCertMessage: String?
@@ -120,7 +126,19 @@ struct RafiSignRepairView: View {
                 RafiSignJITPresenter.shared.noteRenewalAttempted()
                 refreshing = true
                 Task {
-                    await RafiSignHealth.attemptRefresh(source: "repair-screen", budgeted: false)
+                    let outcome = await RafiSignHealth.attemptRefresh(source: "repair-screen", budgeted: false)
+                    // 2.5.9 (audit-258 second pass): say what the
+                    // attempt did — the F4 mapping, on this screen too.
+                    switch outcome {
+                    case .verified:
+                        attemptNote = "انجح التجديد"
+                    case .pendingVerification:
+                        attemptNote = "انطلب التجديد — يتأكد عند إعادة فتح التطبيق"
+                    case .deferredNoTunnel:
+                        attemptNote = "الـ VPN مطفي — شغّل LocalDevVPN وجرّب مرة ثانية"
+                    case .failed(let cls):
+                        attemptNote = cls.userReason
+                    }
                     report = RafiSignHealth.evaluate(apps: apps)
                     diagnosticText = RafiSignDiagnostic.buildText(apps: apps)
                     refreshing = false
@@ -129,6 +147,9 @@ struct RafiSignRepairView: View {
                 Label("جدّد هسه", systemImage: "arrow.clockwise")
             }
             .disabled(refreshing)
+            if let attemptNote {
+                Text(attemptNote).font(.subheadline).foregroundStyle(.secondary)
+            }
         }
     }
 

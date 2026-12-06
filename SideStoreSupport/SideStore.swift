@@ -188,6 +188,19 @@ enum RafiSignIntentPrelude {
     /// the user built is a human-initiated refresh, recorded under
     /// the manual kind, never against the watchdog budget.
     static func plantPendingVerificationMarker() {
+        // 2.5.9 (audit-258 second pass): plant only when no marker
+        // is standing. The marker is a single slot; an in-app
+        // attempt that is already in flight planted it with ITS
+        // baselines and budgeted flavor, and overwriting it here
+        // would have that attempt's outcome judged — and accounted
+        // — as this shortcut's (or vice versa lose this one's
+        // flavor). A standing marker means a refresh verdict is
+        // already pending on the same shared machinery; this
+        // shortcut's refresh runs regardless and its effect on the
+        // profiles is exactly what the standing marker's launch
+        // verdict measures. (attemptRefresh keeps its audited
+        // supersede: its baselines are read fresh at its start.)
+        guard UserDefaults.standard.dictionary(forKey: "RafiSignPendingRefreshVerification") == nil else { return }
         var hostBefore: TimeInterval = 0
         if let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
            let data = try? Data(contentsOf: url),
