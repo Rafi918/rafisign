@@ -2,7 +2,7 @@ import SwiftUI
 import Darwin
 import WebDriverAgentLib
 
-/// وضع التحكم بالآيفون — agent mode (PROOF OF CONCEPT, panel 1.3.0 staging).
+/// وضع التحكم بالآيفون — agent mode (panel 1.3.0+; crash-fixed in 1.3.2).
 ///
 /// When the toggle is ON, the panel boots an embedded WebDriverAgent
 /// server (FBWebServer from the vendored WebDriverAgentLib) inside its
@@ -12,13 +12,22 @@ import WebDriverAgentLib
 ///   POST /session                → open a control session
 ///   GET  /session/:id/screenshot → base64 PNG of the current screen
 ///   POST /session/:id/wda/tap    → coordinate tap
-/// When OFF, nothing is started and the panel behaves exactly as 1.2.1
-/// (XCTest is weak-linked precisely so the OFF path cannot break app
-/// launch — see Vendor/WebDriverAgent/Package.swift).
+/// When OFF, nothing is started and the panel behaves exactly as 1.2.1:
+/// WebDriverAgentLib is weak-linked and the bundled XCTest stack is
+/// embed-only (link: false), so the OFF path cannot break app launch
+/// (see project.yml and INTEGRATION-REPORT.md §9).
 ///
 /// The start sequence mirrors the official WebDriverAgentRunner test
 /// (WebDriverAgentRunner/UITestingUITests.m at v16.15.3): same
-/// FBConfiguration setup, then `FBWebServer.startServing()`.
+/// FBConfiguration setup, then `FBWebServer.startServing()` — with ONE
+/// extra step in front of it, added in 1.3.2: the XCTest daemon
+/// session must be initiated first (see start()). 1.3.1 skipped it and
+/// crashed the instant the toggle was tapped: startHTTPServer touches
+/// [XCUIDevice localDevice] for its ServerURLHere log line, XCUIDevice
+/// initialization demands an XCTRunnerDaemonSession, and a normally
+/// launched app has none, so +[XCTRunnerDaemonSession sharedSession]
+/// asserted (device crash log 2026-12-06 16:56, incident
+/// CDC410ED-711E-4075-A547-F386E62E1047; AGENTMODE-CRASH-REPORT.md).
 ///
 /// ⚠️ startServing() BLOCKS its caller and spins the *main* run loop
 /// until stopServing() (FBWebServer.m, v16.15.3). We call it from a
@@ -29,10 +38,17 @@ import WebDriverAgentLib
 /// the app and the server with it.
 final class AgentModeController: NSObject, ObservableObject, FBWebServerDelegate {
     @Published private(set) var isRunning = false
+    /// True while the daemon session is being initiated (the toggle is
+    /// ON but the server is not up yet).
+    @Published private(set) var isStarting = false
     @Published private(set) var lastError: String?
 
     private var server: FBWebServer?
     private var serverThread: Thread?
+    /// Bumped on every start/stop so a late daemon-session completion
+    /// (or an expired watchdog) from a superseded attempt is ignored.
+    private var startGeneration = 0
+    private var startWatchdog: DispatchWorkItem?
 
     /// First port the server tries to bind (FBConfiguration's default
     /// binding range starts at 8100; the server takes the first free
@@ -47,7 +63,7 @@ final class AgentModeController: NSObject, ObservableObject, FBWebServerDelegate
     }
 
     func start() {
-        guard server == nil else { return }
+        guard server == nil, !isStarting else { return }
         lastError = nil
 
         // Same one-time setup as the official runner's +setUp.
@@ -61,6 +77,58 @@ final class AgentModeController: NSObject, ObservableObject, FBWebServerDelegate
         config.disableScreenRecordings()
         config.disableScreenshots()
 
+        // 1.3.2 — the step whose absence crashed 1.3.1: initiate the
+        // XCTest daemon session BEFORE the server starts. A UI-test
+        // runner receives this session from its host (Xcode /
+        // testmanagerd); a normal app must ask the on-device
+        // testmanagerd itself, via XCTestCore's own initiation API
+        // (see FBWebServer.fb_startSharedDaemonSession). Only when a
+        // session exists may the server start: its very first
+        // XCUIDevice touch would otherwise trip +sharedSession's
+        // assertion and abort the process. Initiation is one-shot
+        // per process, so a failed attempt is reported — with the
+        // raw error, for diagnosis — instead of retried.
+        isStarting = true
+        startGeneration += 1
+        let generation = startGeneration
+
+        // Watchdog: if the daemon never answers, fail the attempt
+        // instead of leaving the toggle spinning forever. (The
+        // one-shot initiation stays spent; a late success still
+        // leaves a session behind, and the next start() then finds
+        // it via the sharedSessionIfInitiated peek and starts
+        // immediately.)
+        let watchdog = DispatchWorkItem { [weak self] in
+            guard let self, self.isStarting, self.startGeneration == generation else { return }
+            self.isStarting = false
+            self.lastError = "انتهت مهلة بدء جلسة التحكم — إذا ما اشتغل بعد إعادة المحاولة، أعد تشغيل التطبيق"
+        }
+        startWatchdog = watchdog
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: watchdog)
+
+        FBWebServer.fb_startSharedDaemonSession { [weak self] error in
+            DispatchQueue.main.async {
+                guard let self, self.isStarting, self.startGeneration == generation else { return }
+                self.startWatchdog?.cancel()
+                self.startWatchdog = nil
+                self.isStarting = false
+                if let error {
+                    // The raw domain/code ride along in the message:
+                    // they are the discriminating evidence if the
+                    // on-device testmanagerd refuses the session.
+                    let nsError = error as NSError
+                    self.lastError = "تعذّر بدء جلسة التحكم بالآيفون: \(nsError.localizedDescription) [\(nsError.domain) \(nsError.code)] — أعد تشغيل التطبيق وحاول مرة ثانية"
+                    return
+                }
+                self.startServer()
+            }
+        }
+    }
+
+    /// Boots the WDA server on its dedicated thread. Only called once
+    /// a daemon session exists (see start()).
+    private func startServer() {
+        guard server == nil else { return }
         let server = FBWebServer()
         server.delegate = self
         self.server = server
@@ -82,6 +150,18 @@ final class AgentModeController: NSObject, ObservableObject, FBWebServerDelegate
     }
 
     func stop() {
+        if isStarting {
+            // Cancel the pending start: the generation bump makes the
+            // daemon-session completion (and the watchdog) no-ops when
+            // they land. The one-shot initiation itself cannot be
+            // un-spent; if it later succeeds, the session simply sits
+            // ready for the next start().
+            startGeneration += 1
+            startWatchdog?.cancel()
+            startWatchdog = nil
+            isStarting = false
+            return
+        }
         server?.stopServing()
     }
 
@@ -128,17 +208,18 @@ final class AgentModeController: NSObject, ObservableObject, FBWebServerDelegate
     }
 }
 
-/// The الإعدادات card for agent mode. NOTE (PoC): the controller is
-/// owned by this view via @StateObject; a production version should
-/// hang it off the App or PanelStore so a tab switch can never
-/// deallocate it mid-session.
+/// The الإعدادات card for agent mode. The controller is owned by the
+/// app root (RafiPanelApp, as an @StateObject injected into the
+/// environment) — 1.3.2 moved it off this view: as a view-owned
+/// @StateObject it could be deallocated when the settings view was
+/// torn down, and its deinit stops the server mid-session.
 struct AgentModeSection: View {
-    @StateObject private var controller = AgentModeController()
+    @EnvironmentObject private var controller: AgentModeController
 
     var body: some View {
         PanelCard(title: "وضع التحكم بالآيفون", systemImage: "antenna.radiowaves.left.and.right") {
             Toggle(isOn: Binding(
-                get: { controller.isRunning },
+                get: { controller.isRunning || controller.isStarting },
                 set: { $0 ? controller.start() : controller.stop() }
             )) {
                 Text("وضع التحكم بالآيفون")
@@ -150,6 +231,15 @@ struct AgentModeSection: View {
             Text("من يشتغل، اللوحة تفتح سيرفر تحكم من داخلها: الكالي على نفس شبكة البيت يكدر يقرأ شاشة الآيفون ويدوس ويكتب. اللوحة لازم تبقى مفتوحة بواجهة الجهاز طول ما التحكم شغال — إذا طلعت منها أو قفلت الشاشة يوقف السيرفر.")
                 .font(.subheadline)
                 .foregroundStyle(Theme.softInk)
+
+            if controller.isStarting {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("جاري بدء جلسة التحكم...")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.softInk)
+                }
+            }
 
             if controller.isRunning {
                 VStack(alignment: .leading, spacing: 4) {

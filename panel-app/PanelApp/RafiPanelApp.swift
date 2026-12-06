@@ -3,11 +3,16 @@ import SwiftUI
 @main
 struct RafiPanelApp: App {
     @StateObject private var store = PanelStore()
+    // Agent mode lives at the app root (1.3.2): owned by the settings
+    // view before, the controller — and with it the running WDA
+    // server — could be deallocated by a view teardown mid-session.
+    @StateObject private var agentMode = AgentModeController()
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(store)
+                .environmentObject(agentMode)
                 .environment(\.layoutDirection, .rightToLeft)
                 .environment(\.locale, Locale(identifier: "ar"))
                 // The palette is light-only (ivory surfaces, ink text).

@@ -33,6 +33,27 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)startServing;
 
 /**
+ RafiPanel addition (1.3.2, agent mode embedded in a normal app):
+ establishes the shared XCTRunnerDaemonSession BEFORE the server is
+ started. A UI-test runner gets this session from its host; a normally
+ launched app has none, and the first XCUIDevice touch (which
+ `startHTTPServer` performs for its ServerURLHere log line) then dies
+ in +[XCTRunnerDaemonSession sharedSession]'s assertion
+ ("Failed to initiate daemon session", XCTRunnerDaemonSession.m:122 —
+ device crash log 2026-12-06, RafiPanel 1.3.1).
+
+ The completion receives nil on success or the initiation error;
+ it is invoked exactly once. Initiation is one-shot per process
+ (+initiateSharedSessionWithCompletion: raises on a second call), so
+ repeat calls replay the first attempt's outcome instead of calling
+ into XCTest again. `startServing` must only be called after this
+ completion reports success.
+
+ @param completion Block invoked with nil (session ready) or the error.
+ */
++ (void)fb_startSharedDaemonSessionWithCompletion:(void (^)(NSError *_Nullable error))completion;
+
+/**
  Stops WebDriverAgent service, shutting down HTTP and USB servers.
  */
 - (void)stopServing;

@@ -1,4 +1,4 @@
-# XcodeGen spec for لوحة رافي (Rafi Panel) — 1.3.1 STAGING (agent mode PoC).
+# XcodeGen spec for لوحة رافي (Rafi Panel) — 1.3.2 (agent-mode daemon-session crash fix).
 # Generate the project with:  xcodegen generate
 # (Or create the project by hand in Xcode using BUILD-NOTES.md — same settings.)
 name: RafiPanel
@@ -10,8 +10,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.3.1"
-    CURRENT_PROJECT_VERSION: "9"
+    MARKETING_VERSION: "1.3.2"
+    CURRENT_PROJECT_VERSION: "10"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
 targets:
   RafiPanel:
@@ -95,8 +95,8 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: "NO"
         INFOPLIST_FILE: PanelApp/Info.plist
-        MARKETING_VERSION: "1.3.1"
-        CURRENT_PROJECT_VERSION: "9"
+        MARKETING_VERSION: "1.3.2"
+        CURRENT_PROJECT_VERSION: "10"
         PRODUCT_BUNDLE_IDENTIFIER: me.dev-rafi.panel
         PRODUCT_NAME: RafiPanel
         TARGETED_DEVICE_FAMILY: "1,2"

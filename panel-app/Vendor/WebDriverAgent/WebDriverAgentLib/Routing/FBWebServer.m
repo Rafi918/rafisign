@@ -26,6 +26,14 @@
 
 #import "XCUIDevice+FBHelpers.h"
 
+// RafiPanel 1.3.2 (agent mode in a normal app): the daemon-session
+// bootstrap below talks to XCTestCore directly.
+#import "XCTRunnerDaemonSession.h"
+
+#import <arpa/inet.h>
+#import <ifaddrs.h>
+#import <stdlib.h>
+
 static NSString *const FBServerURLBeginMarker = @"ServerURLHere->";
 static NSString *const FBServerURLEndMarker = @"<-ServerURLHere";
 
@@ -42,6 +50,90 @@ static NSString *const FBServerURLEndMarker = @"<-ServerURLHere";
 - (void)dealloc
 {
   [self stopScreenshotsBroadcaster];
+}
+
+// MARK: - RafiPanel: daemon-session bootstrap (1.3.2)
+
+// The en0/IPv4 lookup of -[XCUIDevice fb_wifiIPAddress], inlined so
+// that starting the HTTP server never has to instantiate XCUIDevice.
+// +[XCUIDevice localDevice] builds an XCTRunnerDaemonSession and
+// asserts when no daemon session exists (the RafiPanel 1.3.1
+// agent-mode crash, 2026-12-06); the address feeds only the
+// ServerURLHere log line below. (Adds the NULL ifa_addr guard the
+// upstream category version lacks.)
+static NSString *_Nullable FBLocalWiFiIPAddress(void)
+{
+  struct ifaddrs *interfaces = NULL;
+  if (getifaddrs(&interfaces) != 0) {
+    return nil;
+  }
+  NSString *address = nil;
+  for (struct ifaddrs *current = interfaces; current != NULL; current = current->ifa_next) {
+    if (current->ifa_addr == NULL || current->ifa_addr->sa_family != AF_INET) {
+      continue;
+    }
+    if (![ @(current->ifa_name) isEqualToString:@"en0"]) {
+      continue;
+    }
+    address = @(inet_ntoa(((struct sockaddr_in *)current->ifa_addr)->sin_addr));
+    break;
+  }
+  freeifaddrs(interfaces);
+  return address;
+}
+
+static BOOL FBSharedDaemonSessionInitiationAttempted = NO;
+static NSError *_Nullable FBSharedDaemonSessionInitiationError = nil;
+
++ (void)fb_startSharedDaemonSessionWithCompletion:(void (^)(NSError *_Nullable))completion
+{
+  // A session initiated earlier in this process (by us or by XCTest's
+  // own implicit path) is simply reused.
+  if ([XCTRunnerDaemonSession sharedSessionIfInitiated] != nil) {
+    if (completion != nil) {
+      completion(nil);
+    }
+    return;
+  }
+  // +initiateSharedSessionWithCompletion: raises
+  // ("Cannot initiate shared session more than once") on a second
+  // call, so a repeat start replays the first attempt's outcome
+  // instead of calling into XCTest again.
+  if (FBSharedDaemonSessionInitiationAttempted) {
+    if (completion != nil) {
+      completion(FBSharedDaemonSessionInitiationError);
+    }
+    return;
+  }
+  FBSharedDaemonSessionInitiationAttempted = YES;
+  // A UI-test runner is told by its host which testmanagerd
+  // personality serves it, via the XCTestManagerVariant environment
+  // variable (see +[XCTRunnerDaemonSession testmanagerdServiceName]
+  // in XCTestCore). A normally launched app has no host and no such
+  // variable, so the name resolves to the legacy
+  // com.apple.testmanagerd Mach service, which is not registered on
+  // iOS 17+ — initiation fails immediately and +sharedSession's
+  // assertion is what killed RafiPanel 1.3.1. "DDI" selects
+  // com.apple.dt.testmanagerd.runner, the runner-facing service the
+  // on-device testmanagerd registers on a Developer-Mode device.
+  setenv("XCTestManagerVariant", "DDI", 1);
+  // The vendored private header types the completion parameter as
+  // `id`, so the block is first assigned to a strongly typed local —
+  // under ARC that copies it to the heap before it crosses the `id`
+  // boundary and is invoked asynchronously by XCTestCore.
+  void (^initiationCompletion)(XCTRunnerDaemonSession *_Nullable, NSError *_Nullable) =
+  ^(XCTRunnerDaemonSession *_Nullable session, NSError *_Nullable error) {
+    if (session == nil && error == nil) {
+      error = [NSError errorWithDomain:@"me.dev-rafi.panel.daemon-session"
+                                  code:1
+                              userInfo:@{NSLocalizedDescriptionKey: @"Daemon session initiation returned neither a session nor an error"}];
+    }
+    FBSharedDaemonSessionInitiationError = error;
+    if (completion != nil) {
+      completion(error);
+    }
+  };
+  [XCTRunnerDaemonSession initiateSharedSessionWithCompletion:initiationCompletion];
 }
 
 + (NSArray<Class<FBCommandHandler>> *)collectCommandHandlerClasses
@@ -122,7 +214,12 @@ static NSString *const FBServerURLEndMarker = @"<-ServerURLHere";
     abort();
   }
 
-  NSString *serverHost = bindingIP ?: ([XCUIDevice sharedDevice].fb_wifiIPAddress ?: @"127.0.0.1");
+  // RafiPanel 1.3.2: was [XCUIDevice sharedDevice].fb_wifiIPAddress —
+  // instantiating the device here asserted without a daemon session
+  // and killed the host app (2026-12-06 crash log). The address is
+  // only for this log line; FBLocalWiFiIPAddress() computes the same
+  // en0 address without touching XCUIDevice.
+  NSString *serverHost = bindingIP ?: (FBLocalWiFiIPAddress() ?: @"127.0.0.1");
   [FBLogger logFmt:@"%@http://%@:%d%@", FBServerURLBeginMarker, serverHost, [self.server port], FBServerURLEndMarker];
   return YES;
 }
