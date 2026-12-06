@@ -381,12 +381,25 @@ workflows:
               /usr/libexec/PlistBuddy -c "Add :NSExtension:NSExtensionPointIdentifier string com.apple.keyboard-service" "$KB_APPEX/Info.plist" || /usr/libexec/PlistBuddy -c "Set :NSExtension:NSExtensionPointIdentifier com.apple.keyboard-service" "$KB_APPEX/Info.plist"
               /usr/libexec/PlistBuddy -c "Add :NSExtension:NSExtensionPrincipalClass string RafiKeyboard.KeyboardViewController" "$KB_APPEX/Info.plist" || /usr/libexec/PlistBuddy -c "Set :NSExtension:NSExtensionPrincipalClass RafiKeyboard.KeyboardViewController" "$KB_APPEX/Info.plist"
             fi
+            # The same processing also drops CFBundleDisplayName from the
+            # appex plist (build 141 installed IPA verified by the lead:
+            # key absent from the Payload copy, present in the source) —
+            # and installd REFUSES to install an appex without it
+            # (MissingBundleDisplayNameString, Rafi's device 2026-12-07).
+            # Inject it when missing, same pattern as NSExtension above.
+            KB_NAME_PROBE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$KB_APPEX/Info.plist" 2>/dev/null || true)
+            if [ -z "$KB_NAME_PROBE" ]; then
+              echo "CFBundleDisplayName missing from appex Payload plist - injecting"
+              /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string رافي" "$KB_APPEX/Info.plist" || /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName رافي" "$KB_APPEX/Info.plist"
+            fi
             KB_BID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$KB_APPEX/Info.plist")
             if [ "$KB_BID" != "me.dev-rafi.panel.keyboard" ]; then echo "ERROR: keyboard bundle id '$KB_BID' != me.dev-rafi.panel.keyboard"; exit 1; fi
             KB_POINT=$(/usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$KB_APPEX/Info.plist")
             if [ "$KB_POINT" != "com.apple.keyboard-service" ]; then echo "ERROR: keyboard extension point '$KB_POINT' != com.apple.keyboard-service"; exit 1; fi
             KB_OPEN=$(/usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionAttributes:RequestsOpenAccess" "$KB_APPEX/Info.plist")
             if [ "$KB_OPEN" != "true" ]; then echo "ERROR: keyboard RequestsOpenAccess is '$KB_OPEN', expected 'true'"; exit 1; fi
+            KB_NAME=$(/usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$KB_APPEX/Info.plist")
+            if [ -z "$KB_NAME" ]; then echo "ERROR: keyboard CFBundleDisplayName is empty — installd would refuse this appex"; exit 1; fi
             echo "Keyboard extension verified in Payload: $KB_BID ($KB_POINT, open access $KB_OPEN)"
             cd "$BITRISE_SOURCE_DIR"
             zip -r RafiPanel.ipa Payload
