@@ -12,18 +12,25 @@ import UIKit
 // that same footprint.
 // NO NUMBER ROW anywhere (Rafi's explicit personal order) — digits
 // live only behind the 123 key, exactly as stock.
-// Carbon×Volt skin: carbon #101208, volt #C9F24E, coral #E04A08
-// (accent only), cold white #F4F6EE.
+// iKey22 light skin (1.4.1, Rafi's order — a faithful copy of the
+// iKey22 interface from his videos): light gray board #E9E9ED,
+// white keys with black glyphs, lavender accent #8B7FD4, blue
+// services button #2E7CF6. Fixed light palette — the keyboard
+// keeps this design in every host appearance (its default theme).
 
 enum KBTheme {
-    static let carbon = UIColor(red: 0.063, green: 0.071, blue: 0.031, alpha: 1)   // #101208
-    static let keyFill = UIColor(red: 0.149, green: 0.161, blue: 0.106, alpha: 1)  // #26291B
-    static let funcFill = UIColor(red: 0.106, green: 0.118, blue: 0.067, alpha: 1) // #1B1E11
-    static let keyHi = UIColor(red: 0.227, green: 0.243, blue: 0.157, alpha: 1)
-    static let volt = UIColor(red: 0.788, green: 0.949, blue: 0.306, alpha: 1)    // #C9F24E
-    static let coral = UIColor(red: 0.878, green: 0.290, blue: 0.031, alpha: 1)   // #E04A08
-    static let cold = UIColor(red: 0.957, green: 0.965, blue: 0.933, alpha: 1)    // #F4F6EE
-    static let muted = UIColor(red: 0.608, green: 0.631, blue: 0.518, alpha: 1)
+    static let bg = UIColor(red: 0.914, green: 0.914, blue: 0.929, alpha: 1)       // #E9E9ED board
+    static let keyFill = UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1)        // white keys
+    static let funcFill = UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1)       // white panel cards
+    static let keyHi = UIColor(red: 0.851, green: 0.851, blue: 0.871, alpha: 1)    // #D9D9DE pressed fill (no-circle keys)
+    static let lavender = UIColor(red: 0.545, green: 0.498, blue: 0.831, alpha: 1) // #8B7FD4 accent / press circle
+    static let lavenderSoft = UIColor(red: 0.882, green: 0.867, blue: 0.957, alpha: 1) // #E1DEF4 active-state fill
+    static let blue = UIColor(red: 0.180, green: 0.486, blue: 0.965, alpha: 1)     // #2E7CF6 services button
+    static let blueHi = UIColor(red: 0.145, green: 0.404, blue: 0.878, alpha: 1)   // pressed services button
+    static let ink = UIColor(red: 0.075, green: 0.075, blue: 0.090, alpha: 1)      // near-black glyphs / text
+    static let muted = UIColor(red: 0.443, green: 0.443, blue: 0.467, alpha: 1)    // secondary text
+    static let divider = UIColor(red: 0.780, green: 0.780, blue: 0.800, alpha: 1)  // #C7C7CC strip dividers
+    static let danger = UIColor(red: 1.0, green: 0.231, blue: 0.188, alpha: 1)     // #FF3B30 destructive text
 }
 
 enum KBPanel {
@@ -38,8 +45,35 @@ final class KeyButton: UIButton {
     var restingColor: UIColor = KBTheme.keyFill {
         didSet { if !isHighlighted { backgroundColor = restingColor } }
     }
+    /// iKey22 press feedback: a soft lavender circle behind the glyph
+    /// (the pressed ا / ر in Rafi's videos). Keys that read better as a
+    /// full fill (backspace, the blue services button) opt out and use
+    /// `highlightColor` as a plain pressed fill instead.
+    var circleHighlight = true
+    var highlightColor: UIColor = KBTheme.keyHi
+    private let circleLayer = CAShapeLayer()
+
     override var isHighlighted: Bool {
-        didSet { backgroundColor = isHighlighted ? KBTheme.keyHi : restingColor }
+        didSet {
+            if circleHighlight {
+                circleLayer.opacity = isHighlighted ? 1 : 0
+            } else {
+                backgroundColor = isHighlighted ? highlightColor : restingColor
+            }
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if circleLayer.superlayer == nil {
+            circleLayer.fillColor = KBTheme.lavender.cgColor
+            circleLayer.opacity = 0
+            layer.insertSublayer(circleLayer, at: 0)
+        }
+        let d = max(min(bounds.width, bounds.height) - 4, 0)
+        let rect = CGRect(x: (bounds.width - d) / 2, y: (bounds.height - d) / 2,
+                          width: d, height: d)
+        circleLayer.path = UIBezierPath(ovalIn: rect).cgPath
     }
 }
 
@@ -54,11 +88,19 @@ class KeyboardViewController: UIInputViewController {
     var translateMode = false
     var translateBuffer = ""
     var translateTargetIndex = 0
-    var undoBuffer: String?
+    var undoBuffer: String? { didSet { refreshUndoChip() } }
+    /// True when `undoBuffer` came from a drag-erase: its undo is a
+    /// plain insert at the cursor, NOT undoDelete()'s erase-field
+    /// replay (that one is only correct for cut-all / delete-all).
+    var undoFromDrag = false
+    /// documentContextBeforeInput snapshot taken when a drag-erase
+    /// begins, so the erased suffix can be recovered for the strip's
+    /// «تراجع» chip exactly as iKey22 offers it after a drag-delete.
+    var dragSnapshot: String?
     var clips: [ClipRecord] = []
 
     let translateLanguages: [(name: String, code: String)] = [
-        ("الإنجليزية", "en"), ("الأوردو", "ur"), ("الهندية", "hi"),
+        ("الإنجليزي", "en"), ("الأوردو", "ur"), ("الهندية", "hi"),
         ("الفلبينية", "fil"), ("التركية", "tr"), ("العربية", "ar"),
         ("البنغالية", "bn"), ("الفرنسية", "fr"), ("الإسبانية", "es"),
         ("الألمانية", "de"),
@@ -72,6 +114,7 @@ class KeyboardViewController: UIInputViewController {
     let panelContainer = UIView()
     let functionRow = UIStackView()
     var statusLabel: UILabel!
+    var undoChip: UIButton!
     var translatePill: UIButton!
     var translateInputLabel: UILabel!
     var lettersStack: UIStackView!
@@ -123,7 +166,11 @@ class KeyboardViewController: UIInputViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = KBTheme.carbon
+        // The iKey22 light design is the keyboard's one default theme:
+        // pin the whole extension to light so no element follows the
+        // host app's dark mode.
+        view.overrideUserInterfaceStyle = .light
+        view.backgroundColor = KBTheme.bg
         buildRoot()
         buildStrip()
         buildTranslateStrip()
@@ -170,27 +217,88 @@ class KeyboardViewController: UIInputViewController {
     }
 
     private func buildStrip() {
+        // iKey22 suggestion strip: plain-text slots separated by thin
+        // vertical dividers on the light board, the «تراجع» undo chip
+        // when the undo buffer holds something, and the blue services
+        // button at the strip's right end. (Stage A has no prediction
+        // engine, so the side slots stay empty exactly like a stock
+        // suggestion bar with nothing to suggest; the centre slot is
+        // the status line — flashes and the drag-erase counter.)
+        // Clipboard / editing / hide now live one tap deeper, in the
+        // services grid behind the blue button — same as iKey22.
         normalStrip.axis = .horizontal
         normalStrip.spacing = 6
-        normalStrip.alignment = .fill
+        normalStrip.alignment = .center
 
-        let services = stripButton("▦", fontSize: 17) { [weak self] in self?.showPanel(.services) }
-        let clip = stripButton("📋", fontSize: 15) { [weak self] in self?.showPanel(.clipboard) }
-        let edit = stripButton("✂️", fontSize: 15) { [weak self] in self?.showPanel(.editing) }
-        statusLabel = UILabel()
-        statusLabel.textColor = KBTheme.muted
-        statusLabel.font = .systemFont(ofSize: 13)
-        statusLabel.textAlignment = .center
-        let lang = stripButton("EN", fontSize: 14) { [weak self] in self?.toggleLanguage() }
-        lang.tag = 77   // relabelled on language change
-        let hide = stripButton("⌄", fontSize: 18) { [weak self] in self?.dismissKeyboard() }
+        func suggestionSlot() -> UILabel {
+            let l = UILabel()
+            l.textColor = KBTheme.ink
+            l.font = .systemFont(ofSize: 15)
+            l.textAlignment = .center
+            return l
+        }
+        func divider() -> UIView {
+            let v = UIView()
+            v.backgroundColor = KBTheme.divider
+            v.widthAnchor.constraint(equalToConstant: 1).isActive = true
+            v.heightAnchor.constraint(equalToConstant: 22).isActive = true
+            return v
+        }
 
-        for v in [services, clip, edit] { normalStrip.addArrangedSubview(v) }
+        let slotA = suggestionSlot()
+        statusLabel = suggestionSlot()
+        let slotB = suggestionSlot()
+
+        undoChip = UIButton(type: .system)
+        undoChip.setTitle("تراجع ↩", for: .normal)
+        undoChip.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
+        undoChip.setTitleColor(KBTheme.ink, for: .normal)
+        undoChip.isHidden = true
+        undoChip.addTarget(self, action: #selector(undoChipTapped), for: .touchUpInside)
+
+        let services = KeyButton(type: .system)
+        services.setImage(UIImage(systemName: "square.grid.2x2.fill",
+                                  withConfiguration: UIImage.SymbolConfiguration(pointSize: 16)),
+                          for: .normal)
+        services.tintColor = .white
+        services.restingColor = KBTheme.blue
+        services.backgroundColor = KBTheme.blue
+        services.circleHighlight = false
+        services.highlightColor = KBTheme.blueHi
+        services.layer.cornerRadius = 10
+        services.widthAnchor.constraint(equalToConstant: 38).isActive = true
+        services.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        services.addAction(UIAction { [weak self] _ in self?.showPanel(.services) },
+                           for: .touchUpInside)
+
+        normalStrip.addArrangedSubview(slotA)
+        normalStrip.addArrangedSubview(divider())
         normalStrip.addArrangedSubview(statusLabel)
-        normalStrip.addArrangedSubview(lang)
-        normalStrip.addArrangedSubview(hide)
-        for v in [services, clip, edit, lang, hide] {
-            v.widthAnchor.constraint(equalToConstant: 40).isActive = true
+        normalStrip.addArrangedSubview(divider())
+        normalStrip.addArrangedSubview(slotB)
+        normalStrip.addArrangedSubview(undoChip)
+        normalStrip.addArrangedSubview(services)
+        slotA.widthAnchor.constraint(equalTo: statusLabel.widthAnchor).isActive = true
+        slotB.widthAnchor.constraint(equalTo: statusLabel.widthAnchor).isActive = true
+    }
+
+    /// The strip's «تراجع» chip mirrors the undo buffer (iKey22 shows
+    /// it above the letters after a drag-delete).
+    func refreshUndoChip() {
+        undoChip?.isHidden = (undoBuffer ?? "").isEmpty
+    }
+
+    @objc func undoChipTapped() {
+        guard let buffer = undoBuffer, !buffer.isEmpty else { return }
+        if undoFromDrag {
+            // Drag-erase undo: the cursor still sits where the drag
+            // deleted, so a plain insert restores the text in place.
+            textDocumentProxy.insertText(buffer)
+            undoBuffer = nil
+            undoFromDrag = false
+            flashStatus("رجع النص ✅")
+        } else {
+            undoDelete()
         }
     }
 
@@ -199,52 +307,51 @@ class KeyboardViewController: UIInputViewController {
         translateStrip.spacing = 8
         translateStrip.alignment = .center
 
+        // iKey22 translate strip (88E9_008): white chips on the light
+        // board — language pill «← الإنجليزي ⌄», the draft line, and a
+        // white ✕ chip at the strip's right end.
         translatePill = UIButton(type: .system)
         translatePill.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
-        translatePill.setTitleColor(KBTheme.carbon, for: .normal)
-        translatePill.backgroundColor = KBTheme.volt
-        translatePill.layer.cornerRadius = 16
+        translatePill.setTitleColor(KBTheme.ink, for: .normal)
+        translatePill.backgroundColor = KBTheme.keyFill
+        translatePill.layer.cornerRadius = 10
+        translatePill.layer.borderWidth = 0.5
+        translatePill.layer.borderColor = KBTheme.divider.cgColor
         translatePill.contentEdgeInsets = UIEdgeInsets(top: 5, left: 12, bottom: 5, right: 12)
         translatePill.addTarget(self, action: #selector(cycleTranslateLanguage), for: .touchUpInside)
 
         translateInputLabel = UILabel()
-        translateInputLabel.textColor = KBTheme.cold
+        translateInputLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        translateInputLabel.textColor = KBTheme.ink
         translateInputLabel.font = .systemFont(ofSize: 15)
         translateInputLabel.textAlignment = .right
         translateInputLabel.lineBreakMode = .byTruncatingHead
 
         let close = UIButton(type: .system)
         close.setTitle("✕", for: .normal)
-        close.titleLabel?.font = .systemFont(ofSize: 16, weight: .bold)
-        close.setTitleColor(KBTheme.coral, for: .normal)
-        close.widthAnchor.constraint(equalToConstant: 34).isActive = true
+        close.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
+        close.setTitleColor(KBTheme.ink, for: .normal)
+        close.backgroundColor = KBTheme.keyFill
+        close.layer.cornerRadius = 10
+        close.layer.borderWidth = 0.5
+        close.layer.borderColor = KBTheme.divider.cgColor
+        close.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        close.heightAnchor.constraint(equalToConstant: 30).isActive = true
         close.addTarget(self, action: #selector(exitTranslateMode), for: .touchUpInside)
 
-        translateStrip.addArrangedSubview(translatePill)
         translateStrip.addArrangedSubview(translateInputLabel)
+        translateStrip.addArrangedSubview(translatePill)
         translateStrip.addArrangedSubview(close)
         updateTranslateStrip()
     }
 
     // MARK: Key factories
 
-    func stripButton(_ title: String, fontSize: CGFloat, action: @escaping () -> Void) -> KeyButton {
-        let b = KeyButton(type: .system)
-        b.setTitle(title, for: .normal)
-        b.titleLabel?.font = .systemFont(ofSize: fontSize, weight: .medium)
-        b.setTitleColor(KBTheme.cold, for: .normal)
-        b.restingColor = KBTheme.funcFill
-        b.backgroundColor = KBTheme.funcFill
-        b.layer.cornerRadius = 8
-        b.addAction(UIAction { _ in action() }, for: .touchUpInside)
-        return b
-    }
-
     func letterKey(_ title: String) -> KeyButton {
         let b = KeyButton(type: .system)
         b.setTitle(title, for: .normal)
-        b.titleLabel?.font = .systemFont(ofSize: 21)
-        b.setTitleColor(KBTheme.cold, for: .normal)
+        b.titleLabel?.font = .systemFont(ofSize: 23)
+        b.setTitleColor(KBTheme.ink, for: .normal)
         b.restingColor = KBTheme.keyFill
         b.backgroundColor = KBTheme.keyFill
         styleKey(b)
@@ -253,11 +360,11 @@ class KeyboardViewController: UIInputViewController {
     }
 
     func functionKey(_ title: String, fontSize: CGFloat = 15,
-                     textColor: UIColor = KBTheme.volt,
+                     textColor: UIColor = KBTheme.ink,
                      action: @escaping () -> Void) -> KeyButton {
         let b = KeyButton(type: .system)
         b.setTitle(title, for: .normal)
-        b.titleLabel?.font = .systemFont(ofSize: fontSize, weight: .semibold)
+        b.titleLabel?.font = .systemFont(ofSize: fontSize, weight: .medium)
         b.setTitleColor(textColor, for: .normal)
         b.restingColor = KBTheme.funcFill
         b.backgroundColor = KBTheme.funcFill
@@ -266,21 +373,24 @@ class KeyboardViewController: UIInputViewController {
         return b
     }
 
-    func styleKey(_ b: UIButton) {
-        b.layer.cornerRadius = 6
+    /// iKey22 key chrome: white fill, ~11pt radius, one soft shadow.
+    func styleKey(_ b: UIView) {
+        b.layer.cornerRadius = 11
         b.layer.shadowColor = UIColor.black.cgColor
         b.layer.shadowOffset = CGSize(width: 0, height: 1)
-        b.layer.shadowRadius = 0
-        b.layer.shadowOpacity = 0.3
+        b.layer.shadowRadius = 1.5
+        b.layer.shadowOpacity = 0.18
     }
 
     func makeBackspaceKey() -> KeyButton {
         let b = KeyButton(type: .system)
-        b.setTitle("⌫", for: .normal)
-        b.titleLabel?.font = .systemFont(ofSize: 19)
-        b.setTitleColor(KBTheme.cold, for: .normal)
-        b.restingColor = KBTheme.funcFill
-        b.backgroundColor = KBTheme.funcFill
+        b.setImage(UIImage(systemName: "delete.left",
+                           withConfiguration: UIImage.SymbolConfiguration(pointSize: 20)),
+                   for: .normal)
+        b.tintColor = KBTheme.ink
+        b.restingColor = KBTheme.keyFill
+        b.backgroundColor = KBTheme.keyFill
+        b.circleHighlight = false   // pressed / dragging = soft gray fill, as in the videos
         styleKey(b)
         b.addTarget(self, action: #selector(deleteTouchDown), for: .touchDown)
         b.addTarget(self, action: #selector(deleteTouchUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
@@ -319,8 +429,12 @@ class KeyboardViewController: UIInputViewController {
                 if language == .english {
                     let shift = functionKey(shiftState == 0 ? "⇧" : "⇪",
                                             fontSize: 18,
-                                            textColor: shiftState == 0 ? KBTheme.cold : KBTheme.volt) {
+                                            textColor: KBTheme.ink) {
                         [weak self] in self?.tapShift()
+                    }
+                    if shiftState > 0 {
+                        shift.restingColor = KBTheme.lavenderSoft
+                        shift.backgroundColor = KBTheme.lavenderSoft
                     }
                     shift.widthAnchor.constraint(equalToConstant: 46).isActive = true
                     outer.addArrangedSubview(shift)
@@ -404,43 +518,99 @@ class KeyboardViewController: UIInputViewController {
         functionRow.alignment = .fill
 
         if needsInputModeSwitchKey {
-            let globe = functionKey("🌐", fontSize: 17, textColor: KBTheme.cold) { [weak self] in
-                self?.advanceToNextInputMode()
-            }
+            let globe = KeyButton(type: .system)
+            globe.setImage(UIImage(systemName: "globe",
+                                   withConfiguration: UIImage.SymbolConfiguration(pointSize: 20)),
+                           for: .normal)
+            globe.tintColor = KBTheme.ink
+            globe.restingColor = KBTheme.keyFill
+            globe.backgroundColor = KBTheme.keyFill
+            styleKey(globe)
+            globe.addAction(UIAction { [weak self] _ in self?.advanceToNextInputMode() },
+                            for: .touchUpInside)
             globe.widthAnchor.constraint(equalToConstant: 42).isActive = true
             functionRow.addArrangedSubview(globe)
         }
 
         let inNumbers = currentPanel == .numbers
-        let layerKey = functionKey(inNumbers ? "ABC" : "123", fontSize: 15) { [weak self] in
+        let layerKey = functionKey(inNumbers ? "ABC" : "123", fontSize: 17) { [weak self] in
             self?.showPanel(inNumbers ? .letters : .numbers)
         }
         layerKey.widthAnchor.constraint(equalToConstant: 52).isActive = true
         functionRow.addArrangedSubview(layerKey)
 
-        let emoji = functionKey("😊", fontSize: 17, textColor: KBTheme.cold) { [weak self] in
-            self?.showPanel(self?.currentPanel == .emoji ? .letters : .emoji)
+        // iKey22's combined emoji / language key: smiley glyph with the
+        // target-language caption («EN») tucked under it, inside one
+        // white key. The smiley keeps its Stage A behaviour (emoji
+        // panel); the caption keeps the old strip pill's behaviour
+        // (AR ⇄ EN layout switch).
+        let emojiKey = UIView()
+        emojiKey.backgroundColor = KBTheme.keyFill
+        styleKey(emojiKey)
+        let face = UIButton(type: .system)
+        face.setImage(UIImage(systemName: "face.smiling",
+                              withConfiguration: UIImage.SymbolConfiguration(pointSize: 21)),
+                      for: .normal)
+        face.tintColor = KBTheme.ink
+        face.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.showPanel(self.currentPanel == .emoji ? .letters : .emoji)
+        }, for: .touchUpInside)
+        let caption = UIButton(type: .system)
+        caption.setTitle(language == .arabic ? "EN" : "ع", for: .normal)
+        caption.titleLabel?.font = .systemFont(ofSize: 9, weight: .medium)
+        caption.setTitleColor(KBTheme.ink, for: .normal)
+        caption.addAction(UIAction { [weak self] _ in self?.toggleLanguage() },
+                          for: .touchUpInside)
+        for v in [face, caption] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            emojiKey.addSubview(v)
         }
-        emoji.widthAnchor.constraint(equalToConstant: 42).isActive = true
-        functionRow.addArrangedSubview(emoji)
+        NSLayoutConstraint.activate([
+            face.topAnchor.constraint(equalTo: emojiKey.topAnchor, constant: 2),
+            face.leadingAnchor.constraint(equalTo: emojiKey.leadingAnchor),
+            face.trailingAnchor.constraint(equalTo: emojiKey.trailingAnchor),
+            face.bottomAnchor.constraint(equalTo: caption.topAnchor),
+            caption.leadingAnchor.constraint(equalTo: emojiKey.leadingAnchor),
+            caption.trailingAnchor.constraint(equalTo: emojiKey.trailingAnchor),
+            caption.bottomAnchor.constraint(equalTo: emojiKey.bottomAnchor, constant: -1),
+            caption.heightAnchor.constraint(equalToConstant: 14),
+        ])
+        emojiKey.widthAnchor.constraint(equalToConstant: 46).isActive = true
+        functionRow.addArrangedSubview(emojiKey)
 
-        let space = functionKey(language == .arabic ? "مسافة" : "space",
-                                fontSize: 14, textColor: KBTheme.muted) { [weak self] in
+        // iKey22 spacebar: plain white, no word on it — just a small
+        // «ع» at its trailing-bottom corner marking the Arabic layout.
+        let space = functionKey("", fontSize: 14) { [weak self] in
             self?.insertKey(" ")
         }
         space.restingColor = KBTheme.keyFill
         space.backgroundColor = KBTheme.keyFill
+        if language == .arabic {
+            let hint = UILabel()
+            hint.text = "ع"
+            hint.font = .systemFont(ofSize: 11)
+            hint.textColor = KBTheme.muted
+            hint.translatesAutoresizingMaskIntoConstraints = false
+            space.addSubview(hint)
+            NSLayoutConstraint.activate([
+                hint.bottomAnchor.constraint(equalTo: space.bottomAnchor, constant: -3),
+                hint.leadingAnchor.constraint(equalTo: space.leadingAnchor, constant: 8),
+            ])
+        }
         functionRow.addArrangedSubview(space)
 
         if language == .arabic {
-            let diac = functionKey("ـً", fontSize: 16) { [weak self] in
+            // Fathatan over a dotted circle, exactly the videos' glyph.
+            let diac = functionKey("\u{25CC}\u{064B}", fontSize: 16) { [weak self] in
                 self?.showPanel(self?.currentPanel == .diacritics ? .letters : .diacritics)
             }
             diac.widthAnchor.constraint(equalToConstant: 42).isActive = true
             functionRow.addArrangedSubview(diac)
         }
 
-        let ret = functionKey("إدخال", fontSize: 14) { [weak self] in
+        // The return GLYPH (⏎), black on white — not the word «إدخال».
+        let ret = functionKey("⏎", fontSize: 20) { [weak self] in
             self?.insertKey("\n")
         }
         ret.widthAnchor.constraint(equalToConstant: 62).isActive = true
@@ -489,10 +659,7 @@ class KeyboardViewController: UIInputViewController {
         symbolsPage2 = false
         buildLettersPanel()
         buildNumbersPanel()
-        buildFunctionRow()
-        if let langBtn = normalStrip.arrangedSubviews.first(where: { $0.tag == 77 }) as? UIButton {
-            langBtn.setTitle(language == .arabic ? "EN" : "ع", for: .normal)
-        }
+        buildFunctionRow()   // rebuilds the emoji key's language caption too
         showPanel(currentPanel == .numbers ? .numbers : .letters)
     }
 
@@ -520,6 +687,7 @@ class KeyboardViewController: UIInputViewController {
         if deleteDragActive {
             deleteDragActive = false
             flashStatus("انحذف \(deleteDragCount)")
+            finishDragErase()
             deleteDragCount = 0
             return
         }
@@ -536,6 +704,18 @@ class KeyboardViewController: UIInputViewController {
             deleteTimer = nil
             deleteDragActive = true
             deleteDragCount = 0
+            // Snapshot the text before the cursor so the drag's erased
+            // suffix can land in the undo buffer when the drag ends
+            // (the strip's «تراجع» chip — iKey22's post-delete undo).
+            // Host-field mode only: in translate mode the deletes edit
+            // the local buffer, which carries no undo semantics.
+            dragSnapshot = translateMode ? nil
+                : (textDocumentProxy.documentContextBeforeInput ?? "")
+            // The dragged delete key turns soft gray, as in the videos.
+            if let key = gesture.view as? KeyButton {
+                key.restingColor = KBTheme.keyHi
+                key.backgroundColor = KBTheme.keyHi
+            }
         case .changed:
             // Drag LEFT: selection grows backwards from the cursor,
             // one character per ~16 pt; each crossed character is
@@ -552,12 +732,31 @@ class KeyboardViewController: UIInputViewController {
         case .ended, .cancelled:
             if deleteDragActive {
                 flashStatus("انحذف \(deleteDragCount)")
+                finishDragErase()
+            }
+            if let key = gesture.view as? KeyButton {
+                key.restingColor = KBTheme.keyFill
+                key.backgroundColor = KBTheme.keyFill
             }
             deleteDragActive = false
             deleteDragCount = 0
         default:
             break
         }
+    }
+
+    /// Ends a drag-erase: the erased suffix of the drag-start snapshot
+    /// becomes the undo buffer, flagged as drag-origin so the strip
+    /// chip re-inserts it at the cursor instead of replaying the whole
+    /// field the way delete-all undo does.
+    func finishDragErase() {
+        guard let snapshot = dragSnapshot else { return }
+        dragSnapshot = nil
+        guard deleteDragCount > 0 else { return }
+        let deleted = String(snapshot.suffix(deleteDragCount))
+        guard !deleted.isEmpty else { return }
+        undoFromDrag = true
+        undoBuffer = deleted
     }
 
     func performDelete() {
@@ -606,13 +805,13 @@ class KeyboardViewController: UIInputViewController {
     }
 
     func updateTranslateStrip() {
-        translatePill?.setTitle("← \(translateLanguages[translateTargetIndex].name)", for: .normal)
+        translatePill?.setTitle("← \(translateLanguages[translateTargetIndex].name) ⌄", for: .normal)
         if translateBuffer.isEmpty {
             translateInputLabel.text = "اكتب رسالتك هنا..."
             translateInputLabel.textColor = KBTheme.muted
         } else {
             translateInputLabel.text = translateBuffer
-            translateInputLabel.textColor = KBTheme.cold
+            translateInputLabel.textColor = KBTheme.ink
         }
     }
 

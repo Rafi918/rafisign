@@ -60,7 +60,7 @@ extension KeyboardViewController {
                       "🌹", "🌙", "☀️", "🌧️", "🍕", "🍔", "☕", "🍰",
                       "🇮🇶", "🤲", "😇", "🥰", "😋", "🤝", "👀", "🫡"]
         let scroll = UIScrollView()
-        scroll.backgroundColor = KBTheme.carbon
+        scroll.backgroundColor = KBTheme.bg
         let stack = panelStack()
         stack.spacing = 2
         for start in stride(from: 0, to: emojis.count, by: 8) {
@@ -147,7 +147,7 @@ extension KeyboardViewController {
             b.titleLabel?.numberOfLines = 2
             b.titleLabel?.textAlignment = .center
             b.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
-            b.setTitleColor(KBTheme.cold, for: .normal)
+            b.setTitleColor(KBTheme.ink, for: .normal)
             b.restingColor = KBTheme.funcFill
             b.backgroundColor = KBTheme.funcFill
             styleKey(b)
@@ -162,8 +162,8 @@ extension KeyboardViewController {
     private func buildClipboardPanel() {
         let container = UIView()
         let table = UITableView(frame: .zero, style: .plain)
-        table.backgroundColor = KBTheme.carbon
-        table.separatorColor = KBTheme.funcFill
+        table.backgroundColor = KBTheme.keyFill
+        table.separatorColor = KBTheme.divider
         table.dataSource = self
         table.delegate = self
         table.register(UITableViewCell.self, forCellReuseIdentifier: "clip")
@@ -275,7 +275,7 @@ extension KeyboardViewController {
         let b = KeyButton(type: .system)
         b.setTitle(title, for: .normal)
         b.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
-        b.setTitleColor(coral ? KBTheme.coral : KBTheme.cold, for: .normal)
+        b.setTitleColor(coral ? KBTheme.danger : KBTheme.ink, for: .normal)
         b.restingColor = KBTheme.funcFill
         b.backgroundColor = KBTheme.funcFill
         styleKey(b)
@@ -309,6 +309,7 @@ extension KeyboardViewController {
         guard hasFullAccess else { flashStatus("تحتاج الوصول الكامل للقص"); return }
         UIPasteboard.general.string = all
         ClipStore.addText(all)
+        undoFromDrag = false
         undoBuffer = all
         eraseField(parts: parts)
         flashStatus("انقص الكل ✅")
@@ -318,6 +319,7 @@ extension KeyboardViewController {
         let parts = fieldParts()
         let all = parts.before + parts.selected + parts.after
         guard !all.isEmpty else { flashStatus("الحقل فارغ"); return }
+        undoFromDrag = false
         undoBuffer = all
         eraseField(parts: parts)
         flashStatus("انحذف الكل — التراجع موجود")
@@ -332,6 +334,7 @@ extension KeyboardViewController {
         eraseField(parts: parts)
         textDocumentProxy.insertText(buffer)
         undoBuffer = nil
+        undoFromDrag = false
         flashStatus("رجع النص ✅")
     }
 
@@ -416,7 +419,7 @@ extension KeyboardViewController: UITableViewDataSource, UITableViewDelegate {
         if clip.isPinned { text = "📌 " + text }
         if clip.kind == "image" { text = "🖼 " + text }
         content.text = text
-        content.textProperties.color = clip.isSensitive ? KBTheme.coral : KBTheme.cold
+        content.textProperties.color = clip.isSensitive ? KBTheme.danger : KBTheme.ink
         content.textProperties.numberOfLines = 2
         content.textProperties.font = .systemFont(ofSize: 14)
         let df = DateFormatter()
@@ -428,7 +431,7 @@ extension KeyboardViewController: UITableViewDataSource, UITableViewDelegate {
         content.secondaryTextProperties.color = KBTheme.muted
         content.secondaryTextProperties.font = .systemFont(ofSize: 11)
         cell.contentConfiguration = content
-        cell.backgroundColor = KBTheme.carbon
+        cell.backgroundColor = KBTheme.keyFill
         return cell
     }
 
@@ -477,7 +480,7 @@ extension KeyboardViewController: UITableViewDataSource, UITableViewDelegate {
             self?.clipTable?.reloadData()
             done(true)
         }
-        pin.backgroundColor = UIColor(red: 0.788, green: 0.949, blue: 0.306, alpha: 1)
+        pin.backgroundColor = KBTheme.lavender
         return UISwipeActionsConfiguration(actions: [delete, pin])
     }
 }
