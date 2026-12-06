@@ -10,6 +10,15 @@
 //  rows with tinted action pills) and built ONLY from handlers
 //  that already exist:
 //
+//  2.6.1 (device-proven fixes, 2026-12-06): the featured art is
+//  a gradient + an icon/letter TILE (never a full-bleed icon or
+//  a giant glyph again); the catalog section renders only
+//  after its load cycle, from records floored by this build's
+//  bundled catalog (see resolvedEntries), with pills decided
+//  by the shared model verdict (`catalogAction()`); pill tints
+//  are vivid-floored. The floating tab bar is gone — LCTabView
+//  themes the one native bar instead.
+//
 //  - Status/renewal: `RafiSignStatusHeader`, embedded unchanged.
 //  - Guest launch: `LCAppModel.runApp()` — the same model entry
 //    the guest panel uses; no launch logic is re-implemented.
@@ -41,10 +50,11 @@ enum RafiSignPalette {
 }
 
 /// The dominant colour of an app icon, for the per-app tinted
-/// pills. CIAverageColor over the icon, saturation/brightness
-/// clamped into the band where white-on-translucent stays
-/// readable; any failure falls back to the clay accent. Cached
-/// per bundle ID — icons don't change under a running process.
+/// pills. CIAverageColor over the icon's CENTRE (its corners are
+/// dark or transparent and drag a whole-icon average into mud),
+/// then saturation/lightness FLOORS keep the tint vivid at pill
+/// size; any failure falls back to the clay accent. Cached per
+/// bundle ID — icons don't change under a running process.
 enum RafiSignIconTint {
     private static let cache = NSCache<NSString, UIColor>()
 
@@ -54,9 +64,15 @@ enum RafiSignIconTint {
         guard let icon = app.appInfo.iconIsDarkIcon(false),
               let cg = icon.cgImage else { return RafiSignPalette.clay }
         let ci = CIImage(cgImage: cg)
+        // 2.6.1: average the centre 60% of the icon. 2.6.0
+        // averaged the full extent, corners included, and the
+        // YouTube guest — a red glyph on a dark surround —
+        // averaged to a dark red-brown; its «افتح» pill rendered
+        // as dirt on the row (device-proven, 2026-12-06).
+        let extent = ci.extent.insetBy(dx: ci.extent.width * 0.2, dy: ci.extent.height * 0.2)
         guard let filter = CIFilter(name: "CIAverageColor",
                                     parameters: [kCIInputImageKey: ci,
-                                                 kCIInputExtentKey: CIVector(cgRect: ci.extent)]),
+                                                 kCIInputExtentKey: CIVector(cgRect: extent)]),
               let average = filter.outputImage else {
             return RafiSignPalette.clay
         }
@@ -69,8 +85,14 @@ enum RafiSignIconTint {
         // A near-grey icon averages to a muddy tint that reads as
         // dirt on the pill — the accent serves it better.
         guard sat > 0.12 else { return RafiSignPalette.clay }
-        let clamped = UIColor(hue: hue, saturation: min(max(sat, 0.45), 0.85),
-                              brightness: min(max(bri, 0.35), 0.62), alpha: 1)
+        // 2.6.1: vivid floors. A tint earns its place on the pill
+        // only if it reads as a COLOUR at pill size, on the dark
+        // card and the ivory one alike — saturation and lightness
+        // are floored (Zeus's per-app pills are vivid for the
+        // same reason), where 2.6.0's band still let dark icons
+        // land at brightness 0.35.
+        let clamped = UIColor(hue: hue, saturation: min(max(sat, 0.65), 0.90),
+                              brightness: min(max(bri, 0.58), 0.75), alpha: 1)
         cache.setObject(clamped, forKey: bundleID as NSString)
         return Color(clamped)
     }
@@ -80,6 +102,7 @@ struct RafiSignHomeView: View {
     @EnvironmentObject var sharedModel: SharedModel
     @Environment(\.colorScheme) private var colorScheme
     @State private var entries: [RafiSignCatalogEntry] = []
+    @State private var catalogLoaded = false
     @State private var featuredIndex = 0
 
     private var guests: [LCAppModel] { sharedModel.apps }
@@ -109,8 +132,11 @@ struct RafiSignHomeView: View {
 
                     RafiSignRealAppsSection()
 
+                    // 2.6.1: the section renders only once the
+                    // load cycle below has completed — never from
+                    // a half-loaded state (see catalogLoaded).
                     let fresh = freshCatalogEntries
-                    if !fresh.isEmpty {
+                    if catalogLoaded, !fresh.isEmpty {
                         sectionTitle("من الكتالوج")
                         VStack(spacing: 10) {
                             ForEach(fresh) { entry in
@@ -131,7 +157,52 @@ struct RafiSignHomeView: View {
             entries = RafiSignCatalog.entries()
             await RafiSignCatalog.refreshFromRemote()
             entries = RafiSignCatalog.entries()
+            // 2.6.1: only now may the catalog section render.
+            // In 2.6.0 the section painted from whatever state
+            // the first synchronous read produced, and on a
+            // device whose cached catalog generation is stranded
+            // by the stamp gate (see resolvedEntries) that state
+            // read as a wall of «مو متاح هسه».
+            catalogLoaded = true
         }
+    }
+
+    /// The records the catalog surfaces on this page render
+    /// from: the loaded entries, floored by the catalog bundled
+    /// in THIS build. `RafiSignCatalog.entries()` resolves
+    /// through a winner-take-all stamp gate (cache vs bundle vs
+    /// remote); a cached generation whose stamp outranks both
+    /// the bundle and the current remote file strands the
+    /// device on its records indefinitely — the remote file is
+    /// then rejected as "older" on every fetch, forever. In
+    /// the stranded generation Rafi's device carried
+    /// (2026-12-06), Erosion's record held no direct IPA while
+    /// the published catalog — and this build's own bundle —
+    /// carries it as installable; the row fell through every
+    /// availability branch to a blanket «مو متاح هسه». The
+    /// floor: where the bundled record for an entry is directly
+    /// installable and the loaded record is not, the bundled
+    /// record wins on this page. The loaded record otherwise
+    /// stands (it may be newer than the bundle), and
+    /// bundle-only entries append in bundle order.
+    private var resolvedEntries: [RafiSignCatalogEntry] {
+        let bundled = RafiSignCatalog.bundledEntries()
+        if bundled.isEmpty { return entries }
+        let bundledByID = Dictionary(bundled.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var seen = Set<String>()
+        var resolved: [RafiSignCatalogEntry] = []
+        for entry in entries {
+            seen.insert(entry.id)
+            if let floor = bundledByID[entry.id], floor.isDirectlyInstallable, !entry.isDirectlyInstallable {
+                resolved.append(floor)
+            } else {
+                resolved.append(entry)
+            }
+        }
+        for entry in bundled where !seen.contains(entry.id) {
+            resolved.append(entry)
+        }
+        return resolved
     }
 
     // MARK: Featured carousel (②③)
@@ -142,7 +213,7 @@ struct RafiSignHomeView: View {
     /// user actually opens.
     private var featuredGuests: [LCAppModel] { Array(guests.prefix(3)) }
     private var featuredCatalog: [RafiSignCatalogEntry] {
-        Array(entries.filter { $0.isDirectlyInstallable && !(($0.bundleID.map { installedBundleIDs.contains($0) }) ?? false) }.prefix(3))
+        Array(resolvedEntries.filter { $0.isDirectlyInstallable && !(($0.bundleID.map { installedBundleIDs.contains($0) }) ?? false) }.prefix(3))
     }
 
     @ViewBuilder
@@ -164,80 +235,111 @@ struct RafiSignHomeView: View {
         }
     }
 
-    /// ② the featured card: the app's own icon, blown up as the
-    /// art, over a dark info bar carrying icon + name + one-liner
-    /// + the filled «فتح» pill.
+    /// ② the featured card (2.6.1 redesign): a designed
+    /// surface, not the icon stretched across the card. 2.6.0
+    /// blew the guest's icon up full-bleed as the art — a
+    /// mostly-red icon became a giant blurry logo wall
+    /// (device-proven on the YouTube guest, 2026-12-06). Now:
+    /// the palm→clay gradient, the icon at a sane size inside
+    /// a rounded tile in the art area, and the same dark info
+    /// bar carrying icon + name + one-liner + the filled
+    /// «افتح» pill. No full-bleed icon anywhere in the carousel.
     private func featuredGuestCard(_ app: LCAppModel) -> some View {
         let icon = app.appInfo.iconIsDarkIcon(colorScheme == .dark)
-        return ZStack(alignment: .bottom) {
-            RafiSignPalette.palm
-            if let icon {
-                Image(uiImage: icon)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipped()
-                    .opacity(0.9)
+        return ZStack {
+            LinearGradient(colors: [RafiSignPalette.palm, RafiSignPalette.clay],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            VStack(spacing: 0) {
+                HStack {
+                    if let icon {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 22)
+                                .fill(Color.white.opacity(0.16))
+                            IconImageView(icon: icon)
+                                .frame(width: 74, height: 74)
+                        }
+                        .frame(width: 88, height: 88)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 18)
+                .frame(maxHeight: .infinity, alignment: .center)
+                HStack(spacing: 10) {
+                    if let icon {
+                        IconImageView(icon: icon).frame(width: 40, height: 40)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(app.appInfo.displayName() ?? "")
+                            .font(.headline).foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text(guestOneLiner(app))
+                            .font(.caption).foregroundStyle(.white.opacity(0.85))
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Button("افتح") {
+                        Task { try? await app.runApp() }
+                    }
+                    .font(.subheadline.bold())
+                    .padding(.horizontal, 18).padding(.vertical, 8)
+                    .background(RafiSignPalette.palm)
+                    .foregroundStyle(.white)
+                    .clipShape(Capsule())
+                }
+                .padding(12)
+                .background(Color.black.opacity(0.55))
             }
-            LinearGradient(colors: [.clear, .black.opacity(0.35)], startPoint: .center, endPoint: .bottom)
-            HStack(spacing: 10) {
-                if let icon {
-                    IconImageView(icon: icon).frame(width: 40, height: 40)
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(app.appInfo.displayName() ?? "")
-                        .font(.headline).foregroundStyle(.white)
-                        .lineLimit(1)
-                    Text(guestOneLiner(app))
-                        .font(.caption).foregroundStyle(.white.opacity(0.85))
-                        .lineLimit(1)
-                }
-                Spacer()
-                Button("افتح") {
-                    Task { try? await app.runApp() }
-                }
-                .font(.subheadline.bold())
-                .padding(.horizontal, 18).padding(.vertical, 8)
-                .background(RafiSignPalette.palm)
-                .foregroundStyle(.white)
-                .clipShape(Capsule())
-            }
-            .padding(12)
-            .background(Color.black.opacity(0.55))
         }
         .clipShape(RoundedRectangle(cornerRadius: 20))
     }
 
+    /// The catalog featured card, same design language as the
+    /// guest card (2.6.1): gradient + a rounded tile in the art
+    /// area + the dark info bar. Catalog entries carry no icon
+    /// asset, so the tile holds the entry's first letter at a
+    /// sane size — 2.6.0 rendered that letter at 120pt as a
+    /// translucent watermark glyph smeared across the card
+    /// (the giant «و» on the Watusi card, device-proven).
     private func featuredCatalogCard(_ entry: RafiSignCatalogEntry) -> some View {
-        ZStack(alignment: .bottom) {
+        ZStack {
             LinearGradient(colors: [RafiSignPalette.palm, RafiSignPalette.clay],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
-            Text(String(entry.nameAr.prefix(1)))
-                .font(.system(size: 120, weight: .bold))
-                .foregroundStyle(.white.opacity(0.22))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                .padding(.trailing, 18)
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(entry.nameAr)
-                        .font(.headline).foregroundStyle(.white)
-                        .lineLimit(1)
-                    Text(entry.descAr.isEmpty ? "من كتالوج رافي" : entry.descAr)
-                        .font(.caption).foregroundStyle(.white.opacity(0.85))
-                        .lineLimit(1)
+            VStack(spacing: 0) {
+                HStack {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 22)
+                            .fill(Color.white.opacity(0.16))
+                        Text(String(entry.nameAr.prefix(1)))
+                            .font(.system(size: 38, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                    .frame(width: 88, height: 88)
+                    Spacer()
                 }
-                Spacer()
-                if let urlString = entry.ipaURL, let url = URL(string: urlString) {
-                    Button("احصل") { installFromCatalog(entry, url: url) }
-                        .font(.subheadline.bold())
-                        .padding(.horizontal, 18).padding(.vertical, 8)
-                        .background(RafiSignPalette.clay)
-                        .foregroundStyle(.white)
-                        .clipShape(Capsule())
+                .padding(.horizontal, 18)
+                .frame(maxHeight: .infinity, alignment: .center)
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(entry.nameAr)
+                            .font(.headline).foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text(entry.descAr.isEmpty ? "من كتالوج رافي" : entry.descAr)
+                            .font(.caption).foregroundStyle(.white.opacity(0.85))
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    if let urlString = entry.ipaURL, let url = URL(string: urlString) {
+                        Button("احصل") { installFromCatalog(entry, url: url) }
+                            .font(.subheadline.bold())
+                            .padding(.horizontal, 18).padding(.vertical, 8)
+                            .background(RafiSignPalette.clay)
+                            .foregroundStyle(.white)
+                            .clipShape(Capsule())
+                    }
                 }
+                .padding(12)
+                .background(Color.black.opacity(0.55))
             }
-            .padding(12)
-            .background(Color.black.opacity(0.55))
         }
         .clipShape(RoundedRectangle(cornerRadius: 20))
     }
@@ -284,9 +386,9 @@ struct RafiSignHomeView: View {
     /// «تطبيقاتك» above; an update for one of them surfaces here
     /// as «حدّث» through the same offer math the catalog tab uses).
     private var freshCatalogEntries: [RafiSignCatalogEntry] {
-        entries.filter { entry in
+        resolvedEntries.filter { entry in
             if let id = entry.bundleID, installedBundleIDs.contains(id) {
-                return updateOffer(for: entry) != nil
+                return entry.updateOffer() != nil
             }
             return true
         }
@@ -326,9 +428,16 @@ struct RafiSignHomeView: View {
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
+    /// The pill renders the SHARED verdict —
+    /// `RafiSignCatalogEntry.catalogAction()`, the catalog
+    /// tab's own branch table living in the model — so this
+    /// feed and the catalog tab can never disagree about the
+    /// same record. 2.6.0 kept a private copy of the table
+    /// here; the copy is gone.
     @ViewBuilder
     private func catalogPill(_ entry: RafiSignCatalogEntry) -> some View {
-        if let offer = updateOffer(for: entry) {
+        switch entry.catalogAction() {
+        case .update(let offer):
             Button("حدّث") {
                 RafiSignUpdates.installOffer(offer, apps: sharedModel.apps + sharedModel.hiddenApps)
             }
@@ -337,39 +446,26 @@ struct RafiSignHomeView: View {
             .background(RafiSignPalette.clay.opacity(0.18))
             .foregroundStyle(RafiSignPalette.clay)
             .clipShape(Capsule())
-        } else if entry.isDirectlyInstallable, let urlString = entry.ipaURL, let url = URL(string: urlString) {
+        case .install(let url):
             Button("احصل") { installFromCatalog(entry, url: url) }
                 .font(.subheadline.bold())
                 .padding(.horizontal, 16).padding(.vertical, 7)
                 .background(RafiSignPalette.clay.opacity(0.18))
                 .foregroundStyle(RafiSignPalette.clay)
                 .clipShape(Capsule())
-        } else if entry.distribution == "ipa" && entry.isBlockedGuest {
+        case .blockedGuest:
             Text("ما ينفتح داخل رافي ساين")
                 .font(.caption2).foregroundStyle(.secondary)
-        } else if entry.distribution == "source-json" {
+        case .fromSource:
             Text("من مصدره")
                 .font(.caption2).foregroundStyle(.secondary)
-        } else if entry.distribution == "build-required" {
+        case .buildRequired:
             Text("يحتاج بناء خاص")
                 .font(.caption2).foregroundStyle(.secondary)
-        } else {
+        case .unavailable:
             Text("مو متاح هسه")
                 .font(.caption2).foregroundStyle(.secondary)
         }
-    }
-
-    /// The same offer construction as the catalog tab's (same
-    /// record, same version comparison) so the two faces can never
-    /// disagree about an update.
-    private func updateOffer(for entry: RafiSignCatalogEntry) -> RafiSignUpdateOffer? {
-        guard let bundleID = entry.bundleID, entry.isDirectlyInstallable,
-              let record = RafiSignGuestSources.record(for: bundleID), record.kind == .catalog,
-              RafiSignUpdates.version(entry.version, isNewerThan: record.installedVersion),
-              let urlString = entry.ipaURL, let url = URL(string: urlString) else { return nil }
-        return RafiSignUpdateOffer(bundleID: bundleID, name: entry.nameAr,
-                                   fromVersion: record.installedVersion, toVersion: entry.version,
-                                   downloadURL: url, kind: .catalog, catalogEntryID: entry.id)
     }
 
     /// The catalog tab's install route, verbatim — one flow, two
@@ -406,77 +502,11 @@ struct RafiSignHomeView: View {
     }
 }
 
-// MARK: - ⑤ the floating tab bar (Friends Mode chrome)
-
-/// Zeus's floating pill bar, in our palette: a capsule floating
-/// over the content, the selected tab filled palm with its label
-/// showing. It binds the SAME `sharedModel.selectedTab` the
-/// system bar binds — chrome only; LCTabView hides the system bar
-/// in Friends Mode and shows this instead. Advanced Mode never
-/// sees it.
-struct RafiSignFloatingTabBar: View {
-    @EnvironmentObject var sharedModel: SharedModel
-
-    private struct Item {
-        let tab: LCTabIdentifier
-        let title: String
-        let icon: String
-    }
-
-    private var items: [Item] {
-        var list: [Item] = [
-            Item(tab: .home, title: "الرئيسية", icon: "house.fill"),
-            Item(tab: .apps, title: "التطبيقات", icon: "square.stack.3d.up.fill"),
-        ]
-        if DataManager.shared.model.multiLCStatus != 2 {
-            list.append(Item(tab: .sources, title: "المصادر", icon: "books.vertical"))
-        }
-        list.append(Item(tab: .catalog, title: "الكتالوج", icon: "bag.fill"))
-        list.append(Item(tab: .settings, title: "الإعدادات", icon: "gearshape.fill"))
-        return list
-    }
-
-    var body: some View {
-        HStack(spacing: 4) {
-            ForEach(items, id: \.tab) { item in
-                let selected = sharedModel.selectedTab == item.tab
-                Button {
-                    sharedModel.selectedTab = item.tab
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: item.icon)
-                        if selected {
-                            Text(item.title).font(.subheadline.bold()).lineLimit(1)
-                        }
-                    }
-                    .padding(.horizontal, selected ? 14 : 11)
-                    .padding(.vertical, 9)
-                    .background(selected ? RafiSignPalette.palm : Color.clear)
-                    .foregroundStyle(selected ? .white : .primary)
-                    .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(6)
-        .background(.ultraThinMaterial)
-        .clipShape(Capsule())
-        .shadow(color: .black.opacity(0.20), radius: 14, y: 5)
-    }
-}
-
-extension View {
-    /// Hides the system tab bar when `hidden` — the Friends Mode
-    /// floating bar's other half (LCTabView). The toolbar API is
-    /// iOS 16+ and this module builds for iOS 15, so the hide is
-    /// availability-gated; LCTabView shows the floating bar only
-    /// where this gate can fire, so the two never stack.
-    @ViewBuilder
-    func rafiSignTabBarHidden(_ hidden: Bool) -> some View {
-        if hidden, #available(iOS 16.0, *) {
-            self.toolbar(.hidden, for: .tabBar)
-        } else {
-            self
-        }
-    }
-}
+// MARK: - ⑤ Friends Mode chrome (2.6.1)
+//
+// 2.6.0's floating capsule tab bar lived here, with the
+// `rafiSignTabBarHidden` toolbar modifier that was supposed to
+// hide the system bar in its favour. The hide never fired
+// (see LCTabView), the device showed both bars, and 2.6.1
+// removed the pair: the native tab bar is the only bar, palm-
+// tinted in Friends Mode. Nothing of the floating bar remains.

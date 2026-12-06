@@ -99,6 +99,55 @@ struct RafiSignCatalogEntry: Identifiable {
     var isHeavy: Bool { weight == "heavy" }
 }
 
+/// What a catalog row offers — decided ONCE, here in the model,
+/// so every surface that renders an entry (the catalog tab's
+/// action row, the home feed's pill) reaches the same verdict
+/// from the same record. 2.6.0's home view carried its own copy
+/// of the branch table; the copies agreed on paper, but a
+/// verdict this visible must have exactly one home.
+enum RafiSignCatalogAction {
+    case update(RafiSignUpdateOffer)
+    case install(URL)
+    case blockedGuest
+    case fromSource
+    case buildRequired
+    case unavailable
+}
+
+extension RafiSignCatalogEntry {
+    /// The update offer for an installed catalog guest, built
+    /// exactly as RafiSignUpdates.checkForOffers builds it (same
+    /// record, same version comparison) so no surface can
+    /// disagree with the offers engine about an update.
+    func updateOffer() -> RafiSignUpdateOffer? {
+        guard isDirectlyInstallable, let bundleID,
+              let record = RafiSignGuestSources.record(for: bundleID), record.kind == .catalog,
+              RafiSignUpdates.version(version, isNewerThan: record.installedVersion),
+              let urlString = ipaURL, let url = URL(string: urlString) else { return nil }
+        return RafiSignUpdateOffer(bundleID: bundleID, name: nameAr,
+                                   fromVersion: record.installedVersion, toVersion: version,
+                                   downloadURL: url, kind: .catalog, catalogEntryID: id)
+    }
+
+    /// The catalog tab's action-row branch table, verbatim:
+    /// update → direct install → the one hard refusal (a
+    /// `blocked` verdict the generator recorded deliberately) →
+    /// source-json → build-required → unavailable. The final
+    /// case is reachable only by a record with no direct IPA
+    /// and no recognised distribution — never by a record that
+    /// carries an installable IPA.
+    func catalogAction() -> RafiSignCatalogAction {
+        if let offer = updateOffer() { return .update(offer) }
+        if isDirectlyInstallable, let urlString = ipaURL, let url = URL(string: urlString) {
+            return .install(url)
+        }
+        if distribution == "ipa" && isBlockedGuest { return .blockedGuest }
+        if distribution == "source-json" { return .fromSource }
+        if distribution == "build-required" { return .buildRequired }
+        return .unavailable
+    }
+}
+
 struct RafiSignAnnouncement: Identifiable {
     var id: String
     var titleAr: String
@@ -252,6 +301,22 @@ enum RafiSignCatalog {
 
     static func entries() -> [RafiSignCatalogEntry] {
         guard let dict = loadJSON("catalog", cacheName: "catalog-cache.json"),
+              let raw = dict["entries"] as? [[String: Any]] else { return [] }
+        return raw.compactMap(RafiSignCatalogEntry.init(dict:))
+    }
+
+    /// The catalog bundled in THIS build, read directly — no
+    /// cache, no stamp gate. The home feed (2.6.1) uses it as a
+    /// floor of truth: `entries()` resolves through the
+    /// winner-take-all stamp gate in loadJSON, and a cached
+    /// generation whose stamp outranks both this bundle and the
+    /// remote file can strand the device on stale records
+    /// indefinitely (the fetched file is then rejected as
+    /// "older" forever). Whatever this build itself carries as
+    /// installable must never render as less available than
+    /// that on the app's own front door.
+    static func bundledEntries() -> [RafiSignCatalogEntry] {
+        guard let dict = loadBundledCatalog(),
               let raw = dict["entries"] as? [[String: Any]] else { return [] }
         return raw.compactMap(RafiSignCatalogEntry.init(dict:))
     }

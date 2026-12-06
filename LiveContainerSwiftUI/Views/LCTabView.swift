@@ -154,27 +154,25 @@ struct LCTabView: View {
         .onOpenURL { url in
             dispatchURL(url: url)
         }
-        // RafiSign 2.6.0 (Zeus take ⑫⑤): Friends Mode chrome — the
-        // system tab bar is hidden and the floating pill bar takes
-        // its place, bound to the same selection. The bottom inset
-        // keeps scrollable content clear of the floating bar.
-        // Advanced Mode: neither modifier changes anything.
-        .rafiSignTabBarHidden(RafiSignMode.friendsModeEnabled)
-        .overlay(alignment: .bottom) {
-            // iOS 16+ only: below that the system bar cannot be
-            // hidden (see rafiSignTabBarHidden), so the floating
-            // bar stays away and Friends Mode keeps today's chrome.
-            if RafiSignMode.friendsModeEnabled, #available(iOS 16.0, *) {
-                RafiSignFloatingTabBar()
-                    .padding(.horizontal, 22)
-                    .padding(.bottom, 4)
-            }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if RafiSignMode.friendsModeEnabled, #available(iOS 16.0, *) {
-                Color.clear.frame(height: 60)
-            }
-        }
+        // RafiSign 2.6.1: Friends Mode chrome. 2.6.0 shipped a
+        // floating capsule bar and hid the system bar via
+        // `.toolbar(.hidden, for: .tabBar)` chained onto the
+        // TabView itself. That modifier's contract resolves the
+        // visibility preference from a view INSIDE a tab's
+        // hierarchy; applied to the TabView from outside it is
+        // part of no tab's hierarchy and did nothing —
+        // device-proven on iOS 27.2.1 (iPhone 12 Pro Max), where
+        // both bars rendered stacked. Re-placing the hide inside
+        // every tab root was rejected: three roots are upstream
+        // views with their own navigation stacks, each a fresh
+        // surface for the bar to resurface from. The floating
+        // bar is therefore gone entirely, and the native bar —
+        // the only bar — takes the palm tint below.
+        // RafiSign 2.6.1: ONE bar — the system's own, themed
+        // (see the note above). The floating capsule bar and its
+        // hide/inset machinery are gone; the native bar's
+        // selected item takes the palm tint in Friends Mode.
+        .tint(RafiSignMode.friendsModeEnabled ? RafiSignPalette.palm : nil)
     }
     
     func dispatchURL(url: URL) {
