@@ -435,17 +435,25 @@ extension KeyboardViewController: UITableViewDataSource, UITableViewDelegate {
         return cell
     }
 
+    /// Inserts a text clip into the host field — raw, exactly as
+    /// stored, or run through the shared cleaning pipeline
+    /// («لصق منظّف»: URL de-tracked, phone compacted, code extracted).
+    private func insertClip(_ clip: ClipRecord, cleaned: Bool) {
+        guard clip.kind == "text" else { return }
+        if let text = ClipStore.text(for: clip) {
+            textDocumentProxy.insertText(cleaned ? TextCleaner.clean(text).text : text)
+            flashStatus(cleaned ? "انلصق منظّف ✅" : "انلصق ✅")
+            showPanel(.letters)
+        } else {
+            flashStatus("تعذّر فك التشفير")
+        }
+    }
+
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         let clip = clips[indexPath.row]
         if clip.kind == "text" {
-            if let text = ClipStore.text(for: clip) {
-                textDocumentProxy.insertText(text)
-                flashStatus("انلصق ✅")
-                showPanel(.letters)
-            } else {
-                flashStatus("تعذّر فك التشفير")
-            }
+            insertClip(clip, cleaned: false)
         } else {
             // Images cannot go through the proxy — hand the image back
             // to the pasteboard for a normal paste in the host field.
@@ -457,6 +465,46 @@ extension KeyboardViewController: UITableViewDataSource, UITableViewDelegate {
             }
             UIPasteboard.general.image = image
             flashStatus("انسخت الصورة — الصقها من الحقل")
+        }
+    }
+
+    /// Long-press menu on a clip: raw paste stays one tap away
+    /// (the row tap itself), and text clips gain «لصق منظّف» — the
+    /// same TextCleaner pipeline the smart-paste chip uses.
+    func tableView(_ tableView: UITableView,
+                   contextMenuConfigurationForRowAt indexPath: IndexPath,
+                   point: CGPoint) -> UIContextMenuConfiguration? {
+        let clip = clips[indexPath.row]
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) {
+            [weak self] _ in
+            guard let self else { return nil }
+            var actions: [UIAction] = []
+            if clip.kind == "text" {
+                actions.append(UIAction(title: "لصق",
+                                        image: UIImage(systemName: "doc.on.clipboard")) { _ in
+                    self.insertClip(clip, cleaned: false)
+                })
+                actions.append(UIAction(title: "لصق منظّف",
+                                        image: UIImage(systemName: "sparkles")) { _ in
+                    self.insertClip(clip, cleaned: true)
+                })
+            }
+            actions.append(UIAction(title: clip.isPinned ? "إلغاء التثبيت" : "تثبيت",
+                                    image: UIImage(systemName: clip.isPinned ? "pin.slash" : "pin")) { _ in
+                ClipStore.setPinned(id: clip.id, pinned: !clip.isPinned)
+                self.clips = ClipStore.allClips()
+                self.clipTable?.reloadData()
+                self.refreshClipboardMessage()
+            })
+            actions.append(UIAction(title: "حذف",
+                                    image: UIImage(systemName: "trash"),
+                                    attributes: .destructive) { _ in
+                ClipStore.delete(id: clip.id)
+                self.clips = ClipStore.allClips()
+                self.clipTable?.reloadData()
+                self.refreshClipboardMessage()
+            })
+            return UIMenu(title: "", children: actions)
         }
     }
 

@@ -163,6 +163,16 @@ struct ClipboardView: View {
                 } label: {
                     Label("نسخ", systemImage: "doc.on.doc")
                 }
+                Button {
+                    // «نسخ منظّف» — the shared TextCleaner pipeline
+                    // (same one the keyboard's smart paste uses):
+                    // the cleaned form lands on the pasteboard.
+                    if let text = ClipStore.text(for: clip) {
+                        UIPasteboard.general.string = TextCleaner.clean(text).text
+                    }
+                } label: {
+                    Label("نسخ منظّف", systemImage: "sparkles")
+                }
             }
             Button {
                 ClipStore.setPinned(id: clip.id, pinned: !clip.isPinned)

@@ -56,7 +56,12 @@ final class KeyButton: UIButton {
     override var isHighlighted: Bool {
         didSet {
             if circleHighlight {
+                // Instant, like stock: the circle tracks the finger
+                // on touch-DOWN with no implicit layer animation.
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
                 circleLayer.opacity = isHighlighted ? 1 : 0
+                CATransaction.commit()
             } else {
                 backgroundColor = isHighlighted ? highlightColor : restingColor
             }
@@ -74,6 +79,13 @@ final class KeyButton: UIButton {
         let rect = CGRect(x: (bounds.width - d) / 2, y: (bounds.height - d) / 2,
                           width: d, height: d)
         circleLayer.path = UIBezierPath(ovalIn: rect).cgPath
+        // Cheap shadows (smoothness law): an explicit shadow path
+        // keeps the board's 30+ key shadows off the offscreen-blur
+        // path, so panel swaps and scrolls stay at stock frame rate.
+        if bounds.width > 0, bounds.height > 0 {
+            layer.shadowPath = UIBezierPath(roundedRect: bounds,
+                                            cornerRadius: layer.cornerRadius).cgPath
+        }
     }
 }
 
@@ -98,6 +110,12 @@ class KeyboardViewController: UIInputViewController {
     /// «تراجع» chip exactly as iKey22 offers it after a drag-delete.
     var dragSnapshot: String?
     var clips: [ClipRecord] = []
+
+    // Smart paste chip (اللصق الذكي) — strip overlay state.
+    var pasteChip: UIButton!
+    var pasteChipAvailable = false
+    var pasteChipKnown = false
+    var lastPasteChangeCount = -1
 
     let translateLanguages: [(name: String, code: String)] = [
         ("الإنجليزي", "en"), ("الأوردو", "ur"), ("الهندية", "hi"),
@@ -187,6 +205,14 @@ class KeyboardViewController: UIInputViewController {
             clips = ClipStore.allClips()
             clipTable?.reloadData()
         }
+        refreshSmartPasteChip()
+    }
+
+    override func textDidChange(_ textInput: UITextInput?) {
+        super.textDidChange(textInput)
+        // Gated on the pasteboard's changeCount inside — while the
+        // pasteboard sits still this costs one integer comparison.
+        refreshSmartPasteChip()
     }
 
     // MARK: Root construction
@@ -280,6 +306,41 @@ class KeyboardViewController: UIInputViewController {
         normalStrip.addArrangedSubview(services)
         slotA.widthAnchor.constraint(equalTo: statusLabel.widthAnchor).isActive = true
         slotB.widthAnchor.constraint(equalTo: statusLabel.widthAnchor).isActive = true
+
+        // Smart-paste chip («اللصق الذكي»): floats over the centre
+        // slot exactly where iKey22 puts its paste chip. Deliberately
+        // NOT an arranged subview — showing or hiding it never moves
+        // a single arranged view, so the strip layout never thrashes.
+        // The status label keeps priority: any flash, and the
+        // drag-erase counter, cover the chip (updatePasteChipVisibility).
+        let chip = UIButton(type: .system)
+        var chipConfig = UIButton.Configuration.plain()
+        chipConfig.imagePadding = 5
+        chipConfig.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10,
+                                                           bottom: 4, trailing: 10)
+        chipConfig.titleTextAttributesTransformer =
+            UIConfigurationTextAttributesTransformer { incoming in
+                var out = incoming
+                out.font = .systemFont(ofSize: 14, weight: .medium)
+                out.foregroundColor = KBTheme.ink
+                return out
+            }
+        chip.configuration = chipConfig
+        chip.tintColor = KBTheme.ink
+        chip.backgroundColor = KBTheme.keyFill
+        chip.layer.cornerRadius = 10
+        chip.layer.borderWidth = 0.5
+        chip.layer.borderColor = KBTheme.divider.cgColor
+        chip.isHidden = true
+        chip.addTarget(self, action: #selector(smartPasteTapped), for: .touchUpInside)
+        chip.translatesAutoresizingMaskIntoConstraints = false
+        normalStrip.addSubview(chip)
+        NSLayoutConstraint.activate([
+            chip.centerXAnchor.constraint(equalTo: statusLabel.centerXAnchor),
+            chip.centerYAnchor.constraint(equalTo: normalStrip.centerYAnchor),
+            chip.heightAnchor.constraint(equalToConstant: 30),
+        ])
+        pasteChip = chip
     }
 
     /// The strip's «تراجع» chip mirrors the undo buffer (iKey22 shows
@@ -641,7 +702,7 @@ class KeyboardViewController: UIInputViewController {
         textDocumentProxy.insertText(text)
         if shiftState == 1 {
             shiftState = 0
-            buildLettersPanel()
+            refreshLetterTitles()
             lettersStack.isHidden = currentPanel != .letters
         }
     }
@@ -649,8 +710,36 @@ class KeyboardViewController: UIInputViewController {
     func tapShift() {
         // Tap = next letter capital; second tap = caps lock; third = off.
         shiftState = (shiftState + 1) % 3
-        buildLettersPanel()
+        refreshLetterTitles()
         lettersStack.isHidden = currentPanel != .letters
+    }
+
+    /// Shift changes used to rebuild the whole letters panel on every
+    /// capital letter — dozens of fresh buttons per keystroke, a
+    /// visible hitch against the stock keyboard's instant case flip.
+    /// The key actions carry the RAW letter (insertKey applies the
+    /// case itself), so a shift change only needs the TITLES flipped
+    /// in place, plus the shift key's own glyph and active fill.
+    /// Letter glyphs stay plain system font, exactly like stock.
+    func refreshLetterTitles() {
+        func walk(_ view: UIView) {
+            for sub in view.subviews {
+                if let button = sub as? KeyButton,
+                   let title = button.title(for: .normal) {
+                    if title == "⇧" || title == "⇪" {
+                        button.setTitle(shiftState == 0 ? "⇧" : "⇪", for: .normal)
+                        let fill = shiftState > 0 ? KBTheme.lavenderSoft : KBTheme.funcFill
+                        button.restingColor = fill
+                        button.backgroundColor = fill
+                    } else if title.count == 1, let ch = title.first,
+                              ch.isASCII, ch.isLetter {
+                        button.setTitle(displayChar(String(ch).lowercased()), for: .normal)
+                    }
+                }
+                walk(sub)
+            }
+        }
+        if let stack = lettersStack { walk(stack) }
     }
 
     func toggleLanguage() {
@@ -689,6 +778,7 @@ class KeyboardViewController: UIInputViewController {
             flashStatus("انحذف \(deleteDragCount)")
             finishDragErase()
             deleteDragCount = 0
+            updatePasteChipVisibility()
             return
         }
         // A plain tap (the hold-repeat never started) deletes one char.
@@ -704,6 +794,7 @@ class KeyboardViewController: UIInputViewController {
             deleteTimer = nil
             deleteDragActive = true
             deleteDragCount = 0
+            updatePasteChipVisibility()   // the drag counter owns the strip now
             // Snapshot the text before the cursor so the drag's erased
             // suffix can land in the undo buffer when the drag ends
             // (the strip's «تراجع» chip — iKey22's post-delete undo).
@@ -740,6 +831,7 @@ class KeyboardViewController: UIInputViewController {
             }
             deleteDragActive = false
             deleteDragCount = 0
+            updatePasteChipVisibility()
         default:
             break
         }
@@ -789,6 +881,7 @@ class KeyboardViewController: UIInputViewController {
         normalStrip.isHidden = true
         translateStrip.isHidden = false
         updateTranslateStrip()
+        updatePasteChipVisibility()
         showPanel(.letters)
         flashStatus("ترجمة وأنت تكتب — المحرك بالمرحلة الجاية")
     }
@@ -802,6 +895,7 @@ class KeyboardViewController: UIInputViewController {
             textDocumentProxy.insertText(translateBuffer)
             translateBuffer = ""
         }
+        refreshSmartPasteChip()
     }
 
     func updateTranslateStrip() {
@@ -820,10 +914,104 @@ class KeyboardViewController: UIInputViewController {
     var statusClearWork: DispatchWorkItem?
     func flashStatus(_ text: String) {
         statusLabel?.text = text
+        updatePasteChipVisibility()   // a flash covers the paste chip
         statusClearWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.statusLabel?.text = nil }
+        let work = DispatchWorkItem { [weak self] in
+            self?.statusLabel?.text = nil
+            self?.updatePasteChipVisibility()
+        }
         statusClearWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work)
+    }
+
+    // MARK: Smart paste (اللصق الذكي)
+
+    /// Re-checks the system pasteboard for the strip's paste chip.
+    /// Privacy discipline (the feature's law): this NEVER reads
+    /// pasteboard content — `hasStrings`, `changeCount` and
+    /// `detectPatterns` are metadata only and never raise the iOS
+    /// paste banner. Content is read exactly once, inside
+    /// smartPasteTapped(), on the user's own tap. The changeCount
+    /// gate keeps the per-keystroke re-checks at one integer
+    /// comparison while the pasteboard sits still.
+    func refreshSmartPasteChip() {
+        if translateMode {
+            updatePasteChipVisibility()
+            return
+        }
+        guard hasFullAccess else {
+            pasteChipAvailable = false
+            updatePasteChipVisibility()
+            return
+        }
+        let pb = UIPasteboard.general
+        let count = pb.changeCount
+        guard pb.hasStrings else {
+            pasteChipAvailable = false
+            pasteChipKnown = true
+            lastPasteChangeCount = count
+            updatePasteChipVisibility()
+            return
+        }
+        if count == lastPasteChangeCount, pasteChipKnown {
+            updatePasteChipVisibility()
+            return
+        }
+        lastPasteChangeCount = count
+        pb.detectPatterns(for: [.probableWebURL, .number]) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self,
+                      UIPasteboard.general.changeCount == count else { return }
+                if case .success(let patterns) = result,
+                   patterns.contains(.probableWebURL) {
+                    self.setPasteChip(title: "لصق الرابط", symbol: "link")
+                } else if case .success(let patterns) = result,
+                          patterns.contains(.number) {
+                    self.setPasteChip(title: "لصق الرقم", symbol: "phone.fill")
+                } else {
+                    // Any other text — including a message carrying a
+                    // verification code, exactly as the ad labels it.
+                    self.setPasteChip(title: "لصق المنسوخ", symbol: "doc.on.clipboard")
+                }
+                self.pasteChipAvailable = true
+                self.pasteChipKnown = true
+                self.updatePasteChipVisibility()
+            }
+        }
+    }
+
+    private func setPasteChip(title: String, symbol: String) {
+        pasteChip.setTitle(title, for: .normal)
+        pasteChip.setImage(UIImage(systemName: symbol,
+                                   withConfiguration: UIImage.SymbolConfiguration(pointSize: 13)),
+                           for: .normal)
+    }
+
+    /// The chip yields to the drag-erase counter and to status
+    /// flashes: it floats only over a quiet, empty centre slot.
+    func updatePasteChipVisibility() {
+        let quiet = (statusLabel?.text ?? "").isEmpty
+            && !deleteDragActive && !translateMode
+        pasteChip?.isHidden = !(pasteChipAvailable && quiet)
+    }
+
+    @objc func smartPasteTapped() {
+        // The one sanctioned content read: the user tapped the chip.
+        guard hasFullAccess,
+              let raw = UIPasteboard.general.string,
+              !raw.isEmpty else { return }
+        let result = TextCleaner.clean(raw)
+        textDocumentProxy.insertText(result.text)
+        switch result.kind {
+        case .url:
+            flashStatus(result.changed ? "انلصق الرابط نظيف ✅" : "انلصق الرابط ✅")
+        case .phone:
+            flashStatus("انلصق الرقم ✅")
+        case .code:
+            flashStatus("انلصق الرمز ✅")
+        case .text:
+            flashStatus("انلصق ✅")
+        }
     }
 }
 
