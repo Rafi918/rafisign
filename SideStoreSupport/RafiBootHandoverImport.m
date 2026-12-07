@@ -48,8 +48,15 @@
 
 static NSString *const kReceiptKey = @"RafiBootHandoverImported.v1";
 static NSString *const kTombstoneKey = @"RafiBootHandoverFailed.v1";
+static NSString *const kSkippedKey = @"RafiBootHandoverSkipped.v1";
 static NSString *const kKeychainService = @"com.SideStore.SideStore";
 static const NSTimeInterval kSeedTTL = 24 * 3600;
+/// ALTTeamType as stored by WriteTeamAndAccount for a free team
+/// (free = 1, paid = 2, else 0 — the mapping at the write site).
+/// 2.6.3's validation and self-heal compare the committed store
+/// against THIS value: the exact value the import itself writes for
+/// the only seed type it now accepts.
+static const int16_t kFreeTeamTypeValue = 1;
 
 static void HandoverLog(NSString *message) {
     NSLog(@"[RafiSign handover] %@", message);
@@ -127,6 +134,29 @@ static NSData *KeychainGetData(NSString *key, OSStatus *outStatus) {
 static NSString *KeychainGetString(NSString *key) {
     NSData *data = KeychainGetData(key, NULL);
     return data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+}
+
+/// 2.6.3: removal used ONLY by the import rollback and the self-heal
+/// — never on a session the import did not itself plant (both callers
+/// are gated on that proof: a just-completed import into a guest
+/// Gate A proved empty, or a standing import receipt).
+static void KeychainDeleteItem(NSString *key) {
+    NSDictionary *query = @{
+        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService: kKeychainService,
+        (__bridge id)kSecAttrAccount: key,
+        (__bridge id)kSecAttrSynchronizable: (__bridge id)kSecAttrSynchronizableAny,
+    };
+    SecItemDelete((__bridge CFDictionaryRef)query);
+}
+
+/// Removes every keychain item an import plants (session + cert).
+static void ClearImportedKeychainItems(void) {
+    KeychainDeleteItem(@"appleIDEmailAddress");
+    KeychainDeleteItem(@"appleIDAdsid");
+    KeychainDeleteItem(@"appleIDXcodeToken");
+    KeychainDeleteItem(@"signingCertificate");
+    KeychainDeleteItem(@"signingCertificatePassword");
 }
 
 #pragma mark - CoreData team/account write
@@ -350,7 +380,11 @@ static NSString *WriteTeamAndAccount(NSDictionary *seed, NSString **outDetail) {
 /// M3: reads back what WriteTeamAndAccount wrote, in a FRESH context
 /// over the committed store, so a half-written import cannot earn a
 /// receipt on the strength of its own in-memory objects.
-static BOOL VerifyTeamAndAccount(NSString *teamID, NSString *email) {
+/// 2.6.3: the read-back also compares the committed Team.type
+/// against the type the import meant to write (expectedType) — the
+/// -1 poison was a committed row whose type did not resolve as the
+/// free developer type, and existence alone never caught it.
+static BOOL VerifyTeamAndAccount(NSString *teamID, NSString *email, int16_t expectedType) {
     NSString *openFailure = nil;
     NSString *openDetail = nil;
     NSPersistentContainer *container = OpenStoreContainer(&openFailure, &openDetail);
@@ -366,9 +400,103 @@ static BOOL VerifyTeamAndAccount(NSString *teamID, NSString *email) {
         NSFetchRequest *teamFetch = [NSFetchRequest fetchRequestWithEntityName:@"Team"];
         teamFetch.predicate = [NSPredicate predicateWithFormat:@"identifier == %@ AND isActiveTeam == %@", teamID, @YES];
         NSManagedObject *teamObject = [ctx executeFetchRequest:teamFetch error:nil].firstObject;
-        ok = account != nil && teamObject != nil && [teamObject valueForKey:@"account"] == account;
+        ok = account != nil && teamObject != nil && [teamObject valueForKey:@"account"] == account
+            && [[teamObject valueForKey:@"type"] shortValue] == expectedType;
     }];
     return ok;
+}
+
+#pragma mark - 2.6.3 session guards
+
+/// YES when the guest's store already holds ANY Account or Team row.
+/// A guest with rows has a session story of its own (an interactive
+/// sign-in, an earlier import) that an import must never overwrite.
+/// Returns NO when the store cannot be opened: existence is then
+/// unprovable from the store, and the import falls through to
+/// WriteTeamAndAccount's own fail-safe (tombstone, no blind write).
+static BOOL GuestStoreHasSessionRows(void) {
+    NSString *openFailure = nil;
+    NSString *openDetail = nil;
+    NSPersistentContainer *container = OpenStoreContainer(&openFailure, &openDetail);
+    if (!container) {
+        return NO;
+    }
+    NSManagedObjectContext *ctx = container.newBackgroundContext;
+    __block BOOL hasRows = NO;
+    [ctx performBlockAndWait:^{
+        NSFetchRequest *accounts = [NSFetchRequest fetchRequestWithEntityName:@"Account"];
+        accounts.fetchLimit = 1;
+        if ([ctx countForFetchRequest:accounts error:nil] > 0) {
+            hasRows = YES;
+            return;
+        }
+        NSFetchRequest *teams = [NSFetchRequest fetchRequestWithEntityName:@"Team"];
+        teams.fetchLimit = 1;
+        if ([ctx countForFetchRequest:teams error:nil] > 0) {
+            hasRows = YES;
+        }
+    }];
+    return hasRows;
+}
+
+/// The committed type of the ACTIVE Team row for teamID, or nil when
+/// there is no such row (or the store cannot be opened).
+static NSNumber *ActiveTeamType(NSString *teamID) {
+    if (!teamID.length) {
+        return nil;
+    }
+    NSString *openFailure = nil;
+    NSString *openDetail = nil;
+    NSPersistentContainer *container = OpenStoreContainer(&openFailure, &openDetail);
+    if (!container) {
+        return nil;
+    }
+    NSManagedObjectContext *ctx = container.newBackgroundContext;
+    __block NSNumber *type = nil;
+    [ctx performBlockAndWait:^{
+        NSFetchRequest *teamFetch = [NSFetchRequest fetchRequestWithEntityName:@"Team"];
+        teamFetch.predicate = [NSPredicate predicateWithFormat:@"identifier == %@ AND isActiveTeam == %@", teamID, @YES];
+        NSManagedObject *teamObject = [ctx executeFetchRequest:teamFetch error:nil].firstObject;
+        type = [teamObject valueForKey:@"type"];
+    }];
+    return type;
+}
+
+/// Deletes the Team row an import wrote (by identifier) and the
+/// Account row linked to it. Used ONLY where the rows are provably
+/// the import's own: the rollback (Gate A proved the guest held no
+/// rows before this import) and the self-heal (the receipt names
+/// the team). Best-effort: a failed save is logged, never raised.
+static void DeleteImportedRows(NSString *teamID) {
+    if (!teamID.length) {
+        return;
+    }
+    NSString *openFailure = nil;
+    NSString *openDetail = nil;
+    NSPersistentContainer *container = OpenStoreContainer(&openFailure, &openDetail);
+    if (!container) {
+        HandoverLog(@"rollback/heal: store could not be opened to remove imported rows");
+        return;
+    }
+    NSManagedObjectContext *ctx = container.newBackgroundContext;
+    [ctx performBlockAndWait:^{
+        NSFetchRequest *teamFetch = [NSFetchRequest fetchRequestWithEntityName:@"Team"];
+        teamFetch.predicate = [NSPredicate predicateWithFormat:@"identifier == %@", teamID];
+        for (NSManagedObject *teamObject in [ctx executeFetchRequest:teamFetch error:nil]) {
+            NSManagedObject *account = [teamObject valueForKey:@"account"];
+            [ctx deleteObject:teamObject];
+            if (account) {
+                [ctx deleteObject:account];
+            }
+        }
+        if (ctx.hasChanges) {
+            NSError *saveError = nil;
+            if (![ctx save:&saveError]) {
+                HandoverLog([NSString stringWithFormat:@"rollback/heal: row removal save failed (%@)", ErrorDetail(saveError)]);
+                [ctx rollback];
+            }
+        }
+    }];
 }
 
 #pragma mark - Import
@@ -389,8 +517,67 @@ static void Tombstone(NSString *runId, NSString *reason) {
     TombstoneDetailed(runId, reason, nil);
 }
 
+/// 2.6.3: a skip is NOT a failure — the guest already has a session
+/// and the import correctly left it alone. Recorded under its own
+/// key so the diagnostics never read a healthy skip as a broken
+/// import, and the guided fallback does NOT apply (nothing failed).
+static void RecordSkipped(NSString *runId, NSString *reason) {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    [defaults setObject:@{@"runId": runId ?: @"", @"reason": reason ?: @"",
+                          @"at": @([[NSDate date] timeIntervalSince1970])}
+                 forKey:kSkippedKey];
+    [defaults synchronize];
+    HandoverLog([NSString stringWithFormat:@"import skipped (%@); existing session untouched", reason]);
+}
+
+/// 2.6.3 self-heal: a guest an EARLIER import already poisoned (the
+/// seed is long consumed, so the import path itself never runs
+/// again) still carries the wrong-resolving session. Detect exactly
+/// that state — a standing import receipt, an active Team row for
+/// the receipt's team, and a committed type that is not the free
+/// value — and clear the imported session so the guest falls back
+/// to the guided interactive sign-in, which resolves correctly.
+/// The receipt is the gate: an interactive sign-in writes no
+/// receipt, and a healed (correctly typed) team never matches, so
+/// a live interactive session cannot be touched. The receipt is
+/// removed as part of the heal, so it can fire at most once.
+static void HealPoisonedImportIfNeeded(void) {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSDictionary *receipt = [defaults dictionaryForKey:kReceiptKey];
+    NSString *receiptTeam = [receipt[@"team"] isKindOfClass:NSString.class] ? receipt[@"team"] : nil;
+    if (!receiptTeam.length) {
+        return;
+    }
+    // Status-aware, like every keychain read here: on a locked
+    // background wake the check cannot run — defer untouched.
+    OSStatus emailStatus = errSecSuccess;
+    NSData *emailData = KeychainGetData(@"appleIDEmailAddress", &emailStatus);
+    if (emailStatus == errSecInteractionNotAllowed) {
+        return;
+    }
+    if (!emailData.length) {
+        return; // No keychain session: nothing planted to clear.
+    }
+    NSNumber *type = ActiveTeamType(receiptTeam);
+    if (!type || type.shortValue == kFreeTeamTypeValue) {
+        return; // No active imported team, or it resolves free.
+    }
+    ClearImportedKeychainItems();
+    DeleteImportedRows(receiptTeam);
+    NSString *runId = [receipt[@"runId"] isKindOfClass:NSString.class] ? receipt[@"runId"] : @"";
+    [defaults removeObjectForKey:kReceiptKey];
+    Tombstone(runId, @"healed-wrong-type");
+    HandoverLog(@"healed a wrong-type imported session; guided sign-in fallback applies");
+}
+
 void RafiBootHandoverImportIfNeeded(void) {
     @try {
+        // 2.6.3: the self-heal runs on EVERY load, seed or not — a
+        // poisoned import's seed is already gone, so this is the
+        // only chance to clear it. It is receipt-gated and cannot
+        // touch an interactive session (see its comment).
+        HealPoisonedImportIfNeeded();
+
         NSString *path = SeedPath();
         NSData *data = [NSData dataWithContentsOfFile:path];
         if (!data) {
@@ -433,6 +620,57 @@ void RafiBootHandoverImportIfNeeded(void) {
         NSTimeInterval tokenExpires = [seed[@"tokenExpires"] doubleValue];
         if (tokenExpires <= 0 || tokenExpires < now) {
             Tombstone(runId, @"token-expired");
+            [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+            return;
+        }
+
+        // 2.6.3 Gate B — free-team seeds only. The -1 poison is a
+        // planted session whose team does not resolve as the free
+        // developer type ("Organization" in Settings, installs
+        // refused with -1). A seed that does not itself declare the
+        // free type can never produce a session this app may use,
+        // so it is refused BEFORE anything is written and the
+        // guided interactive sign-in — which resolves the type
+        // correctly — takes over.
+        NSDictionary *seedTeam = [seed[@"team"] isKindOfClass:NSDictionary.class] ? seed[@"team"] : nil;
+        if (![SeedString(seedTeam, @"type") isEqualToString:@"free"]) {
+            Tombstone(runId, @"team-not-free");
+            [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+            return;
+        }
+
+        // 2.6.3 Gate A — import ONLY into a session-less guest.
+        // Before 2.6.3 the only existence guard was the
+        // account-mismatch refusal below: a seed naming the SAME
+        // account overwrote the live session wholesale (keychain,
+        // certificate, Team/Account rows) — which is how the
+        // 2.6.2 update's first launch replaced a working
+        // interactive session with the handover artefact that
+        // resolves as "Organization". Now ANY existing session —
+        // any keychain session item, any Team/Account row — skips
+        // the import entirely, on every launch, updates included.
+        // Status-aware like the reads below: a locked keychain
+        // defers the decision untouched rather than guessing.
+        BOOL sessionExists = NO;
+        BOOL keychainLocked = NO;
+        for (NSString *itemKey in @[@"appleIDEmailAddress", @"appleIDAdsid", @"appleIDXcodeToken"]) {
+            OSStatus itemStatus = errSecSuccess;
+            NSData *itemData = KeychainGetData(itemKey, &itemStatus);
+            if (itemStatus == errSecInteractionNotAllowed) {
+                keychainLocked = YES;
+            } else if (itemData.length) {
+                sessionExists = YES;
+            }
+        }
+        if (keychainLocked) {
+            HandoverLog(@"keychain locked at +load; import deferred to a later launch");
+            return;
+        }
+        if (!sessionExists) {
+            sessionExists = GuestStoreHasSessionRows();
+        }
+        if (sessionExists) {
+            RecordSkipped(runId, @"session-exists");
             [NSFileManager.defaultManager removeItemAtPath:path error:nil];
             return;
         }
@@ -529,8 +767,20 @@ void RafiBootHandoverImportIfNeeded(void) {
         BOOL sessionOK = [KeychainGetString(@"appleIDEmailAddress") isEqualToString:seedEmail]
             && KeychainGetString(@"appleIDXcodeToken").length > 0;
         BOOL certOK = KeychainGetData(@"signingCertificate", NULL).length > 0;
-        BOOL rowsOK = VerifyTeamAndAccount(teamID, seedEmail);
+        // 2.6.3: the row read-back is type-checked too — Gate B
+        // admitted only a free seed, so the committed Team.type
+        // must be exactly the free value the import writes.
+        BOOL rowsOK = VerifyTeamAndAccount(teamID, seedEmail, kFreeTeamTypeValue);
         if (!sessionOK || !certOK || !rowsOK) {
+            // 2.6.3 rollback: a failed verification used to leave
+            // the planted keychain session in place — a poisoned
+            // state the receipt never vouched for. Gate A proved
+            // the guest held no session and no rows before this
+            // import, so everything planted here is this import's
+            // own and is removed wholesale; the guided sign-in
+            // then starts from a truly empty guest.
+            ClearImportedKeychainItems();
+            DeleteImportedRows(teamID);
             Tombstone(runId, @"verify-failed");
             [NSFileManager.defaultManager removeItemAtPath:path error:nil];
             return;

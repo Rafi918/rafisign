@@ -35,6 +35,18 @@ func performIntentRefresh(identifier: String, mangledTypeName: String, intentPro
         // LiveProcess XPC machinery remain for the guest's
         // notification forwarding; they are no longer a refresh
         // path.
+        // 2.6.3: RefreshAllAppsWidgetIntent calls this function
+        // WITHOUT the RefreshAllAppsIntent prelude, so on that
+        // path no pending-verification marker was ever planted and
+        // the renewal it triggers would go unjudged (no per-app
+        // refresh-app verdicts, no verified stamp). Plant the
+        // marker here — the one seam both intents pass through —
+        // so every host-side intent refresh converges on the same
+        // verdict recording. plantPendingVerificationMarker is a
+        // no-op when a marker already stands, so the shortcut
+        // path (whose prelude planted it with the same shape,
+        // source "shortcut", budgeted false) is unchanged.
+        RafiSignIntentPrelude.plantPendingVerificationMarker()
         UserDefaults.standard.set(Date().timeIntervalSince1970,
                                   forKey: "RafiSignShortcutRefreshRequestedAt")
         intentProgress.completedUnitCount = 100
