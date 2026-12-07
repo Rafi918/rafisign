@@ -23,8 +23,10 @@ extension KeyboardViewController {
 
     func showPanel(_ panel: KBPanel) {
         currentPanel = panel
-        lettersStack?.isHidden = panel != .letters
-        numbersStack?.isHidden = panel != .numbers
+        hideCallout()
+        closeAltBar()
+        lettersBoard?.isHidden = panel != .letters
+        numbersBoard?.isHidden = panel != .numbers
         emojiView?.isHidden = panel != .emoji
         clipboardView?.isHidden = panel != .clipboard
         servicesView?.isHidden = panel != .services
@@ -32,9 +34,13 @@ extension KeyboardViewController {
         diacriticsView?.isHidden = panel != .diacritics
         buildFunctionRow()
         if panel == .clipboard {
-            if hasFullAccess {
-                ClipStore.captureFromPasteboardIfNeeded()
+            // Storage is a capability, never a board dependency: if
+            // it has not resolved yet, resolve it now (async) — the
+            // panel shows its own empty state meanwhile.
+            if clipStoreReady {
                 clips = ClipStore.allClips()
+            } else {
+                resolveClipStore()
             }
             clipTable?.reloadData()
             refreshClipboardMessage()
@@ -45,6 +51,9 @@ extension KeyboardViewController {
         let stack = UIStackView()
         stack.axis = .vertical
         stack.spacing = 6
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.layoutMargins = UIEdgeInsets(top: 0, left: KBLayout.sideInset,
+                                           bottom: 0, right: KBLayout.sideInset)
         return stack
     }
 
@@ -60,7 +69,7 @@ extension KeyboardViewController {
                       "🌹", "🌙", "☀️", "🌧️", "🍕", "🍔", "☕", "🍰",
                       "🇮🇶", "🤲", "😇", "🥰", "😋", "🤝", "👀", "🫡"]
         let scroll = UIScrollView()
-        scroll.backgroundColor = KBTheme.bg
+        scroll.backgroundColor = KBTheme.board
         let stack = panelStack()
         stack.spacing = 2
         for start in stride(from: 0, to: emojis.count, by: 8) {
@@ -115,19 +124,21 @@ extension KeyboardViewController {
     private func buildServicesPanel() {
         let stack = panelStack()
         stack.distribution = .fillEqually
+        // Monochrome SF Symbols in ink — never colour emoji (the
+        // "childish" verdict named the emoji tiles explicitly).
         let row1 = serviceRow([
-            ("🤖", "مساعد الكتابة", { [weak self] in self?.flashStatus("تجي بالمرحلة الجاية") }),
-            ("📋", "الحافظة", { [weak self] in self?.showPanel(.clipboard) }),
-            ("🙂", "الستيكرات", { [weak self] in self?.flashStatus("تجي بالمرحلة الجاية") }),
+            ("sparkles", "مساعد الكتابة", { [weak self] in self?.flashStatus("تجي بالمرحلة الجاية") }),
+            ("doc.on.clipboard", "الحافظة", { [weak self] in self?.showPanel(.clipboard) }),
+            ("face.smiling", "الستيكرات", { [weak self] in self?.flashStatus("تجي بالمرحلة الجاية") }),
         ])
         let row2 = serviceRow([
-            ("🌐", "ترجمة وأنت تكتب", { [weak self] in self?.enterTranslateMode() }),
-            ("✂️", "التحرير", { [weak self] in self?.showPanel(.editing) }),
-            ("⚙️", "إعدادات الكيبورد", { [weak self] in self?.flashStatus("افتح تطبيق «رافي» للإعدادات") }),
+            ("character.bubble", "ترجمة وأنت تكتب", { [weak self] in self?.enterTranslateMode() }),
+            ("scissors", "التحرير", { [weak self] in self?.showPanel(.editing) }),
+            ("gearshape", "إعدادات الكيبورد", { [weak self] in self?.flashStatus("افتح تطبيق «رافي» للإعدادات") }),
         ])
         let row3 = serviceRow([
-            ("⌨️", "رجوع للوحة", { [weak self] in self?.showPanel(.letters) }),
-            ("⌄", "إخفاء الكيبورد", { [weak self] in self?.dismissKeyboard() }),
+            ("keyboard", "رجوع للوحة", { [weak self] in self?.showPanel(.letters) }),
+            ("keyboard.chevron.compact.down", "إخفاء الكيبورد", { [weak self] in self?.dismissKeyboard() }),
         ])
         stack.addArrangedSubview(row1)
         stack.addArrangedSubview(row2)
@@ -141,16 +152,36 @@ extension KeyboardViewController {
         row.axis = .horizontal
         row.spacing = 6
         row.distribution = .fillEqually
-        for (icon, label, action) in tiles {
+        for (symbol, label, action) in tiles {
             let b = KeyButton(type: .system)
-            b.setTitle("\(icon)\n\(label)", for: .normal)
-            b.titleLabel?.numberOfLines = 2
-            b.titleLabel?.textAlignment = .center
-            b.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
-            b.setTitleColor(KBTheme.ink, for: .normal)
             b.restingColor = KBTheme.funcFill
             b.backgroundColor = KBTheme.funcFill
             styleKey(b)
+            let icon = UIImageView(image: UIImage(systemName: symbol,
+                                                  withConfiguration: UIImage.SymbolConfiguration(pointSize: 21)))
+            icon.tintColor = KBTheme.ink
+            icon.contentMode = .scaleAspectFit
+            icon.isUserInteractionEnabled = false
+            let text = UILabel()
+            text.text = label
+            text.font = .systemFont(ofSize: 13, weight: .medium)
+            text.textColor = KBTheme.ink
+            text.textAlignment = .center
+            text.isUserInteractionEnabled = false
+            for v in [icon, text] {
+                v.translatesAutoresizingMaskIntoConstraints = false
+                b.addSubview(v)
+            }
+            NSLayoutConstraint.activate([
+                icon.centerXAnchor.constraint(equalTo: b.centerXAnchor),
+                icon.bottomAnchor.constraint(equalTo: text.topAnchor, constant: -4),
+                icon.heightAnchor.constraint(equalToConstant: 24),
+                text.centerXAnchor.constraint(equalTo: b.centerXAnchor),
+                text.centerYAnchor.constraint(equalTo: b.centerYAnchor, constant: 12),
+                text.leadingAnchor.constraint(equalTo: b.leadingAnchor, constant: 2),
+                text.trailingAnchor.constraint(equalTo: b.trailingAnchor, constant: -2),
+            ])
+            b.addTarget(self, action: #selector(feedbackOnly), for: .touchDown)
             b.addAction(UIAction { _ in action() }, for: .touchUpInside)
             row.addArrangedSubview(b)
         }
@@ -162,7 +193,7 @@ extension KeyboardViewController {
     private func buildClipboardPanel() {
         let container = UIView()
         let table = UITableView(frame: .zero, style: .plain)
-        table.backgroundColor = KBTheme.keyFill
+        table.backgroundColor = KBTheme.board
         table.separatorColor = KBTheme.divider
         table.dataSource = self
         table.delegate = self
@@ -200,8 +231,11 @@ extension KeyboardViewController {
             message.text = "فعّل «الوصول الكامل» للكيبورد من إعدادات الآيفون حتى تشتغل الحافظة"
             message.isHidden = false
             clipTable?.isHidden = true
-        } else if !ClipStore.isAvailable {
-            message.text = "التخزين المشترك مو متاح — أعد تثبيت التطبيق"
+        } else if !clipStoreReady {
+            // The PANEL owns this empty state (Requirement #1): the
+            // board behind it keeps typing regardless, and no error
+            // string ever replaces the board.
+            message.text = "الحافظة مو متاحة هسه"
             message.isHidden = false
             clipTable?.isHidden = true
         } else if clips.isEmpty {
@@ -232,7 +266,7 @@ extension KeyboardViewController {
 
         let pad = UIView()
         pad.backgroundColor = KBTheme.funcFill
-        pad.layer.cornerRadius = 10
+        pad.layer.cornerRadius = KBLayout.keyRadius
         let padLabel = UILabel()
         padLabel.text = "لوحة لمس — حرّك المؤشر من هنا"
         padLabel.textColor = KBTheme.muted
@@ -298,7 +332,7 @@ extension KeyboardViewController {
         guard !all.isEmpty else { flashStatus("الحقل فارغ"); return }
         guard hasFullAccess else { flashStatus("تحتاج الوصول الكامل للنسخ"); return }
         UIPasteboard.general.string = all
-        ClipStore.addText(all)
+        if clipStoreReady { ClipStore.addText(all) }
         flashStatus("انسخ الكل ✅")
     }
 
@@ -308,7 +342,7 @@ extension KeyboardViewController {
         guard !all.isEmpty else { flashStatus("الحقل فارغ"); return }
         guard hasFullAccess else { flashStatus("تحتاج الوصول الكامل للقص"); return }
         UIPasteboard.general.string = all
-        ClipStore.addText(all)
+        if clipStoreReady { ClipStore.addText(all) }
         undoFromDrag = false
         undoBuffer = all
         eraseField(parts: parts)
@@ -415,23 +449,24 @@ extension KeyboardViewController: UITableViewDataSource, UITableViewDelegate {
         let cell = tableView.dequeueReusableCell(withIdentifier: "clip", for: indexPath)
         let clip = clips[indexPath.row]
         var content = cell.defaultContentConfiguration()
-        var text = clip.preview
-        if clip.isPinned { text = "📌 " + text }
-        if clip.kind == "image" { text = "🖼 " + text }
-        content.text = text
+        content.text = clip.preview
         content.textProperties.color = clip.isSensitive ? KBTheme.danger : KBTheme.ink
         content.textProperties.numberOfLines = 2
         content.textProperties.font = .systemFont(ofSize: 14)
         let df = DateFormatter()
         df.locale = Locale(identifier: "ar")
         df.dateFormat = "h:mm a"
-        content.secondaryText = clip.isSensitive
+        var meta: [String] = []
+        if clip.isPinned { meta.append("مثبت") }
+        if clip.kind == "image" { meta.append("صورة") }
+        meta.append(clip.isSensitive
             ? "حساس — ينحذف تلقائياً بعد ١٠ دقائق"
-            : df.string(from: clip.createdAt)
+            : df.string(from: clip.createdAt))
+        content.secondaryText = meta.joined(separator: " • ")
         content.secondaryTextProperties.color = KBTheme.muted
         content.secondaryTextProperties.font = .systemFont(ofSize: 11)
         cell.contentConfiguration = content
-        cell.backgroundColor = KBTheme.keyFill
+        cell.backgroundColor = KBTheme.panelFill
         return cell
     }
 
@@ -528,7 +563,7 @@ extension KeyboardViewController: UITableViewDataSource, UITableViewDelegate {
             self?.clipTable?.reloadData()
             done(true)
         }
-        pin.backgroundColor = KBTheme.lavender
+        pin.backgroundColor = KBTheme.blue
         return UISwipeActionsConfiguration(actions: [delete, pin])
     }
 }

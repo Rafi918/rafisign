@@ -1,93 +1,25 @@
 import UIKit
 
-// MARK: - كيبورد «رافي» — وحدة التحكم الرئيسية
+// MARK: - كيبورد «رافي» — وحدة التحكم الرئيسية (1.4.3)
 //
-// FOOTPRINT LAW (absolute, Rafi's order): the keyboard matches the
-// stock Apple Arabic keyboard's size and layout exactly —
-// 3 letter rows + one function row (globe / 123 / emoji / wide
-// spacebar / diacritics / return) under a slim strip that occupies
-// the suggestion-bar slot. NO custom height constraint is ever set:
-// iOS sizes a custom keyboard to match the system keyboard by
-// default, and every feature lives in in-place panel swaps inside
-// that same footprint.
-// NO NUMBER ROW anywhere (Rafi's explicit personal order) — digits
-// live only behind the 123 key, exactly as stock.
-// iKey22 light skin (1.4.1, Rafi's order — a faithful copy of the
-// iKey22 interface from his videos): light gray board #E9E9ED,
-// white keys with black glyphs, lavender accent #8B7FD4, blue
-// services button #2E7CF6. Fixed light palette — the keyboard
-// keeps this design in every host appearance (its default theme).
-
-enum KBTheme {
-    static let bg = UIColor(red: 0.914, green: 0.914, blue: 0.929, alpha: 1)       // #E9E9ED board
-    static let keyFill = UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1)        // white keys
-    static let funcFill = UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1)       // white panel cards
-    static let keyHi = UIColor(red: 0.851, green: 0.851, blue: 0.871, alpha: 1)    // #D9D9DE pressed fill (no-circle keys)
-    static let lavender = UIColor(red: 0.545, green: 0.498, blue: 0.831, alpha: 1) // #8B7FD4 accent / press circle
-    static let lavenderSoft = UIColor(red: 0.882, green: 0.867, blue: 0.957, alpha: 1) // #E1DEF4 active-state fill
-    static let blue = UIColor(red: 0.180, green: 0.486, blue: 0.965, alpha: 1)     // #2E7CF6 services button
-    static let blueHi = UIColor(red: 0.145, green: 0.404, blue: 0.878, alpha: 1)   // pressed services button
-    static let ink = UIColor(red: 0.075, green: 0.075, blue: 0.090, alpha: 1)      // near-black glyphs / text
-    static let muted = UIColor(red: 0.443, green: 0.443, blue: 0.467, alpha: 1)    // secondary text
-    static let divider = UIColor(red: 0.780, green: 0.780, blue: 0.800, alpha: 1)  // #C7C7CC strip dividers
-    static let danger = UIColor(red: 1.0, green: 0.231, blue: 0.188, alpha: 1)     // #FF3B30 destructive text
-}
-
-enum KBPanel {
-    case letters, numbers, emoji, clipboard, services, editing, diacritics
-}
-
-enum KBLanguage {
-    case arabic, english
-}
-
-final class KeyButton: UIButton {
-    var restingColor: UIColor = KBTheme.keyFill {
-        didSet { if !isHighlighted { backgroundColor = restingColor } }
-    }
-    /// iKey22 press feedback: a soft lavender circle behind the glyph
-    /// (the pressed ا / ر in Rafi's videos). Keys that read better as a
-    /// full fill (backspace, the blue services button) opt out and use
-    /// `highlightColor` as a plain pressed fill instead.
-    var circleHighlight = true
-    var highlightColor: UIColor = KBTheme.keyHi
-    private let circleLayer = CAShapeLayer()
-
-    override var isHighlighted: Bool {
-        didSet {
-            if circleHighlight {
-                // Instant, like stock: the circle tracks the finger
-                // on touch-DOWN with no implicit layer animation.
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                circleLayer.opacity = isHighlighted ? 1 : 0
-                CATransaction.commit()
-            } else {
-                backgroundColor = isHighlighted ? highlightColor : restingColor
-            }
-        }
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        if circleLayer.superlayer == nil {
-            circleLayer.fillColor = KBTheme.lavender.cgColor
-            circleLayer.opacity = 0
-            layer.insertSublayer(circleLayer, at: 0)
-        }
-        let d = max(min(bounds.width, bounds.height) - 4, 0)
-        let rect = CGRect(x: (bounds.width - d) / 2, y: (bounds.height - d) / 2,
-                          width: d, height: d)
-        circleLayer.path = UIBezierPath(ovalIn: rect).cgPath
-        // Cheap shadows (smoothness law): an explicit shadow path
-        // keeps the board's 30+ key shadows off the offscreen-blur
-        // path, so panel swaps and scrolls stay at stock frame rate.
-        if bounds.width > 0, bounds.height > 0 {
-            layer.shadowPath = UIBezierPath(roundedRect: bounds,
-                                            cornerRadius: layer.cornerRadius).cgPath
-        }
-    }
-}
+// 1.4.3 REBUILD (Rafi's doctrine: Apple stock 200% first, our
+// features on top):
+//  • The board (letters / numbers / symbols) is a KeyboardBoardView
+//    laid out from Apple's stock iOS 27 metrics — see
+//    KeyboardBoard.swift. Same letter ORDER as stock Arabic, exact
+//    stock proportions, system-font glyphs.
+//  • DARK ALWAYS (Rafi's amendment: «ما اريد ابيض») — the stock dark
+//    token set permanently; no appearance switching, ever.
+//  • REQUIREMENT #1 — THE BOARD NEVER DIES: the board is built only
+//    from compiled-in static data. Storage (ClipStore) is resolved
+//    lazily and asynchronously behind `clipStoreReady`; when it is
+//    unavailable, ONLY the clipboard panel degrades — typing never
+//    depends on it. (Device failure 2026-12-07 17:19: a SideStore
+//    reinstall killed the App Group container and the old build let
+//    a storage error swallow the whole board.)
+//  • FOOTPRINT LAW stands: no custom height constraint on the input
+//    view — iOS sizes the extension; features live in in-place panel
+//    swaps. NO NUMBER ROW (Rafi's order) — digits behind the 123 key.
 
 class KeyboardViewController: UIInputViewController {
 
@@ -95,7 +27,9 @@ class KeyboardViewController: UIInputViewController {
 
     var currentPanel: KBPanel = .letters
     var language: KBLanguage = .arabic
-    var shiftState = 0                    // 0 off, 1 once, 2 lock (English)
+    var shiftState = 0                    // 0 off, 1 one-shot, 2 caps lock (English)
+    var lastShiftTapAt: Date?             // double-tap → caps lock
+    var shiftFromAutoCaps = false         // state 1 came from auto-capitalisation
     var symbolsPage2 = false              // 123 layer, second page
     var translateMode = false
     var translateBuffer = ""
@@ -110,6 +44,28 @@ class KeyboardViewController: UIInputViewController {
     /// «تراجع» chip exactly as iKey22 offers it after a drag-delete.
     var dragSnapshot: String?
     var clips: [ClipRecord] = []
+
+    // Storage capability (Requirement #1): resolved lazily + async;
+    // the board never waits on it and never reads it to render.
+    var clipStoreReady = false
+    var clipStoreResolving = false
+
+    // Bottom-row field variants (stock behaviour): the function row
+    // adapts to the host field's keyboardType / returnKeyType.
+    var lastKeyboardType: UIKeyboardType = .default
+    var lastReturnKeyType: UIReturnKeyType = .default
+    var spaceKey: KeyButton?
+    var spaceTrackpadActive = false
+
+    // Key callout + long-press alternates (stock behaviours).
+    var calloutView: UIView?
+    var calloutLabel: UILabel?
+    var altBar: UIView?
+    var altButtons: [UIButton] = []
+    var altVariants: [String] = []
+    var altSelected = 0
+
+    let impactGenerator = UIImpactFeedbackGenerator(style: .light)
 
     // Smart paste chip (اللصق الذكي) — strip overlay state.
     var pasteChip: UIButton!
@@ -135,8 +91,8 @@ class KeyboardViewController: UIInputViewController {
     var undoChip: UIButton!
     var translatePill: UIButton!
     var translateInputLabel: UILabel!
-    var lettersStack: UIStackView!
-    var numbersStack: UIStackView!
+    var lettersBoard: KeyboardBoardView!
+    var numbersBoard: KeyboardBoardView!
 
     // Panel views (built in KeyboardPanels.swift)
     var emojiView: UIView?
@@ -152,7 +108,7 @@ class KeyboardViewController: UIInputViewController {
     var deleteDragCount = 0
     var deleteDragActive = false
 
-    // Trackpad remainders (editing panel)
+    // Trackpad remainders (spacebar trackpad + editing panel)
     var trackpadRemainderX: CGFloat = 0
     var trackpadRemainderY: CGFloat = 0
 
@@ -180,15 +136,42 @@ class KeyboardViewController: UIInputViewController {
     ]
     let diacritics: [String] = ["ً", "ٌ", "ٍ", "َ", "ُ", "ِ", "ّ", "ْ", "ٰ", "ـ"]
 
+    /// Long-press alternates — the stock sets. Arabic (per spec):
+    /// ا→آ أ إ ٱ, ي→ى ئ, ه→ة, و→ؤ. Latin: the standard accent sets.
+    let arabicVariants: [String: [String]] = [
+        "ا": ["آ", "أ", "إ", "ٱ"],
+        "ي": ["ى", "ئ"],
+        "ه": ["ة"],
+        "و": ["ؤ"],
+    ]
+    let englishVariants: [String: [String]] = [
+        "e": ["è", "é", "ê", "ë", "ē", "ė", "ę"],
+        "y": ["ÿ", "ý"],
+        "u": ["ù", "ú", "û", "ü", "ū"],
+        "i": ["ì", "í", "î", "ï", "ī", "ı"],
+        "o": ["ò", "ó", "ô", "ö", "õ", "ō", "ø"],
+        "a": ["à", "á", "â", "ä", "æ", "ã", "å", "ā"],
+        "s": ["ś", "š", "ş", "ß"],
+        "l": ["ł"],
+        "z": ["ź", "ż", "ž"],
+        "c": ["ć", "č", "ç"],
+        "n": ["ñ", "ń", "ň"],
+        "r": ["\u{0155}", "ř"],
+        "d": ["ď"],
+        "t": ["ť"],
+        "g": ["ğ"],
+    ]
+
     // MARK: Lifecycle
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        // The iKey22 light design is the keyboard's one default theme:
-        // pin the whole extension to light so no element follows the
-        // host app's dark mode.
-        view.overrideUserInterfaceStyle = .light
-        view.backgroundColor = KBTheme.bg
+        // DARK ALWAYS: pin the extension to the dark appearance so
+        // system-rendered surfaces (menus, the clip table) match the
+        // permanently dark board. All colours are the stock dark
+        // tokens; nothing follows the host appearance.
+        view.overrideUserInterfaceStyle = .dark
+        view.backgroundColor = KBTheme.board
         buildRoot()
         buildStrip()
         buildTranslateStrip()
@@ -199,12 +182,11 @@ class KeyboardViewController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        // Capture-at-keyboard-open (marker rules live in ClipStore).
-        if hasFullAccess {
-            ClipStore.captureFromPasteboardIfNeeded()
-            clips = ClipStore.allClips()
-            clipTable?.reloadData()
-        }
+        // Storage resolves OFF the render path (Requirement #1): the
+        // board is already up; when the capability lands, only the
+        // clipboard panel's contents change.
+        resolveClipStore()
+        refreshFieldVariants()
         refreshSmartPasteChip()
     }
 
@@ -213,28 +195,65 @@ class KeyboardViewController: UIInputViewController {
         // Gated on the pasteboard's changeCount inside — while the
         // pasteboard sits still this costs one integer comparison.
         refreshSmartPasteChip()
+        evaluateAutoCaps()
+        refreshFieldVariants()
+    }
+
+    // MARK: Storage capability (lazy, async, board-independent)
+
+    /// Resolves whether ClipStore can actually read/write right now
+    /// (any tier: App Group → sandbox → memory) and, when it can,
+    /// runs the capture-at-open and loads the clip list. Safe to call
+    /// repeatedly; a no-op while a resolution is in flight.
+    func resolveClipStore() {
+        guard !clipStoreResolving else { return }
+        clipStoreResolving = true
+        let access = hasFullAccess
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let usable = access && ClipStore.isUsable
+            if usable {
+                ClipStore.captureFromPasteboardIfNeeded()
+            }
+            let list = usable ? ClipStore.allClips() : []
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.clipStoreResolving = false
+                self.clipStoreReady = usable
+                self.clips = list
+                if self.currentPanel == .clipboard {
+                    self.clipTable?.reloadData()
+                    self.refreshClipboardMessage()
+                }
+            }
+        }
     }
 
     // MARK: Root construction
 
     private func buildRoot() {
         rootStack.axis = .vertical
-        rootStack.spacing = 6
+        rootStack.spacing = 8
         rootStack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(rootStack)
         NSLayoutConstraint.activate([
             rootStack.topAnchor.constraint(equalTo: view.topAnchor, constant: 6),
             rootStack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -6),
-            rootStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 4),
-            rootStack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4),
+            rootStack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            rootStack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
         ])
         // Strip slot (suggestion-bar footprint), then the swappable
-        // panel area (3 rows), then the function row. Deliberately NO
-        // height constraint on the input view itself.
+        // panel area (the board: 3 rows at stock metrics), then the
+        // function row. Deliberately NO height constraint on the
+        // input view itself — iOS sizes the extension.
         normalStrip.heightAnchor.constraint(equalToConstant: 36).isActive = true
         translateStrip.heightAnchor.constraint(equalToConstant: 36).isActive = true
-        panelContainer.heightAnchor.constraint(equalToConstant: 168).isActive = true
-        functionRow.heightAnchor.constraint(equalToConstant: 50).isActive = true
+        panelContainer.heightAnchor.constraint(equalToConstant: KBLayout.boardHeight).isActive = true
+        functionRow.heightAnchor.constraint(equalToConstant: KBLayout.rowHeight).isActive = true
+        for strip in [normalStrip, translateStrip, functionRow] {
+            strip.isLayoutMarginsRelativeArrangement = true
+            strip.layoutMargins = UIEdgeInsets(top: 0, left: KBLayout.sideInset,
+                                               bottom: 0, right: KBLayout.sideInset)
+        }
         rootStack.addArrangedSubview(normalStrip)
         rootStack.addArrangedSubview(translateStrip)
         rootStack.addArrangedSubview(panelContainer)
@@ -243,15 +262,12 @@ class KeyboardViewController: UIInputViewController {
     }
 
     private func buildStrip() {
-        // iKey22 suggestion strip: plain-text slots separated by thin
-        // vertical dividers on the light board, the «تراجع» undo chip
-        // when the undo buffer holds something, and the blue services
-        // button at the strip's right end. (Stage A has no prediction
-        // engine, so the side slots stay empty exactly like a stock
-        // suggestion bar with nothing to suggest; the centre slot is
-        // the status line — flashes and the drag-erase counter.)
-        // Clipboard / editing / hide now live one tap deeper, in the
-        // services grid behind the blue button — same as iKey22.
+        // Suggestion strip at stock metrics: plain-text slots (18pt)
+        // separated by 1×24 dividers, the «تراجع» undo chip when the
+        // undo buffer holds something, and the blue services button
+        // at the strip's right end (our feature layer, kept). The
+        // centre slot is the status line — flashes and the drag-erase
+        // counter. (No prediction engine yet — staged, not faked.)
         normalStrip.axis = .horizontal
         normalStrip.spacing = 6
         normalStrip.alignment = .center
@@ -259,7 +275,7 @@ class KeyboardViewController: UIInputViewController {
         func suggestionSlot() -> UILabel {
             let l = UILabel()
             l.textColor = KBTheme.ink
-            l.font = .systemFont(ofSize: 15)
+            l.font = .systemFont(ofSize: 18)
             l.textAlignment = .center
             return l
         }
@@ -267,12 +283,13 @@ class KeyboardViewController: UIInputViewController {
             let v = UIView()
             v.backgroundColor = KBTheme.divider
             v.widthAnchor.constraint(equalToConstant: 1).isActive = true
-            v.heightAnchor.constraint(equalToConstant: 22).isActive = true
+            v.heightAnchor.constraint(equalToConstant: 24).isActive = true
             return v
         }
 
         let slotA = suggestionSlot()
         statusLabel = suggestionSlot()
+        statusLabel.font = .systemFont(ofSize: 15)
         let slotB = suggestionSlot()
 
         undoChip = UIButton(type: .system)
@@ -289,7 +306,6 @@ class KeyboardViewController: UIInputViewController {
         services.tintColor = .white
         services.restingColor = KBTheme.blue
         services.backgroundColor = KBTheme.blue
-        services.circleHighlight = false
         services.highlightColor = KBTheme.blueHi
         services.layer.cornerRadius = 10
         services.widthAnchor.constraint(equalToConstant: 38).isActive = true
@@ -308,11 +324,10 @@ class KeyboardViewController: UIInputViewController {
         slotB.widthAnchor.constraint(equalTo: statusLabel.widthAnchor).isActive = true
 
         // Smart-paste chip («اللصق الذكي»): floats over the centre
-        // slot exactly where iKey22 puts its paste chip. Deliberately
-        // NOT an arranged subview — showing or hiding it never moves
-        // a single arranged view, so the strip layout never thrashes.
-        // The status label keeps priority: any flash, and the
-        // drag-erase counter, cover the chip (updatePasteChipVisibility).
+        // slot. Deliberately NOT an arranged subview — showing or
+        // hiding it never moves a single arranged view, so the strip
+        // layout never thrashes. The status label keeps priority:
+        // any flash, and the drag-erase counter, cover the chip.
         let chip = UIButton(type: .system)
         var chipConfig = UIButton.Configuration.plain()
         chipConfig.imagePadding = 5
@@ -327,10 +342,8 @@ class KeyboardViewController: UIInputViewController {
             }
         chip.configuration = chipConfig
         chip.tintColor = KBTheme.ink
-        chip.backgroundColor = KBTheme.keyFill
+        chip.backgroundColor = KBTheme.keySolid
         chip.layer.cornerRadius = 10
-        chip.layer.borderWidth = 0.5
-        chip.layer.borderColor = KBTheme.divider.cgColor
         chip.isHidden = true
         chip.addTarget(self, action: #selector(smartPasteTapped), for: .touchUpInside)
         chip.translatesAutoresizingMaskIntoConstraints = false
@@ -343,8 +356,7 @@ class KeyboardViewController: UIInputViewController {
         pasteChip = chip
     }
 
-    /// The strip's «تراجع» chip mirrors the undo buffer (iKey22 shows
-    /// it above the letters after a drag-delete).
+    /// The strip's «تراجع» chip mirrors the undo buffer.
     func refreshUndoChip() {
         undoChip?.isHidden = (undoBuffer ?? "").isEmpty
     }
@@ -368,16 +380,13 @@ class KeyboardViewController: UIInputViewController {
         translateStrip.spacing = 8
         translateStrip.alignment = .center
 
-        // iKey22 translate strip (88E9_008): white chips on the light
-        // board — language pill «← الإنجليزي ⌄», the draft line, and a
-        // white ✕ chip at the strip's right end.
+        // Translate strip: chips on the dark board — language pill
+        // «← الإنجليزي ⌄», the draft line, and a ✕ chip at the end.
         translatePill = UIButton(type: .system)
         translatePill.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
         translatePill.setTitleColor(KBTheme.ink, for: .normal)
         translatePill.backgroundColor = KBTheme.keyFill
         translatePill.layer.cornerRadius = 10
-        translatePill.layer.borderWidth = 0.5
-        translatePill.layer.borderColor = KBTheme.divider.cgColor
         translatePill.contentEdgeInsets = UIEdgeInsets(top: 5, left: 12, bottom: 5, right: 12)
         translatePill.addTarget(self, action: #selector(cycleTranslateLanguage), for: .touchUpInside)
 
@@ -394,8 +403,6 @@ class KeyboardViewController: UIInputViewController {
         close.setTitleColor(KBTheme.ink, for: .normal)
         close.backgroundColor = KBTheme.keyFill
         close.layer.cornerRadius = 10
-        close.layer.borderWidth = 0.5
-        close.layer.borderColor = KBTheme.divider.cgColor
         close.widthAnchor.constraint(equalToConstant: 36).isActive = true
         close.heightAnchor.constraint(equalToConstant: 30).isActive = true
         close.addTarget(self, action: #selector(exitTranslateMode), for: .touchUpInside)
@@ -406,157 +413,160 @@ class KeyboardViewController: UIInputViewController {
         updateTranslateStrip()
     }
 
-    // MARK: Key factories
+    // MARK: Key factories (panels: diacritics row + shared chrome)
 
     func letterKey(_ title: String) -> KeyButton {
         let b = KeyButton(type: .system)
+        b.kbValue = title
         b.setTitle(title, for: .normal)
-        b.titleLabel?.font = .systemFont(ofSize: 23)
+        b.titleLabel?.font = .systemFont(ofSize: 25)
         b.setTitleColor(KBTheme.ink, for: .normal)
         b.restingColor = KBTheme.keyFill
         b.backgroundColor = KBTheme.keyFill
         styleKey(b)
+        b.addTarget(self, action: #selector(panelKeyDown(_:)), for: .touchDown)
+        b.addTarget(self, action: #selector(panelKeyUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
         b.addAction(UIAction { [weak self] _ in self?.insertKey(title) }, for: .touchUpInside)
         return b
     }
 
     func functionKey(_ title: String, fontSize: CGFloat = 15,
                      textColor: UIColor = KBTheme.ink,
+                     fill: UIColor = KBTheme.funcFill,
                      action: @escaping () -> Void) -> KeyButton {
         let b = KeyButton(type: .system)
         b.setTitle(title, for: .normal)
         b.titleLabel?.font = .systemFont(ofSize: fontSize, weight: .medium)
         b.setTitleColor(textColor, for: .normal)
-        b.restingColor = KBTheme.funcFill
-        b.backgroundColor = KBTheme.funcFill
+        b.restingColor = fill
+        b.backgroundColor = fill
         styleKey(b)
+        b.addTarget(self, action: #selector(feedbackOnly), for: .touchDown)
         b.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return b
     }
 
-    /// iKey22 key chrome: white fill, ~11pt radius, one soft shadow.
-    func styleKey(_ b: UIView) {
-        b.layer.cornerRadius = 11
-        b.layer.shadowColor = UIColor.black.cgColor
-        b.layer.shadowOffset = CGSize(width: 0, height: 1)
-        b.layer.shadowRadius = 1.5
-        b.layer.shadowOpacity = 0.18
+    @objc func feedbackOnly() { keyFeedback() }
+
+    @objc func panelKeyDown(_ sender: KeyButton) {
+        keyFeedback()
+        showCallout(for: sender)
     }
 
-    func makeBackspaceKey() -> KeyButton {
-        let b = KeyButton(type: .system)
-        b.setImage(UIImage(systemName: "delete.left",
-                           withConfiguration: UIImage.SymbolConfiguration(pointSize: 20)),
-                   for: .normal)
-        b.tintColor = KBTheme.ink
-        b.restingColor = KBTheme.keyFill
-        b.backgroundColor = KBTheme.keyFill
-        b.circleHighlight = false   // pressed / dragging = soft gray fill, as in the videos
-        styleKey(b)
-        b.addTarget(self, action: #selector(deleteTouchDown), for: .touchDown)
-        b.addTarget(self, action: #selector(deleteTouchUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(deletePan(_:)))
-        pan.delegate = self
-        b.addGestureRecognizer(pan)
-        return b
+    @objc func panelKeyUp() { hideCallout() }
+
+    /// Stock key chrome (8.5pt radius + cheap shadow) — see KeyButton.
+    func styleKey(_ b: KeyButton) {
+        b.applyKeyChrome()
     }
 
-    // MARK: Letters / numbers panels
+    // MARK: Feedback — stock click + light haptic on key-DOWN
+
+    func keyFeedback() {
+        UIDevice.current.playInputClick()
+        impactGenerator.impactOccurred()
+    }
+
+    // MARK: Boards (letters / numbers) — static data only
 
     func buildLettersPanel() {
-        lettersStack?.removeFromSuperview()
-        let stack = UIStackView()
-        stack.axis = .vertical
-        stack.spacing = 6
-        stack.distribution = .fillEqually
-        let rows = language == .arabic ? arabicRows : englishRows
-        for (index, row) in rows.enumerated() {
-            let rowStack = UIStackView()
-            rowStack.axis = .horizontal
-            rowStack.spacing = 5
-            rowStack.distribution = .fillEqually
-            if index == 2 {
-                // Third row: [shift (EN only)] letters … backspace.
-                let outer = UIStackView()
-                outer.axis = .horizontal
-                outer.spacing = 5
-                let letters = UIStackView()
-                letters.axis = .horizontal
-                letters.spacing = 5
-                letters.distribution = .fillEqually
-                for ch in row {
-                    letters.addArrangedSubview(letterKey(displayChar(ch)))
-                }
-                if language == .english {
-                    let shift = functionKey(shiftState == 0 ? "⇧" : "⇪",
-                                            fontSize: 18,
-                                            textColor: KBTheme.ink) {
-                        [weak self] in self?.tapShift()
-                    }
-                    if shiftState > 0 {
-                        shift.restingColor = KBTheme.lavenderSoft
-                        shift.backgroundColor = KBTheme.lavenderSoft
-                    }
-                    shift.widthAnchor.constraint(equalToConstant: 46).isActive = true
-                    outer.addArrangedSubview(shift)
-                }
-                outer.addArrangedSubview(letters)
-                let del = makeBackspaceKey()
-                del.widthAnchor.constraint(equalToConstant: 46).isActive = true
-                outer.addArrangedSubview(del)
-                stack.addArrangedSubview(outer)
-            } else {
-                for ch in row {
-                    rowStack.addArrangedSubview(letterKey(displayChar(ch)))
-                }
-                stack.addArrangedSubview(rowStack)
+        lettersBoard?.removeFromSuperview()
+        let board = KeyboardBoardView()
+        if language == .arabic {
+            var specs: [[KBKeySpec]] = arabicRows.enumerated().map { (index, row) in
+                row.map { KBKeySpec(title: $0, variants: arabicVariants[$0] ?? []) }
             }
+            // Row 3: letters + the wide dark backspace (48 class).
+            specs[2].append(KBKeySpec(title: "", kind: .backspace, fixedWidth: 48))
+            board.configure(rows: specs, rowExtraSide: [0, 0, 0])
+        } else {
+            var specs: [[KBKeySpec]] = englishRows.enumerated().map { (_, row) in
+                row.map { KBKeySpec(title: $0, variants: englishVariants[$0] ?? []) }
+            }
+            // Row 3: shift (48) + letters + backspace (48); row 2 is
+            // inset by half a key on each side (stock: +20 side pad).
+            specs[2].insert(KBKeySpec(title: "", kind: .shift, fixedWidth: 48), at: 0)
+            specs[2].append(KBKeySpec(title: "", kind: .backspace, fixedWidth: 48))
+            board.configure(rows: specs, rowExtraSide: [0, 20, 0])
         }
-        lettersStack = stack
-        attach(stack, to: panelContainer)
+        wireBoard(board)
+        attachBoard(board)
+        board.isHidden = currentPanel != .letters
+        lettersBoard = board
     }
 
     func buildNumbersPanel() {
-        numbersStack?.removeFromSuperview()
-        let stack = UIStackView()
-        stack.axis = .vertical
-        stack.spacing = 6
-        stack.distribution = .fillEqually
+        numbersBoard?.removeFromSuperview()
+        let board = KeyboardBoardView()
         let rows = symbolsPage2 ? symbolRows : digitRows
-        for (index, row) in rows.enumerated() {
-            if index == 2 {
-                let outer = UIStackView()
-                outer.axis = .horizontal
-                outer.spacing = 5
-                let toggle = functionKey(symbolsPage2 ? "123" : "#+=", fontSize: 14) {
-                    [weak self] in
-                    guard let self else { return }
-                    self.symbolsPage2.toggle()
-                    self.buildNumbersPanel()
-                }
-                toggle.widthAnchor.constraint(equalToConstant: 52).isActive = true
-                outer.addArrangedSubview(toggle)
-                let letters = UIStackView()
-                letters.axis = .horizontal
-                letters.spacing = 5
-                letters.distribution = .fillEqually
-                for ch in row { letters.addArrangedSubview(letterKey(ch)) }
-                outer.addArrangedSubview(letters)
-                let del = makeBackspaceKey()
-                del.widthAnchor.constraint(equalToConstant: 46).isActive = true
-                outer.addArrangedSubview(del)
-                stack.addArrangedSubview(outer)
-            } else {
-                let rowStack = UIStackView()
-                rowStack.axis = .horizontal
-                rowStack.spacing = 5
-                rowStack.distribution = .fillEqually
-                for ch in row { rowStack.addArrangedSubview(letterKey(ch)) }
-                stack.addArrangedSubview(rowStack)
+        var specs: [[KBKeySpec]] = rows.enumerated().map { (index, row) in
+            row.map { ch -> KBKeySpec in
+                // Stock glyph classes: digits 25, punctuation 27.
+                let isDigit = ch.count == 1 && ch.first?.isNumber == true
+                return KBKeySpec(title: ch, fontSize: isDigit ? 25 : 27)
             }
         }
-        numbersStack = stack
-        attach(stack, to: panelContainer)
+        // Row 3: the #+= / 123 side toggle (48 class) + backspace (48).
+        specs[2].insert(KBKeySpec(title: symbolsPage2 ? "123" : "#+=",
+                                  kind: symbolsPage2 ? .numbersToggle : .symbolsToggle,
+                                  fixedWidth: 48, fontSize: 14), at: 0)
+        specs[2].append(KBKeySpec(title: "", kind: .backspace, fixedWidth: 48))
+        board.configure(rows: specs, rowExtraSide: [0, 0, 0])
+        wireBoard(board)
+        attachBoard(board)
+        board.isHidden = currentPanel != .numbers
+        numbersBoard = board
+    }
+
+    /// Connects a freshly built board to the controller: inserts,
+    /// feedback + callout hooks, shift, page toggles, the backspace
+    /// hold/drag machinery, and long-press alternates on every char
+    /// key that carries variants.
+    private func wireBoard(_ board: KeyboardBoardView) {
+        board.onInsert = { [weak self] raw in self?.insertKey(raw) }
+        board.onKeyDown = { [weak self] key in
+            guard let self else { return }
+            self.keyFeedback()
+            self.showCallout(for: key)
+        }
+        board.onKeyUp = { [weak self] _ in self?.hideCallout() }
+        board.onShift = { [weak self] in self?.tapShift() }
+        board.onSymbolsToggle = { [weak self] in
+            guard let self else { return }
+            self.symbolsPage2 = true
+            self.buildNumbersPanel()
+        }
+        board.onNumbersToggle = { [weak self] in
+            guard let self else { return }
+            self.symbolsPage2 = false
+            self.buildNumbersPanel()
+        }
+        if let del = board.backspaceButton {
+            del.addTarget(self, action: #selector(deleteTouchDown), for: .touchDown)
+            del.addTarget(self, action: #selector(deleteTouchUp),
+                          for: [.touchUpInside, .touchUpOutside, .touchCancel])
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(deletePan(_:)))
+            pan.delegate = self
+            del.addGestureRecognizer(pan)
+        }
+        for button in board.charButtons() where !button.kbVariants.isEmpty {
+            let lp = UILongPressGestureRecognizer(target: self,
+                                                  action: #selector(handleAlternates(_:)))
+            lp.minimumPressDuration = 0.35
+            lp.delegate = self
+            button.addGestureRecognizer(lp)
+        }
+    }
+
+    private func attachBoard(_ board: KeyboardBoardView) {
+        board.translatesAutoresizingMaskIntoConstraints = false
+        panelContainer.addSubview(board)
+        NSLayoutConstraint.activate([
+            board.topAnchor.constraint(equalTo: panelContainer.topAnchor),
+            board.bottomAnchor.constraint(equalTo: panelContainer.bottomAnchor),
+            board.leadingAnchor.constraint(equalTo: panelContainer.leadingAnchor),
+            board.trailingAnchor.constraint(equalTo: panelContainer.trailingAnchor),
+        ])
     }
 
     func attach(_ stack: UIStackView, to container: UIView) {
@@ -570,13 +580,19 @@ class KeyboardViewController: UIInputViewController {
         ])
     }
 
-    // MARK: Function row (always visible, stock shape)
+    // MARK: Function row (always visible, stock shape + field variants)
 
     func buildFunctionRow() {
         functionRow.arrangedSubviews.forEach { $0.removeFromSuperview() }
         functionRow.axis = .horizontal
-        functionRow.spacing = 5
+        functionRow.spacing = KBLayout.gap
         functionRow.alignment = .fill
+
+        // Fixed widths are spec'd at the 402 canvas; scale to the
+        // device width (428 on the 12 Pro Max). Space takes the rest.
+        let canvas = UIScreen.main.bounds.width
+        let scale = canvas / 402
+        func w(_ base: CGFloat) -> CGFloat { (base * scale).rounded() }
 
         if needsInputModeSwitchKey {
             let globe = KeyButton(type: .system)
@@ -584,30 +600,34 @@ class KeyboardViewController: UIInputViewController {
                                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 20)),
                            for: .normal)
             globe.tintColor = KBTheme.ink
-            globe.restingColor = KBTheme.keyFill
-            globe.backgroundColor = KBTheme.keyFill
+            globe.restingColor = KBTheme.funcFill
+            globe.backgroundColor = KBTheme.funcFill
             styleKey(globe)
+            globe.addTarget(self, action: #selector(feedbackOnly), for: .touchDown)
             globe.addAction(UIAction { [weak self] _ in self?.advanceToNextInputMode() },
                             for: .touchUpInside)
-            globe.widthAnchor.constraint(equalToConstant: 42).isActive = true
+            globe.widthAnchor.constraint(equalToConstant: w(48)).isActive = true
             functionRow.addArrangedSubview(globe)
         }
 
         let inNumbers = currentPanel == .numbers
-        let layerKey = functionKey(inNumbers ? "ABC" : "123", fontSize: 17) { [weak self] in
+        let layerKey = functionKey(inNumbers ? "ABC" : "123", fontSize: 18) { [weak self] in
             self?.showPanel(inNumbers ? .letters : .numbers)
         }
-        layerKey.widthAnchor.constraint(equalToConstant: 52).isActive = true
+        layerKey.widthAnchor.constraint(equalToConstant: w(56)).isActive = true
         functionRow.addArrangedSubview(layerKey)
 
-        // iKey22's combined emoji / language key: smiley glyph with the
-        // target-language caption («EN») tucked under it, inside one
-        // white key. The smiley keeps its Stage A behaviour (emoji
-        // panel); the caption keeps the old strip pill's behaviour
-        // (AR ⇄ EN layout switch).
+        // Combined emoji / language key (our feature layer): smiley
+        // glyph with the target-language caption («EN») tucked under
+        // it, inside one key. The smiley opens the emoji panel; the
+        // caption switches the AR ⇄ EN layout.
         let emojiKey = UIView()
-        emojiKey.backgroundColor = KBTheme.keyFill
-        styleKey(emojiKey)
+        emojiKey.backgroundColor = KBTheme.funcFill
+        emojiKey.layer.cornerRadius = KBLayout.keyRadius
+        emojiKey.layer.shadowColor = UIColor.black.cgColor
+        emojiKey.layer.shadowOffset = CGSize(width: 0, height: 1)
+        emojiKey.layer.shadowRadius = 1.5
+        emojiKey.layer.shadowOpacity = 0.35
         let face = UIButton(type: .system)
         face.setImage(UIImage(systemName: "face.smiling",
                               withConfiguration: UIImage.SymbolConfiguration(pointSize: 21)),
@@ -637,114 +657,251 @@ class KeyboardViewController: UIInputViewController {
             caption.bottomAnchor.constraint(equalTo: emojiKey.bottomAnchor, constant: -1),
             caption.heightAnchor.constraint(equalToConstant: 14),
         ])
-        emojiKey.widthAnchor.constraint(equalToConstant: 46).isActive = true
+        emojiKey.widthAnchor.constraint(equalToConstant: w(48)).isActive = true
         functionRow.addArrangedSubview(emojiKey)
 
-        // iKey22 spacebar: plain white, no word on it — just a small
-        // «ع» at its trailing-bottom corner marking the Arabic layout.
+        // Field-variant keys (stock behaviour): email fields gain @
+        // and . flanking the spacebar; URL / web-search fields gain
+        // . and /.
+        if lastKeyboardType == .emailAddress {
+            let at = functionKey("@", fontSize: 18) { [weak self] in self?.insertKey("@") }
+            at.widthAnchor.constraint(equalToConstant: w(44)).isActive = true
+            functionRow.addArrangedSubview(at)
+        } else if lastKeyboardType == .URL || lastKeyboardType == .webSearch {
+            let dot = functionKey(".", fontSize: 18) { [weak self] in self?.insertKey(".") }
+            dot.widthAnchor.constraint(equalToConstant: w(44)).isActive = true
+            functionRow.addArrangedSubview(dot)
+        }
+
+        // Spacebar: plain, like stock (no word, no layout hint).
+        // Hold + drag = the stock trackpad (cursor movement).
         let space = functionKey("", fontSize: 14) { [weak self] in
             self?.insertKey(" ")
         }
         space.restingColor = KBTheme.keyFill
         space.backgroundColor = KBTheme.keyFill
-        if language == .arabic {
-            let hint = UILabel()
-            hint.text = "ع"
-            hint.font = .systemFont(ofSize: 11)
-            hint.textColor = KBTheme.muted
-            hint.translatesAutoresizingMaskIntoConstraints = false
-            space.addSubview(hint)
-            NSLayoutConstraint.activate([
-                hint.bottomAnchor.constraint(equalTo: space.bottomAnchor, constant: -3),
-                hint.leadingAnchor.constraint(equalTo: space.leadingAnchor, constant: 8),
-            ])
-        }
+        let spaceTrack = UILongPressGestureRecognizer(target: self,
+                                                      action: #selector(spaceTrackpad(_:)))
+        spaceTrack.minimumPressDuration = 0.25
+        spaceTrack.delegate = self
+        space.addGestureRecognizer(spaceTrack)
+        spaceKey = space
         functionRow.addArrangedSubview(space)
 
+        if lastKeyboardType == .emailAddress {
+            let dot = functionKey(".", fontSize: 18) { [weak self] in self?.insertKey(".") }
+            dot.widthAnchor.constraint(equalToConstant: w(44)).isActive = true
+            functionRow.addArrangedSubview(dot)
+        } else if lastKeyboardType == .URL || lastKeyboardType == .webSearch {
+            let slash = functionKey("/", fontSize: 18) { [weak self] in self?.insertKey("/") }
+            slash.widthAnchor.constraint(equalToConstant: w(44)).isActive = true
+            functionRow.addArrangedSubview(slash)
+        }
+
         if language == .arabic {
-            // Fathatan over a dotted circle, exactly the videos' glyph.
+            // Fathatan over a dotted circle — the diacritics key.
             let diac = functionKey("\u{25CC}\u{064B}", fontSize: 16) { [weak self] in
                 self?.showPanel(self?.currentPanel == .diacritics ? .letters : .diacritics)
             }
-            diac.widthAnchor.constraint(equalToConstant: 42).isActive = true
+            diac.widthAnchor.constraint(equalToConstant: w(48)).isActive = true
             functionRow.addArrangedSubview(diac)
         }
 
-        // The return GLYPH (⏎), black on white — not the word «إدخال».
-        let ret = functionKey("⏎", fontSize: 20) { [weak self] in
-            self?.insertKey("\n")
+        // Return key: label + prominence follow the field's
+        // returnKeyType (stock behaviour); the plain state is the
+        // return glyph on a function fill.
+        let (returnLabel, prominent) = returnKeyPresentation()
+        let ret = KeyButton(type: .system)
+        if let returnLabel {
+            ret.setTitle(returnLabel, for: .normal)
+            ret.titleLabel?.font = .systemFont(ofSize: 16, weight: .medium)
+            ret.setTitleColor(.white, for: .normal)
+        } else {
+            ret.setImage(UIImage(systemName: "return",
+                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 19)),
+                         for: .normal)
+            ret.tintColor = KBTheme.ink
         }
-        ret.widthAnchor.constraint(equalToConstant: 62).isActive = true
+        let retFill = prominent ? KBTheme.blue : KBTheme.funcFill
+        ret.restingColor = retFill
+        ret.backgroundColor = retFill
+        ret.highlightColor = prominent ? KBTheme.blueHi : KBTheme.keyHi
+        styleKey(ret)
+        ret.addTarget(self, action: #selector(feedbackOnly), for: .touchDown)
+        ret.addAction(UIAction { [weak self] _ in self?.insertKey("\n") }, for: .touchUpInside)
+        ret.widthAnchor.constraint(equalToConstant: w(76)).isActive = true
         functionRow.addArrangedSubview(ret)
+    }
+
+    /// (label, isProminent) for the current returnKeyType — Arabic
+    /// action words, exactly as the stock Arabic keyboard shows them.
+    func returnKeyPresentation() -> (String?, Bool) {
+        switch lastReturnKeyType {
+        case .send: return ("إرسال", true)
+        case .search: return ("بحث", true)
+        case .go: return ("ذهاب", true)
+        case .join: return ("انضمام", true)
+        case .done: return ("تم", false)
+        case .next: return ("التالي", false)
+        case .continue: return ("متابعة", false)
+        default: return (nil, false)
+        }
+    }
+
+    /// Rebuilds the function row when the host field's keyboardType
+    /// or returnKeyType changes (checked on appear + every text
+    /// change; a rebuild happens only on an actual change).
+    func refreshFieldVariants() {
+        let kt = textDocumentProxy.keyboardType ?? .default
+        let rt = textDocumentProxy.returnKeyType ?? .default
+        guard kt != lastKeyboardType || rt != lastReturnKeyType else { return }
+        lastKeyboardType = kt
+        lastReturnKeyType = rt
+        buildFunctionRow()
+    }
+
+    // MARK: Spacebar trackpad (stock: hold the spacebar, drag = cursor)
+
+    @objc func spaceTrackpad(_ gesture: UILongPressGestureRecognizer) {
+        guard let space = spaceKey else { return }
+        switch gesture.state {
+        case .began:
+            spaceTrackpadActive = true
+            trackpadRemainderX = 0
+            trackpadRemainderY = 0
+            hideCallout()
+            impactGenerator.impactOccurred()
+        case .changed:
+            let t = gesture.translation(in: space)
+            gesture.setTranslation(.zero, in: space)
+            trackpadRemainderX += t.x
+            trackpadRemainderY += t.y
+            // Horizontal steps move by characters; vertical steps by
+            // ~a line (15 chars — the proxy exposes no line geometry).
+            while trackpadRemainderX >= 12 {
+                textDocumentProxy.adjustTextPosition(byCharacterOffset: 1)
+                trackpadRemainderX -= 12
+            }
+            while trackpadRemainderX <= -12 {
+                textDocumentProxy.adjustTextPosition(byCharacterOffset: -1)
+                trackpadRemainderX += 12
+            }
+            while trackpadRemainderY >= 28 {
+                textDocumentProxy.adjustTextPosition(byCharacterOffset: 15)
+                trackpadRemainderY -= 28
+            }
+            while trackpadRemainderY <= -28 {
+                textDocumentProxy.adjustTextPosition(byCharacterOffset: -15)
+                trackpadRemainderY += 28
+            }
+        case .ended, .cancelled, .failed:
+            spaceTrackpadActive = false
+        default:
+            break
+        }
     }
 
     // MARK: Typing
 
-    func displayChar(_ ch: String) -> String {
-        if language == .english, shiftState > 0 {
-            return ch.uppercased()
+    /// The case transform: English letters uppercase while shift is
+    /// on (one-shot or lock); everything else passes through.
+    func transformed(_ raw: String) -> String {
+        if language == .english, shiftState > 0, raw.count == 1, raw != " " {
+            return raw.uppercased()
         }
-        return ch
+        return raw
     }
 
     func insertKey(_ raw: String) {
-        let text = (language == .english && shiftState > 0 && raw.count == 1 && raw != " ")
-            ? raw.uppercased() : raw
         if translateMode {
-            if text == "\n" {
+            if raw == "\n" {
                 flashStatus("المحرك يشتغل بالمرحلة الجاية")
                 return
             }
-            translateBuffer += text
+            // Double-space → ". " applies to the draft buffer too.
+            if raw == " ", translateBuffer.hasSuffix(" ") {
+                let head = translateBuffer.dropLast()
+                if let last = head.last, last.isLetter || last.isNumber {
+                    translateBuffer = String(head) + ". "
+                    updateTranslateStrip()
+                    return
+                }
+            }
+            translateBuffer += transformed(raw)
             updateTranslateStrip()
+            consumeOneShotShift(raw)
             return
         }
-        textDocumentProxy.insertText(text)
-        if shiftState == 1 {
-            shiftState = 0
-            refreshLetterTitles()
-            lettersStack.isHidden = currentPanel != .letters
-        }
+        // Double-space → ". " (stock): a second space right after
+        // "<word> " replaces that space with ". ".
+        if raw == " ", applyDoubleSpaceRule() { return }
+        textDocumentProxy.insertText(transformed(raw))
+        consumeOneShotShift(raw)
     }
 
+    /// One-shot shift is consumed by the first letter typed with it;
+    /// caps lock (state 2) is never consumed.
+    private func consumeOneShotShift(_ raw: String) {
+        guard shiftState == 1, raw.count == 1, raw.first?.isLetter == true else { return }
+        shiftState = 0
+        shiftFromAutoCaps = false
+        lettersBoard?.applyShiftState(0, uppercase: false)
+    }
+
+    private func applyDoubleSpaceRule() -> Bool {
+        let before = textDocumentProxy.documentContextBeforeInput ?? ""
+        guard before.hasSuffix(" ") else { return false }
+        let head = before.dropLast()
+        guard let last = head.last, last.isLetter || last.isNumber else { return false }
+        textDocumentProxy.deleteBackward()
+        textDocumentProxy.insertText(". ")
+        return true
+    }
+
+    // MARK: Shift state machine (stock)
+
+    /// Tap = one-shot caps; a second tap within 0.35s = caps lock;
+    /// a tap on lock = off.
     func tapShift() {
-        // Tap = next letter capital; second tap = caps lock; third = off.
-        shiftState = (shiftState + 1) % 3
-        refreshLetterTitles()
-        lettersStack.isHidden = currentPanel != .letters
+        let now = Date()
+        if shiftState == 2 {
+            shiftState = 0
+        } else if shiftState == 1, let last = lastShiftTapAt,
+                  now.timeIntervalSince(last) < 0.35 {
+            shiftState = 2
+        } else {
+            shiftState = 1
+        }
+        lastShiftTapAt = now
+        shiftFromAutoCaps = false
+        lettersBoard?.applyShiftState(shiftState, uppercase: shiftState > 0)
     }
 
-    /// Shift changes used to rebuild the whole letters panel on every
-    /// capital letter — dozens of fresh buttons per keystroke, a
-    /// visible hitch against the stock keyboard's instant case flip.
-    /// The key actions carry the RAW letter (insertKey applies the
-    /// case itself), so a shift change only needs the TITLES flipped
-    /// in place, plus the shift key's own glyph and active fill.
-    /// Letter glyphs stay plain system font, exactly like stock.
-    func refreshLetterTitles() {
-        func walk(_ view: UIView) {
-            for sub in view.subviews {
-                if let button = sub as? KeyButton,
-                   let title = button.title(for: .normal) {
-                    if title == "⇧" || title == "⇪" {
-                        button.setTitle(shiftState == 0 ? "⇧" : "⇪", for: .normal)
-                        let fill = shiftState > 0 ? KBTheme.lavenderSoft : KBTheme.funcFill
-                        button.restingColor = fill
-                        button.backgroundColor = fill
-                    } else if title.count == 1, let ch = title.first,
-                              ch.isASCII, ch.isLetter {
-                        button.setTitle(displayChar(String(ch).lowercased()), for: .normal)
-                    }
-                }
-                walk(sub)
-            }
+    /// Auto-capitalisation (stock): at a sentence start — empty
+    /// field, after a newline, or after ". "/"! "/"؟ " — the next
+    /// letter is capital. An auto-caps one-shot that the context no
+    /// longer justifies is quietly withdrawn; a manual one is not.
+    func evaluateAutoCaps() {
+        guard language == .english, shiftState != 2 else { return }
+        let before = textDocumentProxy.documentContextBeforeInput ?? ""
+        let shouldCap = before.isEmpty
+            || before.hasSuffix("\n")
+            || before.range(of: "[.!?؟][ ]+$", options: .regularExpression) != nil
+        if shouldCap, shiftState == 0 {
+            shiftState = 1
+            shiftFromAutoCaps = true
+            lettersBoard?.applyShiftState(1, uppercase: true)
+        } else if !shouldCap, shiftState == 1, shiftFromAutoCaps {
+            shiftState = 0
+            shiftFromAutoCaps = false
+            lettersBoard?.applyShiftState(0, uppercase: false)
         }
-        if let stack = lettersStack { walk(stack) }
     }
 
     func toggleLanguage() {
         language = language == .arabic ? .english : .arabic
         shiftState = 0
+        shiftFromAutoCaps = false
         symbolsPage2 = false
         buildLettersPanel()
         buildNumbersPanel()
@@ -752,9 +909,125 @@ class KeyboardViewController: UIInputViewController {
         showPanel(currentPanel == .numbers ? .numbers : .letters)
     }
 
+    // MARK: Key callout (stock: the magnified glyph bubble)
+
+    func showCallout(for key: KeyButton) {
+        let glyph = key.title(for: .normal) ?? ""
+        guard !glyph.isEmpty, glyph.count <= 2 else { return }
+        if calloutView == nil {
+            let v = UIView()
+            v.backgroundColor = KBTheme.keySolid
+            v.layer.cornerRadius = 10
+            v.layer.shadowColor = UIColor.black.cgColor
+            v.layer.shadowOffset = CGSize(width: 0, height: 2)
+            v.layer.shadowRadius = 6
+            v.layer.shadowOpacity = 0.4
+            let l = UILabel()
+            l.textColor = .white
+            l.font = .systemFont(ofSize: 34)
+            l.textAlignment = .center
+            v.addSubview(l)
+            calloutView = v
+            calloutLabel = l
+        }
+        guard let v = calloutView, let l = calloutLabel else { return }
+        if v.superview == nil { view.addSubview(v) }
+        l.text = glyph
+        let kf = key.convert(key.bounds, to: view)
+        let w = max(kf.width + 6, 44)
+        let h: CGFloat = 88
+        var x = kf.midX - w / 2
+        x = min(max(x, 2), max(view.bounds.width - w - 2, 2))
+        v.frame = CGRect(x: x, y: kf.maxY - h, width: w, height: h)
+        l.frame = CGRect(x: 0, y: 2, width: w, height: 52)
+        view.bringSubviewToFront(v)
+    }
+
+    func hideCallout() {
+        calloutView?.removeFromSuperview()
+    }
+
+    // MARK: Long-press alternates (stock variant strip)
+
+    @objc func handleAlternates(_ gesture: UILongPressGestureRecognizer) {
+        guard let key = gesture.view as? KeyButton, !key.kbVariants.isEmpty else { return }
+        switch gesture.state {
+        case .began:
+            hideCallout()
+            openAltBar(for: key)
+            updateAltSelection(at: gesture.location(in: view))
+        case .changed:
+            updateAltSelection(at: gesture.location(in: view))
+        case .ended:
+            if altVariants.indices.contains(altSelected) {
+                insertKey(altVariants[altSelected])
+            }
+            closeAltBar()
+        case .cancelled, .failed:
+            closeAltBar()
+        default:
+            break
+        }
+    }
+
+    private func openAltBar(for key: KeyButton) {
+        closeAltBar()
+        altVariants = key.kbVariants
+        let bar = UIView()
+        bar.backgroundColor = KBTheme.keySolid
+        bar.layer.cornerRadius = 10
+        bar.layer.shadowColor = UIColor.black.cgColor
+        bar.layer.shadowOffset = CGSize(width: 0, height: 2)
+        bar.layer.shadowRadius = 6
+        bar.layer.shadowOpacity = 0.4
+        let kf = key.convert(key.bounds, to: view)
+        let cellW = max(kf.width + 4, 40)
+        let w = min(cellW * CGFloat(altVariants.count), view.bounds.width - 8)
+        var x = kf.midX - w / 2
+        x = min(max(x, 4), max(view.bounds.width - w - 4, 4))
+        let h: CGFloat = 54
+        let y = max(kf.minY - h - 6, 2)
+        bar.frame = CGRect(x: x, y: y, width: w, height: h)
+        altButtons = []
+        let eachW = altVariants.isEmpty ? w : w / CGFloat(altVariants.count)
+        for (i, variant) in altVariants.enumerated() {
+            let b = UIButton(type: .system)
+            b.setTitle(variant, for: .normal)
+            b.titleLabel?.font = .systemFont(ofSize: 24)
+            b.setTitleColor(.white, for: .normal)
+            b.frame = CGRect(x: CGFloat(i) * eachW, y: 4, width: eachW, height: h - 8)
+            b.layer.cornerRadius = 7
+            b.isUserInteractionEnabled = false
+            bar.addSubview(b)
+            altButtons.append(b)
+        }
+        view.addSubview(bar)
+        altBar = bar
+        altSelected = 0
+    }
+
+    private func updateAltSelection(at point: CGPoint) {
+        guard let bar = altBar, !altButtons.isEmpty else { return }
+        let p = bar.convert(point, from: view)
+        var idx = Int(p.x / (bar.bounds.width / CGFloat(altButtons.count)))
+        idx = min(max(idx, 0), altButtons.count - 1)
+        altSelected = idx
+        for (i, b) in altButtons.enumerated() {
+            b.backgroundColor = i == idx ? KBTheme.keyHi : .clear
+        }
+    }
+
+    func closeAltBar() {
+        altBar?.removeFromSuperview()
+        altBar = nil
+        altButtons = []
+        altVariants = []
+    }
+
     // MARK: Backspace — tap / hold / drag-delete («المسح»)
 
     @objc func deleteTouchDown() {
+        keyFeedback()
         deleteDragCount = 0
         deleteDragActive = false
         deleteDidRepeat = false
@@ -797,12 +1070,12 @@ class KeyboardViewController: UIInputViewController {
             updatePasteChipVisibility()   // the drag counter owns the strip now
             // Snapshot the text before the cursor so the drag's erased
             // suffix can land in the undo buffer when the drag ends
-            // (the strip's «تراجع» chip — iKey22's post-delete undo).
-            // Host-field mode only: in translate mode the deletes edit
-            // the local buffer, which carries no undo semantics.
+            // (the strip's «تراجع» chip). Host-field mode only: in
+            // translate mode the deletes edit the local buffer, which
+            // carries no undo semantics.
             dragSnapshot = translateMode ? nil
                 : (textDocumentProxy.documentContextBeforeInput ?? "")
-            // The dragged delete key turns soft gray, as in the videos.
+            // The dragged delete key fills highlighted, stock-like.
             if let key = gesture.view as? KeyButton {
                 key.restingColor = KBTheme.keyHi
                 key.backgroundColor = KBTheme.keyHi
@@ -826,8 +1099,8 @@ class KeyboardViewController: UIInputViewController {
                 finishDragErase()
             }
             if let key = gesture.view as? KeyButton {
-                key.restingColor = KBTheme.keyFill
-                key.backgroundColor = KBTheme.keyFill
+                key.restingColor = KBTheme.funcFill
+                key.backgroundColor = KBTheme.funcFill
             }
             deleteDragActive = false
             deleteDragCount = 0
@@ -1020,4 +1293,10 @@ extension KeyboardViewController: UIGestureRecognizerDelegate {
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         true
     }
+}
+
+/// Stock key clicks: the controller opts the input view into audio
+/// feedback; playInputClick() is then called on every key-DOWN.
+extension KeyboardViewController: UIInputViewAudioFeedback {
+    var enableInputClicksWhenVisible: Bool { true }
 }

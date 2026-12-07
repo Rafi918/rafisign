@@ -124,17 +124,59 @@ public enum ClipStore {
         SecItemDelete(query as CFDictionary)
     }
 
-    // MARK: Store location
+    // MARK: Store location — layered fallback (Requirement #1)
+    //
+    // Tier 1: the App Group container (the real shared store).
+    // Tier 2: the process's own sandbox container — reached when a
+    //         re-sign / reinstall breaks the group entitlement and
+    //         containerURL returns nil (the 2026-12-07 dead-board
+    //         incident). The store keeps working inside the process
+    //         instead of dying; app ↔ extension sharing resumes once
+    //         the group is healthy again.
+    // Tier 3: memory only — clips live for the session; nothing
+    //         persists, but nothing breaks either.
+    // Sealing, index format, dedupe and expiry semantics are
+    // IDENTICAL on every tier — only the storage root differs.
 
-    private static func storeDir() -> URL? {
-        guard let container = FileManager.default
-            .containerURL(forSecurityApplicationGroupIdentifier: appGroupID) else {
-            return nil
+    private enum StoreBackend {
+        case directory(URL)
+        case memory
+    }
+
+    private static var cachedBackend: StoreBackend?
+    private static var memoryIndexData: Data?
+    private static var memoryBlobs: [String: Data] = [:]
+
+    private static func backend() -> StoreBackend {
+        if let cachedBackend { return cachedBackend }
+        let resolved = resolveBackend()
+        cachedBackend = resolved
+        return resolved
+    }
+
+    private static func resolveBackend() -> StoreBackend {
+        if let container = FileManager.default
+            .containerURL(forSecurityApplicationGroupIdentifier: appGroupID),
+           let dir = prepareStoreDir(in: container) {
+            return .directory(dir)
         }
+        if let support = FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+           let dir = prepareStoreDir(in: support) {
+            return .directory(dir)
+        }
+        return .memory
+    }
+
+    private static func prepareStoreDir(in container: URL) -> URL? {
         let dir = container.appendingPathComponent(storeDirName, isDirectory: true)
         let fm = FileManager.default
         if !fm.fileExists(atPath: dir.path) {
-            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            do {
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            } catch {
+                return nil
+            }
             try? fm.setAttributes([.protectionKey: FileProtectionType.complete],
                                   ofItemAtPath: dir.path)
             var values = URLResourceValues()
@@ -145,8 +187,77 @@ public enum ClipStore {
         return dir
     }
 
-    /// True when the shared container is reachable (entitlement alive).
-    public static var isAvailable: Bool { storeDir() != nil }
+    /// True when a persistent store root exists (App Group or the
+    /// sandbox fallback). Memory-only counts as unavailable here —
+    /// the container app uses this for its "reinstall" guidance.
+    public static var isAvailable: Bool {
+        if case .directory = backend() { return true }
+        return false
+    }
+
+    /// True when clips can actually be read/written right now, on
+    /// ANY tier. A dead Keychain is the only hard stop. Hosts (the
+    /// keyboard) probe this off the main thread, never on a render
+    /// path.
+    public static var isUsable: Bool {
+        queue.sync { loadOrCreateMasterKey() != nil }
+    }
+
+    // MARK: Backend I/O (index + blobs, identical on every tier)
+
+    private static func readIndexData() -> Data? {
+        switch backend() {
+        case .directory(let dir):
+            return try? Data(contentsOf: dir.appendingPathComponent(indexName))
+        case .memory:
+            return memoryIndexData
+        }
+    }
+
+    private static func writeIndexData(_ data: Data) {
+        switch backend() {
+        case .directory(let dir):
+            try? data.write(to: dir.appendingPathComponent(indexName),
+                            options: [.atomic, .completeFileProtection])
+        case .memory:
+            memoryIndexData = data
+        }
+    }
+
+    private static func readBlob(_ name: String) -> Data? {
+        switch backend() {
+        case .directory(let dir):
+            return try? Data(contentsOf: dir.appendingPathComponent(name))
+        case .memory:
+            return memoryBlobs[name]
+        }
+    }
+
+    @discardableResult
+    private static func writeBlob(_ data: Data, name: String) -> Bool {
+        switch backend() {
+        case .directory(let dir):
+            do {
+                try data.write(to: dir.appendingPathComponent(name),
+                               options: [.atomic, .completeFileProtection])
+                return true
+            } catch {
+                return false
+            }
+        case .memory:
+            memoryBlobs[name] = data
+            return true
+        }
+    }
+
+    private static func removeBlob(_ name: String) {
+        switch backend() {
+        case .directory(let dir):
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
+        case .memory:
+            memoryBlobs[name] = nil
+        }
+    }
 
     // MARK: Sealing helpers
 
@@ -166,9 +277,8 @@ public enum ClipStore {
 
     // MARK: Index (sealed JSON of [ClipRecord])
 
-    private static func loadIndex(key: SymmetricKey, dir: URL) -> [ClipRecord] {
-        let url = dir.appendingPathComponent(indexName)
-        guard let sealed = try? Data(contentsOf: url),
+    private static func loadIndex(key: SymmetricKey) -> [ClipRecord] {
+        guard let sealed = readIndexData(),
               let json = open(sealed, key: key),
               let records = try? JSONDecoder().decode([ClipRecord].self, from: json) else {
             return []
@@ -176,29 +286,27 @@ public enum ClipStore {
         return records
     }
 
-    private static func saveIndex(_ records: [ClipRecord], key: SymmetricKey, dir: URL) {
+    private static func saveIndex(_ records: [ClipRecord], key: SymmetricKey) {
         guard let json = try? JSONEncoder().encode(records),
               let sealed = seal(json, key: key) else { return }
-        let url = dir.appendingPathComponent(indexName)
-        try? sealed.write(to: url, options: [.atomic, .completeFileProtection])
+        writeIndexData(sealed)
     }
 
     // MARK: Public CRUD (all serialized on `queue`)
 
     public static func allClips() -> [ClipRecord] {
         queue.sync {
-            guard let key = loadOrCreateMasterKey(), let dir = storeDir() else { return [] }
-            var records = loadIndex(key: key, dir: dir)
+            guard let key = loadOrCreateMasterKey() else { return [] }
+            var records = loadIndex(key: key)
             let now = Date()
             let alive = records.filter { $0.expiresAt.map { $0 > now } ?? true }
             if alive.count != records.count {
                 // Purge expired payloads with their metadata.
                 let dead = records.filter { r in !alive.contains { $0.id == r.id } }
                 for record in dead {
-                    try? FileManager.default.removeItem(
-                        at: dir.appendingPathComponent(record.blobName))
+                    removeBlob(record.blobName)
                 }
-                saveIndex(alive, key: key, dir: dir)
+                saveIndex(alive, key: key)
                 records = alive
             }
             return records.sorted {
@@ -223,8 +331,8 @@ public enum ClipStore {
 
     private static func addPayload(_ payload: Data, kind: String) -> ClipRecord? {
         queue.sync {
-            guard let key = loadOrCreateMasterKey(), let dir = storeDir() else { return nil }
-            var records = loadIndex(key: key, dir: dir)
+            guard let key = loadOrCreateMasterKey() else { return nil }
+            var records = loadIndex(key: key)
             let fingerprint = hmac(of: payload, key: key)
             if let existing = records.first(where: { $0.dedupeHMAC == fingerprint }) {
                 // Refresh recency instead of duplicating.
@@ -232,18 +340,13 @@ public enum ClipStore {
                 refreshed.createdAt = Date()
                 records.removeAll { $0.id == existing.id }
                 records.append(refreshed)
-                saveIndex(records, key: key, dir: dir)
+                saveIndex(records, key: key)
                 return refreshed
             }
             guard let sealed = seal(payload, key: key) else { return nil }
             let id = UUID()
             let blobName = id.uuidString + ".clip"
-            let blobURL = dir.appendingPathComponent(blobName)
-            do {
-                try sealed.write(to: blobURL, options: [.atomic, .completeFileProtection])
-            } catch {
-                return nil
-            }
+            guard writeBlob(sealed, name: blobName) else { return nil }
             let sensitive = kind == "text"
                 && classifySensitive(text: String(decoding: payload, as: UTF8.self))
             let record = ClipRecord(
@@ -266,13 +369,12 @@ public enum ClipStore {
                     .sorted { $0.createdAt < $1.createdAt }
                 var excess = records.count - maxClips
                 for victim in unpinnedOldest where excess > 0 {
-                    try? FileManager.default.removeItem(
-                        at: dir.appendingPathComponent(victim.blobName))
+                    removeBlob(victim.blobName)
                     records.removeAll { $0.id == victim.id }
                     excess -= 1
                 }
             }
-            saveIndex(records, key: key, dir: dir)
+            saveIndex(records, key: key)
             return record
         }
     }
@@ -280,9 +382,8 @@ public enum ClipStore {
     /// Decrypted payload for a record (text bytes or PNG bytes).
     public static func payload(for record: ClipRecord) -> Data? {
         queue.sync {
-            guard let key = loadOrCreateMasterKey(), let dir = storeDir() else { return nil }
-            let url = dir.appendingPathComponent(record.blobName)
-            guard let sealed = try? Data(contentsOf: url) else { return nil }
+            guard let key = loadOrCreateMasterKey() else { return nil }
+            guard let sealed = readBlob(record.blobName) else { return nil }
             return open(sealed, key: key)
         }
     }
@@ -294,49 +395,47 @@ public enum ClipStore {
 
     public static func setPinned(id: UUID, pinned: Bool) {
         queue.sync {
-            guard let key = loadOrCreateMasterKey(), let dir = storeDir() else { return }
-            var records = loadIndex(key: key, dir: dir)
+            guard let key = loadOrCreateMasterKey() else { return }
+            var records = loadIndex(key: key)
             guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
             records[idx].isPinned = pinned
             // Pinning a sensitive clip lifts its short expiry: the user
             // explicitly chose to keep it.
             if pinned { records[idx].expiresAt = nil }
-            saveIndex(records, key: key, dir: dir)
+            saveIndex(records, key: key)
         }
     }
 
     public static func setCollection(id: UUID, collection: String?) {
         queue.sync {
-            guard let key = loadOrCreateMasterKey(), let dir = storeDir() else { return }
-            var records = loadIndex(key: key, dir: dir)
+            guard let key = loadOrCreateMasterKey() else { return }
+            var records = loadIndex(key: key)
             guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
             records[idx].collection = collection
-            saveIndex(records, key: key, dir: dir)
+            saveIndex(records, key: key)
         }
     }
 
     public static func delete(id: UUID) {
         queue.sync {
-            guard let key = loadOrCreateMasterKey(), let dir = storeDir() else { return }
-            var records = loadIndex(key: key, dir: dir)
+            guard let key = loadOrCreateMasterKey() else { return }
+            var records = loadIndex(key: key)
             if let record = records.first(where: { $0.id == id }) {
-                try? FileManager.default.removeItem(
-                    at: dir.appendingPathComponent(record.blobName))
+                removeBlob(record.blobName)
             }
             records.removeAll { $0.id == id }
-            saveIndex(records, key: key, dir: dir)
+            saveIndex(records, key: key)
         }
     }
 
     public static func deleteAll() {
         queue.sync {
-            guard let key = loadOrCreateMasterKey(), let dir = storeDir() else { return }
-            let records = loadIndex(key: key, dir: dir)
+            guard let key = loadOrCreateMasterKey() else { return }
+            let records = loadIndex(key: key)
             for record in records {
-                try? FileManager.default.removeItem(
-                    at: dir.appendingPathComponent(record.blobName))
+                removeBlob(record.blobName)
             }
-            saveIndex([], key: key, dir: dir)
+            saveIndex([], key: key)
         }
     }
 
@@ -411,7 +510,10 @@ public enum ClipStore {
     @discardableResult
     public static func captureFromPasteboardIfNeeded() -> Bool {
         let pb = UIPasteboard.general
-        guard let defaults = UserDefaults(suiteName: appGroupID) else { return false }
+        // If the App Group suite is unreachable (broken entitlement),
+        // track the change count in the process's own defaults so
+        // capture keeps working on the fallback tiers.
+        let defaults = UserDefaults(suiteName: appGroupID) ?? .standard
         let seen = defaults.integer(forKey: "clipstore.lastChangeCount")
         guard pb.changeCount != seen else { return false }
 
