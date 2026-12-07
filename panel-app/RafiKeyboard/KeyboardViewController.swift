@@ -685,6 +685,15 @@ class KeyboardViewController: UIInputViewController {
         spaceTrack.minimumPressDuration = 0.25
         spaceTrack.delegate = self
         space.addGestureRecognizer(spaceTrack)
+        // The long-press only ACTIVATES trackpad mode; the drag
+        // translation lives on this pan recognizer (a long-press
+        // recognizer has no translation API). The two recognize
+        // simultaneously (the delegate returns true), and the pan's
+        // deltas are consumed only while trackpad mode is active.
+        let spacePan = UIPanGestureRecognizer(target: self,
+                                              action: #selector(spaceTrackpadPan(_:)))
+        spacePan.delegate = self
+        space.addGestureRecognizer(spacePan)
         spaceKey = space
         functionRow.addArrangedSubview(space)
 
@@ -761,9 +770,18 @@ class KeyboardViewController: UIInputViewController {
     }
 
     // MARK: Spacebar trackpad (stock: hold the spacebar, drag = cursor)
+    //
+    // Two recognizers, two jobs. The long-press ACTIVATES trackpad
+    // mode at 0.25s — its recognition cancels the spacebar's pending
+    // touch, so a trackpad hold never inserts a space — and the pan
+    // supplies the drag translation (UILongPressGestureRecognizer
+    // has no translation/setTranslation; calling them on it is what
+    // broke the 1.4.3 archive). Pan deltas are zeroed on every
+    // change whether or not the mode is active, so nothing jumps
+    // when the mode engages mid-drag; they move the cursor only
+    // while the mode is active.
 
     @objc func spaceTrackpad(_ gesture: UILongPressGestureRecognizer) {
-        guard let space = spaceKey else { return }
         switch gesture.state {
         case .began:
             spaceTrackpadActive = true
@@ -771,9 +789,20 @@ class KeyboardViewController: UIInputViewController {
             trackpadRemainderY = 0
             hideCallout()
             impactGenerator.impactOccurred()
+        case .ended, .cancelled, .failed:
+            spaceTrackpadActive = false
+        default:
+            break
+        }
+    }
+
+    @objc func spaceTrackpadPan(_ gesture: UIPanGestureRecognizer) {
+        guard let space = spaceKey else { return }
+        switch gesture.state {
         case .changed:
             let t = gesture.translation(in: space)
             gesture.setTranslation(.zero, in: space)
+            guard spaceTrackpadActive else { return }
             trackpadRemainderX += t.x
             trackpadRemainderY += t.y
             // Horizontal steps move by characters; vertical steps by
