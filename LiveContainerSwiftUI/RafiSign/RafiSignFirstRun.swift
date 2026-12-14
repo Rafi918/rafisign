@@ -257,9 +257,15 @@ enum RafiSignFirstRun {
             if overrides["disableAnisetteRotation"] == nil { defaults["disableAnisetteRotation"] = true }
             // Selected anisette server: "SideStore (New)".
             if overrides["menuAnisetteURL"] == nil { defaults["menuAnisetteURL"] = "https://new.ani.sidestore.io" }
-            // Client-info override for the 2026-11-20 GrandSlam rejection
-            // (SideStore issue #1761): "Mac OS X", not "macOS;", akd client.
-            if overrides["customAnisetteClientInfo"] == nil { defaults["customAnisetteClientInfo"] = "<MacBookPro13,3> <Mac OS X;10.12.6;16G29> <com.apple.AuthKit/1 (com.apple.akd/1.0)>" }
+            // Client-info override (SideStore issue #1761; modernised
+            // 2.6.4): the a-Shell engine's MacBookPro18,3 / Mac OS X
+            // 26.6 akd identity — "Mac OS X", not "macOS;". The old
+            // 10.12.6 pin is itself rejected by Apple now. Single
+            // source of truth: RafiSignSettingsGuard's pins.
+            if overrides["customAnisetteClientInfo"] == nil {
+                defaults["customAnisetteClientInfo"] = RafiSignSettingsGuard.pinnedClientInfo
+                defaults["customAnisetteUserAgent"] = RafiSignSettingsGuard.pinnedUserAgent
+            }
             // Refresh machinery on (also SideStore's registered defaults;
             // written explicitly so they persist in the guest domain).
             if overrides["isBackgroundRefreshEnabled"] == nil { defaults["isBackgroundRefreshEnabled"] = true }

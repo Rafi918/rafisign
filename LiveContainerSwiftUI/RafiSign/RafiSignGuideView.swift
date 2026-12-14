@@ -1,10 +1,28 @@
 import SwiftUI
 
 struct RafiSignGuideView: View {
+    /// 2.6.4: armed once by the identity migration when this device
+    /// carried the old rejected identity — see
+    /// RafiSignSettingsGuard.adiResetGuidanceKey.
+    @State private var showAdiResetGuidance =
+        UserDefaults.standard.bool(forKey: RafiSignSettingsGuard.adiResetGuidanceKey)
+
     var body: some View {
         List {
             Section {
                 Text("دليل RafiSign — البداية والإصلاح")
+            }
+
+            if showAdiResetGuidance {
+                Section(header: Text("تحديث الهوية — خطوة لمرة واحدة عند الحاجة")) {
+                    Text("حدّثنا بصمة الجهاز المضبوطة منّا إلى بصمة أحدث تقبلها Apple. إذا التجديد وتسجيل الدخول شغالين طبيعي، لا تسوي أي شي.")
+                    Text("فقط إذا طلع لك خطأ ‎-22410 أو رفض تسجيل الدخول: افتح SideStore داخل RafiSign ثم الإعدادات ثم «User Customizations» ثم «Reset adi.pb»، وخلّي خيار إبقاء الترويسات (Keep Headers) مفعّلاً، ثم «Reset & Sign Out»، وبعدها سجّل الدخول مرة واحدة فقط وانتظر.")
+                    Text("تنبيه: هذي الخطوة تسجّل خروجك من SideStore، فلا تنفّذها إلا إذا احتجتها فعلاً.")
+                    Button("فهمت — لا تعرضها بعد") {
+                        UserDefaults.standard.set(false, forKey: RafiSignSettingsGuard.adiResetGuidanceKey)
+                        showAdiResetGuidance = false
+                    }
+                }
             }
 
             Section {
@@ -31,7 +49,7 @@ struct RafiSignGuideView: View {
                 Text("١. افتح إعدادات SideStore داخل RafiSign")
                 Text("٢. «On-Device Anisette» مطفأة منّا مسبقاً — تأكد فقط أنها مطفأة، وأعد التشغيل إذا طلب")
                 Text("٣. خادم Anisette مضبوط منّا على «SideStore (New)» والتدوير التلقائي مطفأ — تأكد فقط من «Anisette Servers»")
-                Text("٤. «Client Info» مضبوطة منّا على بصمة MacBookPro13,3 (Mac OS X;10.12.6;16G29 — akd) — تأكد فقط من «Anisette Client Configuration»")
+                Text("٤. «Client Info» مضبوطة منّا على بصمة MacBookPro18,3 (Mac OS X;26.6;25F84 — akd) — تأكد فقط من «Anisette Client Configuration»")
                 Text("٥. خطوة «Remote Server Sync» ثم «Fetch» ثم «Save as Overrides» غير مطلوبة — ضبطناها عنك؛ نفّذها فقط إذا بدّلت الخادم بنفسك")
                 Text("٦. «Reset adi.pb» لا تحتاجها أول مرة — فقط إذا طلبها إصلاح خطأ بالأسفل، واترك خيار إبقاء الترويسات (Keep Headers) مفعّلاً")
                 Text("٧. سجّل الدخول مرة واحدة وانتظر — أول محاولة قد تأخذ دقيقة؛ لا تكرر المحاولات بسرعة حتى لا يوقف Apple الدخول مؤقتاً")
@@ -57,6 +75,12 @@ struct RafiSignGuideView: View {
                     Text("‎-80045/80046")
                     Text("Apple رفضت الدخول لعدم تطابق إعدادات الهوية")
                     Text("الإجراء: تأكد أن إعدادات Anisette المضبوطة منّا بالأعلى مثل ما هي ثم سجّل من جديد")
+                }
+
+                VStack(alignment: .leading) {
+                    Text("‎-22410")
+                    Text("بيانات التهيئة القديمة ما تطابق بصمة الجهاز الحالية")
+                    Text("الإجراء: من إعدادات SideStore ثم «User Customizations» نفّذ «Reset adi.pb» مع إبقاء الترويسات (Keep Headers) مفعّلاً، ثم سجّل الدخول مرة واحدة فقط")
                 }
 
                 VStack(alignment: .leading) {
