@@ -1385,10 +1385,15 @@ class App:
             self.i["apps"] = listed
         return ""
 
-    def refresh(self, only=None):
+    def refresh(self, only=None, report=None):
         """Refreshes apps siboot installed: a new profile when it's signed with
         the certificate siboot signs with, else signed and installed again
-        from the IPA it was installed from."""
+        from the IPA it was installed from. `report(name, bundle_id, ok,
+        detail)`, when given, hears each app's end as it happens — True
+        with the new expiry, False with the error's words, None with
+        "gone" for an app no longer on the iPhone (`rafiboot renew`
+        prints a line per app from it; the page passes none and sees
+        exactly what it saw before)."""
         entries = [e for e in install.installed() if only is None or e.bundle_id == only]
         if not entries:
             raise Failure("siboot didn't install this app, so it has no IPA to sign it again from.")
@@ -1407,6 +1412,8 @@ class App:
             if on_device and entry.bundle_id not in on_device:
                 log("refresh: %s is gone from the iPhone; forgetting it" % entry.bundle_id)
                 install.save([e for e in install.installed() if e.bundle_id != entry.bundle_id])
+                if report is not None:
+                    report(entry.name, entry.bundle_id, None, "gone")
                 continue
             self.status("Refreshing %s" % entry.name)
             try:
@@ -1423,10 +1430,14 @@ class App:
                 entry.expires = expires
                 done.append(entry.name)
                 install.remember(entry)
+                if report is not None:
+                    report(entry.name, entry.bundle_id, True, expires)
             except Cancelled:
                 raise
             except Exception as e:
                 failed.append("%s: %s" % (entry.name, e))
+                if report is not None:
+                    report(entry.name, entry.bundle_id, False, str(e))
         # Read again, so the list shows the new days.
         try:
             self.load_apps()

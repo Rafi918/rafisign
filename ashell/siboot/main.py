@@ -2,6 +2,7 @@
 
     siboot             open siboot
     siboot update      update siboot
+    siboot renew       renew the apps, no page (rafiboot.renew)
     siboot log         print the log
     siboot --version
 
@@ -29,6 +30,7 @@ UPDATED = 75        # main()'s answer when siboot is to start again into a new b
 
 USAGE = """rafiboot          open rafiboot
 rafiboot update   update rafiboot
+rafiboot renew    renew the apps (no page)
 rafiboot log      print the log
 rafiboot --version"""
 
@@ -292,7 +294,7 @@ def main(argv, restarted=False, kept=None):
     if command in ("--version", "-V"):
         say("rafiboot %s" % VERSION)
         return 0
-    if command in ("-h", "--help", "help") or (command not in (None, "update", "log")) or len(argv) > 1:
+    if command in ("-h", "--help", "help") or (command not in (None, "update", "renew", "log")) or len(argv) > 1:
         say(USAGE)
         return 0 if command in ("-h", "--help", "help") else 2
     if command == "log":
@@ -301,6 +303,17 @@ def main(argv, restarted=False, kept=None):
         return 0
     running = Running.load()
     there = running if running and running.answers() else None
+    if command == "renew":
+        if there:
+            # The page holds the device and the sign-in; renewing
+            # beside it would race both. Close it first (its page is
+            # shown so the way is one tap), and say so in the exit
+            # code too: nothing was renewed.
+            say(style(BOLD, "rafiboot مشتغل — وقّفه أول مرة"))
+            say(style(BOLD, "وبعدين جدّد."))
+            show_page(there.url())
+            return 1
+        return renew()
     if command == "update":
         if there:
             say(style(BOLD, "rafiboot is running: update it"))
@@ -364,6 +377,24 @@ def update():
         say(style(GREEN, "✓") + " " + style(BOLD, "Updated to %s." % version))
         say("Type rafiboot to open it.")
     return 0
+
+
+def renew():
+    # RafiBoot 2.6.4: `rafiboot renew` renews every app from the
+    # saved sign-in, without the page (rafiboot.renew) — the command
+    # a Shortcut runs. An engine-only build carries no rafiboot
+    # package beside the engine, so it has no renew to run; say so
+    # plainly rather than opening the page a Shortcut can't use. A
+    # miss anywhere else is a broken build and stays loud, as in
+    # update() above.
+    try:
+        from rafiboot import renew as renew_mod
+    except ModuleNotFoundError as e:
+        if e.name != "rafiboot":
+            raise
+        say(style(RED, "! rafiboot renew isn't in this build."))
+        return 1
+    return renew_mod.renew(say, style, RED)
 
 
 def read_lines(typed):

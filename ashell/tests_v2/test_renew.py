@@ -1,0 +1,287 @@
+"""`rafiboot renew` (2.6.4) and the modern anisette identity:
+
+(a) the command renews the registry's apps by the engine's own
+    refresh, renews an unregistered app a profile proves carries the
+    same certificate, skips another certificate's app with a line,
+    re-plants RafiSign's sign-in seed with a freshly minted token,
+    prints one Arabic line per app and exits 0;
+(b) a dead saved session stops with the one-sign-in line, exit 1,
+    the session resumed exactly once and no token minted; Apple's
+    limiting (429) stops the same way with its own line;
+(c) a seed that can't be planted warns and the renewal still exits 0;
+(d) one app failing makes the exit 1 while the rest still renew;
+(e) payload pins the engine's current Mac, _assert_phase8 replaces
+    the old 10.12.6 identity with it and never overwrites an
+    identity the engine already fixed;
+(f) main dispatches `renew` and its usage names it.
+
+The iPhone and Apple are stood in for the way tests_v2/test_v2.py
+and upstream's Tools tests stand them in. Run from the ashell folder:
+    python3 -I tests_v2/test_renew.py
+"""
+
+import datetime
+import os
+import plistlib
+import sys
+import threading
+import types
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests"))
+
+import helpers  # noqa: E402,F401  (upstream's: a scratch SIBOOT_HOME, identities)
+from helpers import identity  # noqa: E402
+
+from siboot import app as app_mod, handoff, install, main as main_mod  # noqa: E402
+from siboot.apple import anisette, gsa, portal  # noqa: E402
+from siboot.device import services, session as session_mod  # noqa: E402
+from siboot.pairing import flow  # noqa: E402
+from rafiboot import handover, payload, renew as renew_mod  # noqa: E402
+
+TEAM = "TEAMID1234"
+RAFISIGN_BID = payload.BUNDLE_ID + "." + TEAM
+GUEST_BID = "com.example.guest." + TEAM
+OTHER_BID = "com.example.other." + TEAM
+OLD_MAC = "<MacBookPro13,3> <Mac OS X;10.12.6;16G29> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+OLD_UA = "AuthKit/1 (Macintosh; OS X 10.12.6) (com.apple.akd/1.0)"
+
+
+def profile_blob(bid, cert_der, team=TEAM):
+    p = {"Entitlements": {"application-identifier": "%s.%s" % (team, bid), "get-task-allow": True},
+         "TeamIdentifier": [team], "DeveloperCertificates": [cert_der],
+         "ExpirationDate": datetime.datetime(2030, 1, 2, 3, 4, 5)}
+    return b"cms-head" + plistlib.dumps(p) + b"cms-tail"
+
+
+def device_app(bid, name):
+    return {"CFBundleIdentifier": bid, "CFBundleDisplayName": name, "ProfileValidated": True,
+            "SignerIdentity": "Apple Development: Test",
+            "Entitlements": {"application-identifier": "%s.%s" % (TEAM, bid), "get-task-allow": True}}
+
+
+class FakePortal:
+    def __init__(self, cert):
+        self.cert = cert
+
+    def certificate(self, team):
+        return self.cert
+
+    def ensure_device(self, team, udid, name):
+        return True
+
+    def app_ids(self, team):
+        return [portal.AppId("A-" + bid, bid, bid, {}, 0) for bid in (RAFISIGN_BID, GUEST_BID, OTHER_BID)]
+
+    def profile(self, team, app):
+        return profile_blob(app.identifier, self.cert.der, team)
+
+
+class Session:
+    udid, properties = "00008140-TEST", {}
+
+    def close(self):
+        pass
+
+
+class Renew(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        ident, _, _ = identity()
+        cls.cert = portal.DevCert(ident.leaf, ident.key, "SERIAL", "MACHINE-ID-1")
+
+    def setUp(self):
+        self.saved = {}
+
+        def patch(owner, name, value):
+            self.saved[(owner, name)] = getattr(owner, name)
+            setattr(owner, name, value)
+        self.patch = patch
+
+        self.lines = []
+        self.say = self.lines.append
+        self.style = lambda code, text: text
+        self.team = portal.Team(TEAM, "Test Team", "", True)
+        self.fake = FakePortal(self.cert)
+        self.account = types.SimpleNamespace(email="student@example.com", adsid="123456789",
+                                             xcode_token="TOKEN-OLD", xcode_expiry_ms=1893456000000,
+                                             save=lambda: None)
+        self.gs = types.SimpleNamespace(
+            anisette_lock=threading.Lock(),
+            anisette=types.SimpleNamespace(server=payload.ANISETTE_SERVER))
+        self.resume_calls = 0
+        self.mint_calls = 0
+        self.seeds = []
+        self.installed_profiles = []
+
+        record = types.SimpleNamespace(peer=types.SimpleNamespace(
+            udid="00008140-TEST", name="Test iPhone", model="iPhone17,1"))
+        patch(flow, "load_record", lambda: record)
+        patch(session_mod, "route", lambda: None)
+        patch(gsa.Account, "load", classmethod(lambda cls: self.account))
+        patch(gsa, "resume", self._resume)
+        patch(gsa, "app_token", self._mint)
+        patch(app_mod.App, "device", lambda a: self._device(a))
+        patch(app_mod.App, "portal", lambda a, apple: self.fake)
+        patch(app_mod.App, "team", lambda a, apple: self.team)
+        patch(services, "installed_apps", lambda s: [
+            device_app(RAFISIGN_BID, "RafiSign"), device_app(GUEST_BID, "Guest"),
+            device_app(OTHER_BID, "Other"),
+            {"CFBundleIdentifier": "com.apple.store", "ProfileValidated": False}])
+        patch(services, "profiles", lambda s: [
+            profile_blob(RAFISIGN_BID, self.cert.der), profile_blob(GUEST_BID, self.cert.der),
+            profile_blob(OTHER_BID, b"another certificate")])
+        patch(services, "install_profile", lambda s, profile: self.installed_profiles.append(profile))
+        patch(handover, "place_seed", lambda *args: self.seeds.append(args))
+        install.save([install.Installed(bundle_id=RAFISIGN_BID, original_id=payload.BUNDLE_ID,
+                                        name="RafiSign", team=TEAM, cert_serial="SERIAL")])
+
+    def _resume(self):
+        self.resume_calls += 1
+        return self.gs, self.account
+
+    def _mint(self, gs, account):
+        self.mint_calls += 1
+        account.xcode_token = "TOKEN-FRESH"
+
+    def _device(self, app):
+        with app.lock:
+            app.i["device"].update(devmode=True, ios="27.2", udid="00008140-TEST")
+        return Session()
+
+    def tearDown(self):
+        for (owner, name), value in self.saved.items():
+            setattr(owner, name, value)
+        install.save([])
+
+    def run_renew(self):
+        return renew_mod.renew(self.say, self.style, "31")
+
+    def test_renews_registered_and_same_certificate_and_replants_the_seed(self):
+        self.assertEqual(self.run_renew(), 0, self.lines)
+        self.assertTrue(any("تجدد RafiSign" in l and "2030-01-02" in l for l in self.lines), self.lines)
+        self.assertTrue(any("تجدد Guest" in l for l in self.lines), self.lines)
+        self.assertTrue(any("تخطّينا Other" in l for l in self.lines), self.lines)
+        self.assertTrue(any("خلص التجديد: نجح 2 من 2" in l for l in self.lines), self.lines)
+        self.assertEqual(len(self.installed_profiles), 2, "a new profile each, nothing signed")
+        # The seed: one plant, into RafiSign, with a token minted for
+        # the occasion (resume didn't mint: the saved one was fresh).
+        self.assertEqual(self.resume_calls, 1)
+        self.assertEqual(self.mint_calls, 1)
+        self.assertEqual(len(self.seeds), 1)
+        _session, bid, account, team, cert, udid, server = self.seeds[0]
+        self.assertEqual((bid, team.id, cert.serial, udid), (RAFISIGN_BID, TEAM, "SERIAL", "00008140-TEST"))
+        self.assertEqual(account.xcode_token, "TOKEN-FRESH")
+        self.assertEqual(server, payload.ANISETTE_SERVER)
+        self.assertTrue(any(renew_mod.SEED_OK_LINE in l for l in self.lines), self.lines)
+
+    def test_no_second_mint_when_resume_just_minted(self):
+        def resume():
+            self.resume_calls += 1
+            fresh = types.SimpleNamespace(**vars(self.account))
+            fresh.xcode_expiry_ms = self.account.xcode_expiry_ms + 3600000
+            fresh.xcode_token = "TOKEN-RESUMED"
+            return self.gs, fresh
+        self.patch(gsa, "resume", resume)
+        self.assertEqual(self.run_renew(), 0, self.lines)
+        self.assertEqual(self.mint_calls, 0)
+        self.assertEqual(self.seeds[0][2].xcode_token, "TOKEN-RESUMED")
+
+    def test_a_dead_session_stops_with_one_sign_in_line(self):
+        def resume():
+            self.resume_calls += 1
+            raise RuntimeError("-22406 the session is gone")
+        self.patch(gsa, "resume", resume)
+        self.assertEqual(self.run_renew(), 1)
+        self.assertIn(renew_mod.DEAD_LINE, self.lines)
+        self.assertEqual(self.resume_calls, 1, "resumed once, never retried")
+        self.assertEqual((self.mint_calls, self.seeds, self.installed_profiles), (0, [], []))
+
+    def test_no_saved_account_is_the_same_dead_line(self):
+        self.patch(gsa.Account, "load", classmethod(lambda cls: None))
+        self.assertEqual(self.run_renew(), 1)
+        self.assertIn(renew_mod.DEAD_LINE, self.lines)
+        self.assertEqual(self.resume_calls, 0)
+
+    def test_apple_limiting_stops_at_once(self):
+        def resume():
+            self.resume_calls += 1
+            raise RuntimeError("Apple is limiting sign-ins for this account or network. Wait a while")
+        self.patch(gsa, "resume", resume)
+        self.assertEqual(self.run_renew(), 1)
+        self.assertIn(renew_mod.THROTTLED_LINE, self.lines)
+        self.assertEqual(self.resume_calls, 1)
+
+    def test_a_seed_that_cant_be_planted_only_warns(self):
+        def refuse(*args):
+            raise RuntimeError("house_arrest refused")
+        self.patch(handover, "place_seed", refuse)
+        self.assertEqual(self.run_renew(), 0, self.lines)
+        self.assertIn(renew_mod.SEED_WARNING_LINE, self.lines)
+        self.assertTrue(any("خلص التجديد: نجح 2 من 2" in l for l in self.lines), self.lines)
+
+    def test_one_failure_exits_1_and_the_rest_still_renew(self):
+        slow_bid = "com.example.slow." + TEAM
+        install.save(install.installed() + [install.Installed(
+            bundle_id=slow_bid, original_id="com.example.slow", name="Slow", team=TEAM,
+            cert_serial="OLD", ipa="/nonexistent/slow.ipa")])
+        apps = services.installed_apps
+        self.patch(services, "installed_apps", lambda s: apps(s) + [device_app(slow_bid, "Slow")])
+        self.assertEqual(self.run_renew(), 1, self.lines)
+        self.assertTrue(any("ما تجدد Slow" in l for l in self.lines), self.lines)
+        self.assertTrue(any("خلص التجديد: نجح 2 من 3" in l for l in self.lines), self.lines)
+        self.assertEqual(len(self.seeds), 1, "RafiSign renewed, so its seed is still replanted")
+
+
+class ModernIdentity(unittest.TestCase):
+    def test_payload_pins_the_engines_current_mac(self):
+        self.assertEqual(payload.ANISETTE_CLIENT_INFO, anisette.CURRENT_MAC_CLIENT_INFO)
+        self.assertEqual(payload.ANISETTE_USER_AGENT, anisette.CURRENT_MAC_USER_AGENT)
+        self.assertEqual(payload.ANISETTE_CLIENT_INFO, handoff.SIDESTORE_CLIENT_INFO)
+        self.assertEqual(payload.ANISETTE_USER_AGENT, handoff.SIDESTORE_USER_AGENT)
+        self.assertNotIn("10.12.6", payload.ANISETTE_CLIENT_INFO)
+        self.assertIn("<Mac OS X;", payload.ANISETTE_CLIENT_INFO)
+        self.assertTrue(handoff.keeps_client_info(payload.ANISETTE_CLIENT_INFO))
+
+    def test_the_old_identity_is_replaced_with_the_modern_one(self):
+        prefs = {"customAnisetteClientInfo": OLD_MAC, "customAnisetteUserAgent": OLD_UA}
+        handover._assert_phase8(prefs)
+        self.assertEqual(prefs["customAnisetteClientInfo"], payload.ANISETTE_CLIENT_INFO)
+        self.assertEqual(prefs["customAnisetteUserAgent"], payload.ANISETTE_USER_AGENT)
+
+    def test_an_identity_the_engine_fixed_is_never_overwritten(self):
+        kept = "<MacBookPro15,1> <Mac OS X;10.15.2;19C57> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+        prefs = {"customAnisetteClientInfo": kept, "customAnisetteUserAgent": "keep-me"}
+        handover._assert_phase8(prefs)
+        self.assertEqual(prefs["customAnisetteClientInfo"], kept)
+        self.assertEqual(prefs["customAnisetteUserAgent"], "keep-me")
+        self.assertEqual(prefs["menuAnisetteURL"], payload.ANISETTE_SERVER)
+        self.assertIs(prefs["useOnDeviceAnisette"], False)
+        self.assertIs(prefs["disableAnisetteRotation"], True)
+
+
+class Dispatch(unittest.TestCase):
+    def test_main_dispatches_renew_and_usage_names_it(self):
+        saved = {}
+
+        def patch(owner, name, value):
+            saved[(owner, name)] = getattr(owner, name)
+            setattr(owner, name, value)
+        lines = []
+        try:
+            patch(main_mod, "say", lines.append)
+            patch(main_mod.Running, "load", classmethod(lambda cls: None))
+            patch(renew_mod, "renew", lambda say, style, red: 7)
+            self.assertEqual(main_mod.main(["renew"]), 7)
+            self.assertEqual(main_mod.main(["--help"]), 0)
+            self.assertTrue(any("rafiboot renew" in l for l in lines), lines)
+            self.assertEqual(main_mod.main(["bogus"]), 2)
+            self.assertEqual(main_mod.main(["renew", "extra"]), 2)
+        finally:
+            for (owner, name), value in saved.items():
+                setattr(owner, name, value)
+
+
+if __name__ == "__main__":
+    unittest.main()

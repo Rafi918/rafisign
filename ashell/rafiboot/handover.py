@@ -13,10 +13,16 @@ back and compared before it's believed):
   The stock `Account.sideconf` channel is deliberately NOT used
   (design §2.4: its consumer prompts, and it carries no session).
 
-* The phase-8 anisette identity, re-asserted in the handed-over
-  SideStore preferences after the engine's handover wrote them, so
-  the values RafiSign pre-applies (payload.ANISETTE_*) are the ones
-  in place whichever writer runs last.
+* The anisette identity, re-asserted in the handed-over SideStore
+  preferences after the engine's handover wrote them, so the values
+  RafiSign pre-applies (payload.ANISETTE_*) are the ones in place
+  whichever writer runs last — with one exception: a client info
+  the engine already fixed (a Mac on 10.13 or later, spelled
+  "Mac OS X": handoff.keeps_client_info) is left exactly as the
+  engine left it. Until 2.6.4 this layer wrote a 10.12.6 identity
+  over the engine's current-Mac fix, and the guest's sign-in hung
+  on the identity Apple refuses; now payload pins the same current
+  Mac the engine reports, and a kept identity is never overwritten.
 """
 
 import base64
@@ -65,20 +71,25 @@ def seed_json(account, team, cert, udid, server):
 
 
 def _assert_phase8(prefs):
-    """The phase-8 values, in SideStore's preferences (cf. the engine's
-    handoff.sidestore_anisette, with RafiSign's pinned client info)."""
+    """The anisette values, in SideStore's preferences (cf. the engine's
+    handoff.sidestore_anisette, with RafiSign's pinned client info).
+    A client info the engine already fixed is kept, not overwritten:
+    only an identity Apple refuses (older than 10.13, or spelled
+    "macOS") is replaced, with payload's current Mac."""
     prefs["useOnDeviceAnisette"] = payload.ON_DEVICE_ANISETTE
     prefs["disableAnisetteRotation"] = not payload.ANISETTE_ROTATION
     prefs["menuAnisetteURL"] = payload.ANISETTE_SERVER
-    prefs["customAnisetteClientInfo"] = payload.ANISETTE_CLIENT_INFO
-    prefs["customAnisetteUserAgent"] = payload.ANISETTE_USER_AGENT
+    saved = prefs.get("customAnisetteClientInfo")
+    if not (isinstance(saved, str) and handoff.keeps_client_info(saved)):
+        prefs["customAnisetteClientInfo"] = payload.ANISETTE_CLIENT_INFO
+        prefs["customAnisetteUserAgent"] = payload.ANISETTE_USER_AGENT
     prefs["isPairingReset"] = False
     prefs["activePairingProtocol"] = "rppairing"
 
 
 def place_seed(session, bundle_id, account, team, cert, udid, server):
     """Writes the seed into the just-installed app's container and
-    re-asserts the phase-8 preferences. Raises on failure: the seed
+    re-asserts the anisette preferences. Raises on failure: the seed
     is the sign-in, and a silent miss would surface as a second
     sign-in on first launch."""
     afc, whole = handoff._container(session, bundle_id)
@@ -92,6 +103,6 @@ def place_seed(session, bundle_id, account, team, cert, udid, server):
             "Documents/SideStore/Library/Preferences/com.SideStore.SideStore.plist", whole)
         if prefs:
             handoff.update_plist(afc, prefs, _assert_phase8)
-            log("handover: the phase-8 anisette identity is set")
+            log("handover: the anisette identity is set")
     finally:
         afc.close()

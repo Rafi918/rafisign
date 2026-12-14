@@ -10,9 +10,9 @@ it before anything signs.
 # siboot.catalog's RAFISIGN_* pin; a repin moves all three together.
 # IPA_VERSION is the pinned build's own CFBundleShortVersionString
 # (until the 2.5.0 repin: the 1.0.0 build below).
-IPA_VERSION = "2.6.3"
-IPA_URL = "https://github.com/Rafi918/rafisign/releases/download/v2.6.3/RafiSign-2.6.3.ipa"
-IPA_SHA256 = "105719bd38e9fae82eaf89fb359712264d22b79dd8ab696bbdbfd0417a139c60"
+IPA_VERSION = "2.6.4"
+IPA_URL = "https://github.com/Rafi918/rafisign/releases/download/v2.6.4/RafiSign-2.6.4.ipa"
+IPA_SHA256 = "ac573bdab9d29a0222155e532bea04f71d9ff96df3132cd96a2ebfebd927ed5c"
 IPA_NAME = "RafiSign.ipa"
 # The kept copy's name in the downloads folder (catalog.downloads_dir()).
 KEPT_NAME = "RafiSign.ipa"
@@ -24,16 +24,24 @@ KEPT_NAME = "RafiSign.ipa"
 BUNDLE_ID = "me.dev-rafi.rafisign"
 
 # The anisette identity the sign-in presents — the same one RafiSign
-# pre-applies inside itself (phase 8), so Apple sees one consistent
-# client for the account: the "SideStore (New)" server, on-device
-# anisette off, auto-rotation off, and this client info (X-Mme-Client-
-# Info is akd, never Xcode — Apple answers Xcode with 503). The boot's
-# own sign-in is pointed at the server (apple.anisette.choose) when
-# rafiboot starts; step 7 re-asserts these values in the handed-over
-# preferences, so they hold whichever of the handover or RafiSign's
-# first-launch seeding writes last.
+# pre-applies inside itself, so Apple sees one consistent client for
+# the account: the "SideStore (New)" server, on-device anisette off,
+# auto-rotation off, and this client info (X-Mme-Client-Info is akd,
+# never Xcode — Apple answers Xcode with 503). The client info is the
+# current Mac the engine itself reports (apple.anisette's
+# CURRENT_MAC_*, handoff's SIDESTORE_* — the same strings, spelled
+# "Mac OS X", never "macOS", which Apple answers with 503). Until
+# 2.6.4 this pinned a MacBookPro13,3 on 10.12.6 (the 2026-11-20 fix
+# for that month's 503s); Apple now answers a Mac older than 10.13
+# with -23782/-22406 for some accounts and refuses the text-message
+# code for others, so the guest's sign-in hung while the engine's —
+# on the current Mac — worked. Step 7 re-asserts these values in the
+# handed-over preferences (rafiboot.handover), so they hold whichever
+# of the handover or RafiSign's first-launch seeding writes last. A
+# guest whose adi.pb was provisioned under the old identity still
+# needs it reset once inside RafiSign, or Apple answers -22410.
 ANISETTE_SERVER = "https://new.ani.sidestore.io"
-ANISETTE_CLIENT_INFO = "<MacBookPro13,3> <Mac OS X;10.12.6;16G29> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
-ANISETTE_USER_AGENT = "AuthKit/1 (Macintosh; OS X 10.12.6) (com.apple.akd/1.0)"
+ANISETTE_CLIENT_INFO = "<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+ANISETTE_USER_AGENT = "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)"
 ON_DEVICE_ANISETTE = False
 ANISETTE_ROTATION = False

@@ -31,7 +31,7 @@ Needs iOS 27 or later, Wi-Fi, and, from the App Store, a-Shell and
 Then paste this line into a-Shell and press Return:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Rafi918/rafisign/main/ashell/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/FrizzleM/siboot/main/ashell/install.sh | sh
 ```
 
 It installs siboot and opens it; later, type `siboot`. The first time, the
@@ -69,6 +69,7 @@ Ctrl-C.
 |---|---|
 | `siboot` | Opens siboot. Typed in another a-Shell window while siboot runs, it opens that one's page. |
 | `siboot update` | Puts the published build in place of this one (also: About › Check for updates, which starts siboot again into it; or the install line again). |
+| `rafiboot renew` | Renews every app from the saved sign-in, without the page: the registry's apps, any other app signed with the same certificate, and a fresh sign-in seed for RafiSign. One line per app, a summary, and an exit code — made for a Shortcut (LocalDevVPN on, then Execute Command). No new sign-in ever happens here; a dead saved session stops with one line asking for one sign-in on the page. |
 | `siboot log` | Prints siboot's log, to share when something goes wrong. |
 | `siboot --version` | Its version. |
 
@@ -202,7 +203,7 @@ Pushing main publishes it: `install.sh` and `bin/siboot.zip` are read from it
 (`BRANCH`), by the install line and by `siboot update`. raw.githubusercontent.com
 caches each file for about 5 minutes and jsDelivr for 12 hours, so after a
 push, purge both on jsDelivr
-(`https://purge.jsdelivr.net/gh/Rafi918/rafisign@main/ashell/install.sh` and
+(`https://purge.jsdelivr.net/gh/FrizzleM/siboot@main/ashell/install.sh` and
 `…/ashell/bin/siboot.zip`). A copy that doesn't match install.sh's SHA-256 is
 passed over for the next host.
 

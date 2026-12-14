@@ -6,8 +6,8 @@ doesn't already cover:
 (b) after a fake successful install run (upstream's own eight steps,
     stood in for the way upstream's Run tests stand in), the
     single-sign-in seed is in the installed app's container, in
-    rafiboot.handover's format v1, with the phase-8 preferences
-    re-asserted;
+    rafiboot.handover's format v1, with the modern anisette
+    preferences re-asserted;
 (c) the diff audit: every file of the vendored siboot package and of
     upstream's test suites is byte-identical to the pinned upstream
     tree, outside the named seam files (skipped when the upstream
@@ -39,7 +39,7 @@ from siboot.pairing import identity as pairing_identity  # noqa: E402
 from rafiboot import handover, payload  # noqa: E402
 
 PIN = "105719bd38e9fae82eaf89fb359712264d22b79dd8ab696bbdbfd0417a139c60"
-URL = "https://github.com/Rafi918/rafisign/releases/download/v2.6.3/RafiSign-2.6.3.ipa"
+URL = "https://github.com/Rafi918/rafisign/releases/download/v2.6.4/RafiSign-2.6.4.ipa"
 
 
 # ------------------------------------------------------------------ (a)
@@ -57,7 +57,7 @@ class DefaultTarget(unittest.TestCase):
         self.assertEqual(r.url, URL)
         self.assertEqual(r.sha256, PIN)
         self.assertEqual(r.key, PIN)
-        self.assertEqual(r.version, "2.6.3")
+        self.assertEqual(r.version, "2.6.4")
         self.assertEqual(catalog.RAFISIGN_URL, URL)
         self.assertEqual(catalog.RAFISIGN_SHA256, PIN)
         self.assertEqual(payload.IPA_URL, URL)
@@ -245,11 +245,15 @@ class SeedAfterInstall(unittest.TestCase):
         self.assertNotIn("password", {k.lower() for k in doc} - {"p12password"})
         # The engine's own hand-over ran too: the pairing files are in place.
         self.assertIn("/Documents/SideStore/Documents/PairingFile_RemoteRP.plist", self.afc.files)
-        # And the phase-8 preferences were re-asserted over the engine's.
+        # And the anisette preferences carry the modern identity: the
+        # engine's hand-over set its current Mac, and rafiboot's
+        # re-assertion pins the same strings (never the old 10.12.6).
         prefs = plistlib.loads(self.afc.files[
             "/Documents/SideStore/Library/Preferences/com.SideStore.SideStore.plist"])
         self.assertEqual(prefs["menuAnisetteURL"], payload.ANISETTE_SERVER)
         self.assertEqual(prefs["customAnisetteClientInfo"], payload.ANISETTE_CLIENT_INFO)
+        self.assertEqual(prefs["customAnisetteUserAgent"], payload.ANISETTE_USER_AGENT)
+        self.assertNotIn("10.12.6", prefs["customAnisetteClientInfo"])
         self.assertIs(prefs["useOnDeviceAnisette"], False)
         self.assertIs(prefs["disableAnisetteRotation"], True)
 

@@ -1,0 +1,320 @@
+"""RafiBoot 2.6.4: `rafiboot renew` — the renewal, in the engine.
+
+The guest inside RafiSign holds only an Xcode token, and when it dies
+the guest needs a whole sign-in again — the one that hangs. The
+engine holds the GrandSlam session itself, so it mints a fresh token
+with no password and no second factor (apple.gsa.resume), and its
+refresh already renews every app it installed (siboot.app.App.refresh:
+a new profile, or signed again from the kept IPA). This command is
+that refresh without the page — one Arabic line per app, a summary,
+an exit code a Shortcut can read — plus the two things the page's
+refresh doesn't do:
+
+* apps the engine didn't install (the guest installed them, say) are
+  renewed too, but only when a profile on the iPhone proves they are
+  signed with the very certificate the engine signs with, under this
+  team, for exactly their bundle id. Those get the quick refresh
+  only (a new profile, install.refresh_profile): no IPA is kept for
+  them, so nothing is ever re-signed here, and an app signed with
+  another certificate is skipped with a line, never touched. They
+  are not written into the registry either — the scan finds them
+  again on every run, and a registry entry without an IPA would
+  only fail louder later.
+* after RafiSign itself renews, a fresh sign-in seed is planted in
+  its container again (rafiboot.handover.place_seed, the install
+  run's own path), with a token minted for the occasion when resume
+  didn't just mint one — so the guest stays signed in without ever
+  signing in itself. A seed that can't be planted (the app gone,
+  house_arrest refusing) is a warning line, never a failed renewal:
+  the renewal already happened.
+
+The boundaries, honestly: no new sign-in ever happens here. The
+token comes from the saved GrandSlam session only; when that session
+is dead the command stops with one Arabic line asking for one
+sign-in on the rafiboot page, and when Apple is limiting sign-ins
+(429) it stops at once and says wait — the saved session is resumed
+exactly once per run, and a failure is remembered, never retried.
+Nothing here waits for the keyboard either: a Shortcut runs it
+(Set VPN, wait, Execute Command), so every question the flow could
+ask is declined and reported instead. And a-Shell must be in front
+while it runs, as with everything: iOS stops it in the background.
+"""
+
+from siboot import app as app_mod, install
+from siboot.apple import gsa
+from siboot.device import services, session as session_mod
+from siboot.log import line as log
+from siboot.pairing import flow
+from siboot.sign import bundle
+
+from rafiboot import handover, payload
+
+VPN_LINE = "شغّل LocalDevVPN وارجع جرّب التجديد"
+NO_PAIRING_LINE = "ما عندنا اقتران محفوظ على هذا الآيفون — افتح rafiboot وسوّي الإعداد أول مرة"
+NO_ROUTE_LINE = "ما وصلنا للآيفون — تأكد إنك على الواي فاي وإن LocalDevVPN مشتغل، وجرّب مرة ثانية"
+DEAD_LINE = "تسجيل الدخول المحفوظ ما اشتغل — افتح rafiboot وسجّل دخول مرة وحدة، وبعدين جرّب التجديد مرة ثانية"
+THROTTLED_LINE = "أبل محدّدة تسجيل الدخول هسه — انتظر شوية وجرّب بعدين، وكل محاولة تطوّل الانتظار"
+TEAM_LINE = "ما كدرنا نختار فريق التوقيع من هنا — افتح rafiboot مرة وحدة واختاره، وبعدين جدّد من هنا"
+FAILED_LINE = "ما صار تجديد — شوف rafiboot log للتفاصيل"
+NOTHING_LINE = "ما لقينا تطبيقات تتجدد على هذا الآيفون"
+EMPTY_REGISTRY_LINE = "ما عندنا تطبيقات مسجلة بسجل rafiboot — نفحص الباقي على الآيفون"
+SCAN_WARNING_LINE = "تحذير: ما كدرنا نفحص بقية التطبيقات على الآيفون هالمرة"
+SEED_OK_LINE = "وحدّثنا تسجيل دخول رافي ساين من الداخل"
+SEED_WARNING_LINE = "تحذير: التجديد نجح، بس ما كدرنا نحدّث تسجيل دخول رافي ساين من الداخل هالمرة"
+SEED_SKIPPED_LINE = "رافي ساين نفسه ما تجدد هالمرة، فما حدّثنا تسجيل دخوله من الداخل"
+
+
+class _Dead(Exception):
+    """The saved GrandSlam session didn't resume: one sign-in on the
+    page is the road, never a password here."""
+
+
+class _Throttled(Exception):
+    """Apple is limiting sign-ins (429): stop at once, wait, no retry."""
+
+
+class RenewApp(app_mod.App):
+    """The engine's app with a terminal for a page and a saved session
+    for a sign-in: every popup is declined (a Shortcut can't answer
+    one), the status and progress lines go to the log, and apple()
+    resumes the saved GrandSlam session exactly once — a failure is
+    remembered and re-raised, so nothing in the run asks Apple twice.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self._apple_error = None
+        self.minted = False     # resume minted a fresh token this run
+
+    def ask(self, kind, title, message="", options=(), steps=(), notes=(), button="", email="", explain=None):
+        log("renew: the %s popup belongs to the rafiboot page; declining" % kind)
+        return None
+
+    def status(self, text):
+        log("renew: %s" % text)
+
+    def progress(self, text, pct):
+        log("renew: %s %d%%" % (text, pct))
+
+    def apple(self):
+        with self.apple_lock:
+            if self.apple_pair is not None:
+                return self.apple_pair
+            if self._apple_error is not None:
+                raise self._apple_error
+            saved = gsa.Account.load()
+            if saved is None:
+                self._apple_error = _Dead()
+                raise self._apple_error
+            try:
+                pair = gsa.resume()
+            except Exception as e:
+                log("renew: the saved sign-in didn't resume (%s)" % e)
+                self._apple_error = _Throttled() if "limiting" in str(e) else _Dead()
+                raise self._apple_error
+            self.minted = pair[1].xcode_expiry_ms != saved.xcode_expiry_ms
+            self.apple_pair = pair
+            with self.lock:
+                self.i["account"]["email"] = pair[1].email
+            return pair
+
+
+def _text(d, k):
+    v = d.get(k) if isinstance(d, dict) else None
+    return v if isinstance(v, str) else ""
+
+
+def _same_certificate(entry, profiles, team, sh):
+    """Whether a profile on the iPhone proves this app is signed with
+    the certificate the engine signs with, under this team, for
+    exactly its bundle id (no wildcard): the only apps the extension
+    may renew. Anything less certain is skipped, never guessed."""
+    bid = _text(entry, "CFBundleIdentifier")
+    wanted = "%s.%s" % (team.id, bid)
+    if _text(entry.get("Entitlements"), "application-identifier") != wanted:
+        return False
+    for p in profiles:
+        if _text(p.get("Entitlements"), "application-identifier") != wanted:
+            continue
+        teams = p.get("TeamIdentifier")
+        ours = team.id in teams if isinstance(teams, list) else teams == team.id
+        if not ours:
+            continue
+        if any(c == sh.cert.der for c in p.get("DeveloperCertificates") or []):
+            return True
+    return False
+
+
+def _unregistered(session, ctx, sh, team, registered, report):
+    """Renews the sideloaded apps the registry doesn't know, when a
+    profile proves they carry this certificate (see _same_certificate):
+    the quick refresh only, no re-signing without an IPA. False when
+    the iPhone's apps couldn't even be listed."""
+    try:
+        apps = services.installed_apps(session)
+    except Exception as e:
+        log("renew: the iPhone's apps couldn't be listed (%s)" % e)
+        return False
+    try:
+        profiles = [bundle.profile_plist(p) for p in services.profiles(session)]
+    except Exception as e:
+        log("renew: no profiles to check against (%s)" % e)
+        profiles = []
+    for entry in apps:
+        if entry.get("ProfileValidated") is not True:
+            continue
+        if _text(entry, "SignerIdentity") == "Apple iPhone OS Application Signing":
+            continue
+        bid = _text(entry, "CFBundleIdentifier")
+        if not bid or bid in registered:
+            continue
+        name = app_mod.display_name(entry)
+        if not _same_certificate(entry, profiles, team, sh):
+            report(name, bid, None, "another-certificate")
+            continue
+        synthetic = install.Installed(bundle_id=bid, name=name, team=team.id, cert_serial=sh.cert.serial)
+        try:
+            report(name, bid, True, install.refresh_profile(ctx, session, sh, synthetic))
+        except Exception as e:
+            report(name, bid, False, str(e))
+    return True
+
+
+def _seed(app, session, apple, team, sh, results, say):
+    """Plants a fresh sign-in seed in RafiSign again, when RafiSign
+    itself renewed this run (so the certificate in the seed is the
+    one it is signed with). The token is minted for the occasion
+    when resume didn't just mint one. A miss is a warning line: the
+    renewal stands either way."""
+    rafisign = next((bid for _name, bid, ok, _detail in results
+                     if ok is True and (bid == payload.BUNDLE_ID or bid.startswith(payload.BUNDLE_ID + "."))), None)
+    if rafisign is None:
+        say(SEED_SKIPPED_LINE)
+        return
+    gs, account = apple
+    try:
+        if not app.minted:
+            gsa.app_token(gs, account)
+            try:
+                account.save()
+            except OSError:
+                pass
+        with gs.anisette_lock:
+            server = gs.anisette.server
+        with app.lock:
+            udid = app.i["device"]["udid"]
+        handover.place_seed(session, rafisign, account, team, sh.cert, udid, server)
+    except Exception as e:
+        log("renew: the fresh seed wasn't planted (%s)" % e)
+        say(SEED_WARNING_LINE)
+        return
+    say(SEED_OK_LINE)
+
+
+def renew(say, style, red):
+    """`rafiboot renew`: every registered app, every other app signed
+    with the same certificate, a fresh seed for RafiSign, one Arabic
+    line per app and a summary. The exit code: 0 when everything
+    that could renew did, 1 otherwise (a seed warning alone is 0)."""
+    if flow.load_record() is None:
+        say(NO_PAIRING_LINE)
+        return 1
+    why = session_mod.route()
+    if why == session_mod.NO_VPN:
+        say(VPN_LINE)
+        return 1
+    if why:
+        log("renew: no route (%s)" % why)
+        say(NO_ROUTE_LINE)
+        return 1
+
+    app = RenewApp()
+    results = []
+
+    def report(name, bundle_id, ok, detail):
+        results.append((name, bundle_id, ok, detail))
+        if ok is True:
+            say("✓ تجدد %s%s" % (name, " — صالح لين %s" % install.date(detail) if detail else ""))
+        elif ok is False:
+            say(style(red, "✗") + " ما تجدد %s" % name)
+            if detail:
+                say("  %s" % detail)
+        elif detail == "gone":
+            say("%s ما موجود على الآيفون — شلناه من السجل" % name)
+        else:
+            say("تخطّينا %s: موقّع بشهادة ثانية" % name)
+
+    def summary():
+        done = [r for r in results if r[2] is True]
+        failed = [r for r in results if r[2] is False]
+        if not done and not failed:
+            say(NOTHING_LINE)
+            return 1
+        say("خلص التجديد: نجح %d من %d" % (len(done), len(done) + len(failed)))
+        return 0 if not failed else 1
+
+    try:
+        try:
+            session = app.device()
+        except Exception as e:
+            log("renew: no device session (%s)" % app_mod.words(e))
+            say(NO_ROUTE_LINE)
+            return 1
+
+        # 1 · The registry, by the engine's own refresh.
+        entries = install.installed()
+        if entries:
+            try:
+                app.refresh(report=report)
+            except _Dead:
+                say(DEAD_LINE)
+                return 1
+            except _Throttled:
+                say(THROTTLED_LINE)
+                return 1
+            except app_mod.Cancelled:
+                say(TEAM_LINE)
+                return 1
+            except Exception as e:
+                # The refresh's own summary failure: the per-app lines
+                # already said it. Nothing reported at all means it
+                # stopped before the first app (the certificate, the
+                # portal) — that is the run's failure, said plainly.
+                log("renew: the registered refresh stopped (%s)" % app_mod.words(e))
+                if not results:
+                    say(FAILED_LINE)
+                    return 1
+        else:
+            say(EMPTY_REGISTRY_LINE)
+
+        # 2 · The rest of the iPhone, and the seed: both need the
+        # session, the team and the certificate the refresh used.
+        try:
+            apple = app.apple()
+            team = app.team(apple)
+            ctx = app.context(apple, team)
+            sh = install.shared(ctx)
+        except _Dead:
+            say(DEAD_LINE)
+            return 1
+        except _Throttled:
+            say(THROTTLED_LINE)
+            return 1
+        except app_mod.Cancelled:
+            say(TEAM_LINE)
+            return 1
+        except Exception as e:
+            log("renew: no certificate to renew the rest with (%s)" % app_mod.words(e))
+            if not results:
+                say(FAILED_LINE)
+                return 1
+            say(SCAN_WARNING_LINE)
+            return summary()
+
+        if not _unregistered(session, ctx, sh, team, {e.bundle_id for e in entries}, report):
+            say(SCAN_WARNING_LINE)
+        if any(ok is True for _name, _bid, ok, _detail in results):
+            _seed(app, session, apple, team, sh, results, say)
+        return summary()
+    finally:
+        app.drop_session()
