@@ -194,11 +194,19 @@ def _seed(app, session, apple, team, sh, results, say):
     gs, account = apple
     try:
         if not app.minted:
-            gsa.app_token(gs, account)
             try:
-                account.save()
-            except OSError:
-                pass
+                gsa.app_token(gs, account)
+            except Exception as e:
+                # Apple can refuse the extra mint (-22411, seen on
+                # device 2026-12-14) while the saved token is still
+                # valid: plant with that token instead of cancelling
+                # the seed — a signed-in guest beats no seed at all.
+                log("renew: the fresh token wasn't minted (%s); planting with the saved token" % e)
+            else:
+                try:
+                    account.save()
+                except OSError:
+                    pass
         with gs.anisette_lock:
             server = gs.anisette.server
         with app.lock:

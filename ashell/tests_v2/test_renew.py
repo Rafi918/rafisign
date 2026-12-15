@@ -221,6 +221,20 @@ class Renew(unittest.TestCase):
         self.assertIn(renew_mod.SEED_WARNING_LINE, self.lines)
         self.assertTrue(any("خلص التجديد: نجح 2 من 2" in l for l in self.lines), self.lines)
 
+    def test_a_refused_mint_plants_with_the_saved_token(self):
+        # Apple -22411 on the extra mint (device, 2026-12-14): the
+        # seed still plants, carrying the saved token, no warning.
+        def refuse(gs, account):
+            self.mint_calls += 1
+            raise RuntimeError("Apple error -22411 This action cannot be completed at this time")
+        self.patch(gsa, "app_token", refuse)
+        self.assertEqual(self.run_renew(), 0, self.lines)
+        self.assertEqual(self.mint_calls, 1)
+        self.assertEqual(len(self.seeds), 1)
+        self.assertEqual(self.seeds[0][2].xcode_token, "TOKEN-OLD")
+        self.assertTrue(any(renew_mod.SEED_OK_LINE in l for l in self.lines), self.lines)
+        self.assertNotIn(renew_mod.SEED_WARNING_LINE, self.lines)
+
     def test_one_failure_exits_1_and_the_rest_still_renew(self):
         slow_bid = "com.example.slow." + TEAM
         install.save(install.installed() + [install.Installed(

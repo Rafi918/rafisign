@@ -102,7 +102,13 @@ def place_seed(session, bundle_id, account, team, cert, udid, server):
         prefs = handoff.vended(
             "Documents/SideStore/Library/Preferences/com.SideStore.SideStore.plist", whole)
         if prefs:
-            handoff.update_plist(afc, prefs, _assert_phase8)
-            log("handover: the anisette identity is set")
+            try:
+                handoff.update_plist(afc, prefs, _assert_phase8)
+            except Exception as e:
+                # The seed is already written and is the sign-in;
+                # a preferences miss must not cancel it.
+                log("handover: the anisette preferences weren't set (%s); the seed stands" % e)
+            else:
+                log("handover: the anisette identity is set")
     finally:
         afc.close()
