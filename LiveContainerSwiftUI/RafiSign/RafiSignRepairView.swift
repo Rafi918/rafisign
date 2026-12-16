@@ -47,6 +47,10 @@ struct RafiSignRepairView: View {
     // controls it owns (sweep cure 2).
     @State private var capOverride: Int = RafiSignMultitaskCaps.userOverride ?? RafiSignMultitaskCaps.effectiveCap
     @State private var offers: [RafiSignUpdateOffer] = []
+    // 2.6.5: «صلّح كلشي» — one button, the real repairs in order,
+    // an Arabic report of what was fixed and what needs the user.
+    @State private var fixAllBusy = false
+    @State private var fixAllLines: [String] = []
 
     /// One row of the link-defaults management list (§4.5.6).
     private struct LinkDefaultRow: Identifiable {
@@ -59,6 +63,7 @@ struct RafiSignRepairView: View {
 
     var body: some View {
         List {
+            fixAllSection
             statusSection
             expirySection
             autoRefreshSection
@@ -196,6 +201,71 @@ struct RafiSignRepairView: View {
         }
         certShareURL = url
         sharingCert = true
+    }
+
+    // MARK: 2.6.5 — «صلّح كلشي», one button
+
+    private var fixAllSection: some View {
+        Section(header: Text("إصلاح شامل")) {
+            Button {
+                runFixAll()
+            } label: {
+                Label("صلّح كلشي", systemImage: "wrench.and.screwdriver")
+                    .font(.headline)
+            }
+            .disabled(fixAllBusy)
+            ForEach(fixAllLines, id: \.self) { line in
+                Text(line).font(.footnote)
+            }
+        }
+    }
+
+    /// The repairs this screen can honestly do in one press, in
+    /// order: guarded settings back to their pins, the quota
+    /// ledger's self/duplicate entries out and the counter
+    /// recomputed, the guest-cert record re-imported, then the
+    /// sign-in state and the nightly automation named plainly —
+    /// the two things no button here can do for the user (a fresh
+    /// seed comes from `rafiboot fix-all` in a-Shell; the Shortcut
+    /// automations are read in Shortcuts, not here).
+    private func runFixAll() {
+        fixAllBusy = true
+        var lines: [String] = []
+        _ = RafiSignSettingsGuard.verifyAndRepair()
+        lines.append("✓ الإعدادات المحروسة: مضبوطة")
+        var seen = Set<String>()
+        var removed = 0
+        for entry in RafiSignStandaloneLedger.entries() {
+            if RafiSignStandaloneLedger.isSelfIdentity(entry.bundleID) || !seen.insert(entry.bundleID).inserted {
+                RafiSignStandaloneLedger.remove(bundleID: entry.bundleID)
+                removed += 1
+            }
+        }
+        lines.append(removed > 0
+            ? "✓ الحصّة: شلنا \(removed) من السجل — مستعمل \(RafiSignStandaloneLedger.usedSlots) من 3، باقي \(RafiSignStandaloneLedger.remainingSlots)"
+            : "✓ الحصّة: مستعمل \(RafiSignStandaloneLedger.usedSlots) من 3 — باقي \(RafiSignStandaloneLedger.remainingSlots)")
+        switch RafiSignHealth.handoverState() {
+        case "imported", "session-live":
+            lines.append("✓ دخول الضيف: شغّال")
+        case "pending":
+            lines.append("• بذرة الدخول موجودة — افتح SideStore مرة حتى تنزرع")
+        case let state where state.hasPrefix("failed:"):
+            lines.append("• زرع الدخول ما اكتمل (\(state.dropFirst("failed:".count))) — شغّل rafiboot fix-all بـa-Shell، أو سجّل دخول SideStore مرة وحدة")
+        default:
+            lines.append("• دخول الضيف: شغّل rafiboot fix-all بـa-Shell حتى تنزرع بذرة جديدة")
+        }
+        lines.append("• الأتمتة الليلية: تأكد من الاختصارات — تجديد 03:30 وقطع VPN 03:35")
+        fixAllLines = lines
+        RafiSignGuestCert.reimportFromSideStore { outcome in
+            guestCertStatus = outcome.after
+            guidanceNeeded = RafiSignGuestCert.guidanceNeeded
+            fixAllLines.append(outcome.succeeded
+                ? "✓ سجل شهادة الضيوف: انحدّث"
+                : "• سجل شهادة الضيوف: \(outcome.message)")
+            report = RafiSignHealth.evaluate(apps: apps)
+            diagnosticText = RafiSignDiagnostic.buildText(apps: apps)
+            fixAllBusy = false
+        }
     }
 
     // MARK: Status (ladder + expiry + one refresh button)

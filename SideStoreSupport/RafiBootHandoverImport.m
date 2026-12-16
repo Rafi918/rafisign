@@ -670,9 +670,30 @@ void RafiBootHandoverImportIfNeeded(void) {
             sessionExists = GuestStoreHasSessionRows();
         }
         if (sessionExists) {
-            RecordSkipped(runId, @"session-exists");
-            [NSFileManager.defaultManager removeItemAtPath:path error:nil];
-            return;
+            // 2.6.5: a session REMNANT is not a live session. When
+            // the signing certificate is gone from the keychain, or
+            // the self-heal already cleared a poisoned import
+            // (healed-wrong-type tombstone), the guest is signed
+            // out in every way that matters — yet Gate A skipped
+            // every fresh seed forever (device-proven 2026-12-16:
+            // seed rejected session-exists nightly, guest cert
+            // record stale, nightly refresh failing silently).
+            // Clear the remnants and let this seed import; the
+            // account-mismatch refusal below still guards a
+            // different account, and a session WITH its certificate
+            // is untouched exactly as before.
+            OSStatus certStatus = errSecSuccess;
+            NSData *certData = KeychainGetData(@"signingCertificate", &certStatus);
+            NSDictionary *tomb = [defaults dictionaryForKey:kTombstoneKey];
+            BOOL healed = [tomb[@"reason"] isEqualToString:@"healed-wrong-type"];
+            if (certStatus != errSecInteractionNotAllowed && (!certData.length || healed)) {
+                ClearImportedKeychainItems();
+                HandoverLog(@"cleared a broken session remnant; the fresh seed imports");
+            } else {
+                RecordSkipped(runId, @"session-exists");
+                [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+                return;
+            }
         }
 
         // Account-mismatch refusal (SS3.2 step 2): never overwrite a

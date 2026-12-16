@@ -287,7 +287,12 @@ enum RafiSignHealth {
     /// exists there yet, so the legitimate seed survives to its one
     /// import. Runs synchronously at launch, ahead of every guest.
     static func removeStaleHandoverSeedIfNeeded() {
-        guard liveSessionPresent() else { return }
+        // 2.6.5: keychain session items alone are a remnant, not a
+        // live session — with the signing certificate gone the
+        // guest is signed out and the fresh seed is its only road
+        // back (device-proven 2026-12-16). Remove the seed only
+        // when the session demonstrably works: items AND cert.
+        guard liveSessionPresent(), RafiSignGuestCert.status().present else { return }
         let seedURL = LCPath.docPath.appendingPathComponent("SideStore/Documents/RafiBootHandover.json")
         guard FileManager.default.fileExists(atPath: seedURL.path) else { return }
         do {
