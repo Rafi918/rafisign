@@ -1,4 +1,4 @@
-"""RafiBoot 2.6.6: `rafiboot fix-all` — one command that repairs
+"""RafiBoot 2.6.7: `rafiboot fix-all` — one command that repairs
 everything repairable from the engine side, in order, and reports
 in plain Arabic what was fixed and what still needs the user:
 
@@ -25,6 +25,7 @@ cleaned (or already clean); 1 otherwise.
 """
 
 import plistlib
+import time
 
 from siboot import handoff
 from siboot.device import services
@@ -76,6 +77,31 @@ def prune_ledger(entries, installed_ids):
     return kept, removed
 
 
+def reconcile_ledger(entries, apps, host_bid):
+    """(kept, removed_names, added_names): prune as above, then add
+    back every standalone app actually installed under our team
+    (bundle id carrying the team's suffix, the host excluded) that
+    the ledger lost — an old entry under a pre-suffix id prunes
+    away, and without this the counter would promise a slot the
+    installed app already holds."""
+    installed_ids = {a.get("CFBundleIdentifier") for a in apps}
+    kept, removed = prune_ledger(entries, installed_ids)
+    suffix = host_bid[len(payload.BUNDLE_ID) + 1:] \
+        if host_bid.startswith(payload.BUNDLE_ID + ".") else ""
+    added = []
+    if suffix:
+        have = {e.get("bundleID") for e in kept}
+        for a in apps:
+            bid = a.get("CFBundleIdentifier") or ""
+            if bid == host_bid or bid in have or not bid.endswith("." + suffix):
+                continue
+            name = a.get("CFBundleDisplayName") or a.get("CFBundleName") or bid
+            kept.append({"bundleID": bid, "name": name,
+                         "installedAt": time.time(), "state": "confirmed"})
+            added.append(name)
+    return kept, removed, added
+
+
 def _quota(session, say):
     apps = services.installed_apps(session)
     installed_ids = {a.get("CFBundleIdentifier") for a in apps}
@@ -92,8 +118,10 @@ def _quota(session, say):
         prefs = _read_plist(afc, path)
         entries = prefs.get(LEDGER_KEY)
         entries = entries if isinstance(entries, list) else []
-        kept, removed = prune_ledger(entries, installed_ids)
-        if removed:
+        kept, removed, added = reconcile_ledger(entries, apps, bid)
+        if added:
+            say("الحصّة: رجّعنا للسجل (%s)" % "، ".join(added))
+        if removed or added:
             def edit(d):
                 d[LEDGER_KEY] = kept
             handoff.update_plist(afc, path, edit)

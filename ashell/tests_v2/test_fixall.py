@@ -1,4 +1,4 @@
-"""`rafiboot fix-all` (2.6.6): the quota-ledger prune keeps only
+"""`rafiboot fix-all` (2.6.7): the quota-ledger prune keeps only
 entries whose app is actually installed and never RafiSign itself
 or a built-in component; main dispatches `fix-all` and its usage
 names it. Run from the ashell folder:
@@ -40,6 +40,26 @@ class PruneLedger(unittest.TestCase):
 
     def test_empty(self):
         self.assertEqual(fixall.prune_ledger([], set()), ([], []))
+
+
+class ReconcileLedger(unittest.TestCase):
+    def test_adds_back_installed_team_apps(self):
+        entries = [entry("com.google.ios.youtube", "YouTube"),
+                   entry("com.gone.rfs", "RFS")]
+        apps = [
+            {"CFBundleIdentifier": "me.dev-rafi.rafisign.TEAM1",
+             "CFBundleDisplayName": "RafiSign"},
+            {"CFBundleIdentifier": "com.google.ios.youtube.TEAM1",
+             "CFBundleDisplayName": "YouTube"},
+            {"CFBundleIdentifier": "com.enterprise.app",
+             "CFBundleDisplayName": "Enterprise"},
+        ]
+        kept, removed, added = fixall.reconcile_ledger(
+            entries, apps, "me.dev-rafi.rafisign.TEAM1")
+        self.assertEqual([e["bundleID"] for e in kept],
+                         ["com.google.ios.youtube.TEAM1"])
+        self.assertEqual(removed, ["YouTube", "RFS"])
+        self.assertEqual(added, ["YouTube"])
 
 
 class Dispatch(unittest.TestCase):
