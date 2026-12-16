@@ -31,6 +31,7 @@ UPDATED = 75        # main()'s answer when siboot is to start again into a new b
 USAGE = """rafiboot          open rafiboot
 rafiboot update   update rafiboot
 rafiboot renew    renew the apps (no page)
+rafiboot fix-all  repair everything, one command
 rafiboot log      print the log
 rafiboot --version"""
 
@@ -294,7 +295,7 @@ def main(argv, restarted=False, kept=None):
     if command in ("--version", "-V"):
         say("rafiboot %s" % VERSION)
         return 0
-    if command in ("-h", "--help", "help") or (command not in (None, "update", "renew", "log")) or len(argv) > 1:
+    if command in ("-h", "--help", "help") or (command not in (None, "update", "renew", "fix-all", "log")) or len(argv) > 1:
         say(USAGE)
         return 0 if command in ("-h", "--help", "help") else 2
     if command == "log":
@@ -303,6 +304,13 @@ def main(argv, restarted=False, kept=None):
         return 0
     running = Running.load()
     there = running if running and running.answers() else None
+    if command == "fix-all":
+        if there:
+            say(style(BOLD, "rafiboot مشتغل — وقّفه أول مرة"))
+            say(style(BOLD, "وبعدين صلّح."))
+            show_page(there.url())
+            return 1
+        return fix_all()
     if command == "renew":
         if there:
             # The page holds the device and the sign-in; renewing
@@ -395,6 +403,20 @@ def renew():
         say(style(RED, "! rafiboot renew isn't in this build."))
         return 1
     return renew_mod.renew(say, style, RED)
+
+
+def fix_all():
+    # RafiBoot 2.6.6: `rafiboot fix-all` (rafiboot.fixall) — renew +
+    # seed, guest-state read-back, quota-ledger cleanup against the
+    # device's own app list, automation checklist, Arabic report.
+    try:
+        from rafiboot import fixall as fixall_mod
+    except ModuleNotFoundError as e:
+        if e.name != "rafiboot":
+            raise
+        say(style(RED, "! rafiboot fix-all isn't in this build."))
+        return 1
+    return fixall_mod.fix_all(say, style, RED)
 
 
 def read_lines(typed):
