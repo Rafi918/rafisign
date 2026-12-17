@@ -286,19 +286,100 @@ enum RafiSignHealth {
     /// launch. A fresh install is never touched — no live session
     /// exists there yet, so the legitimate seed survives to its one
     /// import. Runs synchronously at launch, ahead of every guest.
+    /// 2.6.8: the service the embedded SideStore ACTUALLY reads.
+    /// SideStoreHooks swizzles appbundleIdentifier to
+    /// com.kdt.livecontainer, and AltStore's KeychainAccess uses
+    /// that as its service — so a session that exists only under
+    /// com.SideStore.SideStore is live for the host and invisible
+    /// to the guest ("You are not signed in", device-proven
+    /// 2026-12-17: 2.6.7's dual-write never ran because this
+    /// guard deleted the seed before any guest launch).
+    static let guestKeychainService = "com.kdt.livecontainer"
+    static let sessionKeychainKeys = ["appleIDEmailAddress", "appleIDAdsid",
+                                      "appleIDXcodeToken", "signingCertificate",
+                                      "signingCertificatePassword"]
+
+    private static func keychainData(account: String, service: String) -> Data? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data, !data.isEmpty else { return nil }
+        return data
+    }
+
+    /// Copies every session/certificate item that exists under
+    /// any known service into the guest's own service (and back
+    /// into com.SideStore.SideStore), update-first so a working
+    /// value is never destroyed. Runs on every host launch:
+    /// opening RafiSign alone heals a guest that cannot see its
+    /// session, seed or no seed. Returns true when the guest
+    /// service now holds email + token + certificate.
+    @discardableResult
+    static func migrateSessionToGuestService() -> Bool {
+        let services = ["com.SideStore.SideStore", guestKeychainService]
+            + (Bundle.main.bundleIdentifier.map { [$0] } ?? [])
+        for key in sessionKeychainKeys {
+            var found: (service: String, data: Data)?
+            for service in services {
+                if let data = keychainData(account: key, service: service) {
+                    found = (service, data)
+                    break
+                }
+            }
+            guard let found else {
+                RafiSignLog.line("session-migrate \(key): absent under every service")
+                continue
+            }
+            for service in services where keychainData(account: key, service: service) == nil {
+                let query: [String: Any] = [
+                    kSecClass as String: kSecClassGenericPassword,
+                    kSecAttrService as String: service,
+                    kSecAttrAccount as String: key,
+                    kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+                ]
+                let changes: [String: Any] = [
+                    kSecValueData as String: found.data,
+                    kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+                ]
+                var status = SecItemUpdate(query as CFDictionary, changes as CFDictionary)
+                if status == errSecItemNotFound {
+                    var attrs = query
+                    attrs[kSecValueData as String] = found.data
+                    attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+                    attrs[kSecAttrSynchronizable as String] = true
+                    status = SecItemAdd(attrs as CFDictionary, nil)
+                }
+                RafiSignLog.line("session-migrate \(key): \(found.service) -> \(service) status=\(status)")
+            }
+        }
+        let visible = ["appleIDEmailAddress", "appleIDXcodeToken", "signingCertificate"]
+            .allSatisfy { keychainData(account: $0, service: guestKeychainService) != nil }
+        RafiSignLog.line("session-migrate: guestVisible=\(visible) service=\(guestKeychainService)")
+        return visible
+    }
+
     static func removeStaleHandoverSeedIfNeeded() {
-        // 2.6.6: the seed is removed ONLY under a fully live
-        // session — the same definition Gate A uses in the guest:
-        // session items + signing certificate in the keychain +
-        // active free Team + active Account. Anything less (a
-        // remnant, an unreadable store) keeps the seed: it is the
-        // guest's road back, and Gate A now clears remnants
-        // itself instead of rejecting the seed forever.
+        // 2.6.8: migrate FIRST, then judge. The seed is removed
+        // ONLY when the session is fully live AND visible to the
+        // guest itself (items under com.kdt.livecontainer).
+        // A host-only-live session keeps the seed: it is the
+        // guest's road back, and deleting it was the exact
+        // 2026-12-17 failure (seed deleted 10:34 + 11:12, guest
+        // still "not signed in", import never ran).
+        let guestVisible = migrateSessionToGuestService()
         let seedURL = LCPath.docPath.appendingPathComponent("SideStore/Documents/RafiBootHandover.json")
         guard FileManager.default.fileExists(atPath: seedURL.path) else { return }
         let live = liveSessionPresent()
-        RafiSignLog.line("stale-seed guard: seed present, liveSession=\(live) -> \(live ? "seed removed" : "seed KEPT for guest import")")
-        guard live else { return }
+        let removable = live && guestVisible
+        RafiSignLog.line("stale-seed guard: seed present, liveSession=\(live) guestVisible=\(guestVisible) -> \(removable ? "seed removed" : "seed KEPT for guest import")")
+        guard removable else { return }
         do {
             try FileManager.default.removeItem(at: seedURL)
             RafiSignHistory.record(kind: "handover", outcome: "seed-removed-stale",

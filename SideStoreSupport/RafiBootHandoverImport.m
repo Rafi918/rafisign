@@ -747,8 +747,47 @@ static void HealPoisonedImportIfNeeded(void) {
     HandoverLog(@"healed a wrong-type imported session (keychain + rows cleared); guided sign-in fallback applies");
 }
 
+
+/// 2.6.8: migrate the session into the service the guest
+/// ACTUALLY reads (com.kdt.livecontainer via the
+/// appbundleIdentifier hook) on EVERY guest launch, seed or
+/// no seed. Device-proven 2026-12-17: items lived only under
+/// com.SideStore.SideStore, the host guard deleted the seed
+/// before import could dual-write, and the guest stayed
+/// "not signed in" while the host saw a live session.
+/// Copy-only, update-first: a working value is never removed.
+static void MigrateSessionToGuestService(void) {
+    for (NSString *key in @[@"appleIDEmailAddress", @"appleIDAdsid",
+                            @"appleIDXcodeToken", @"signingCertificate",
+                            @"signingCertificatePassword"]) {
+        NSData *found = nil;
+        NSString *foundService = nil;
+        for (NSString *service in KeychainServices()) {
+            NSData *data = KeychainGetDataForService(service, key, NULL);
+            if (data.length) { found = data; foundService = service; break; }
+        }
+        if (!found) {
+            HandoverLog([NSString stringWithFormat:@"session-migrate %@: absent under every service", key]);
+            continue;
+        }
+        for (NSString *service in KeychainServices()) {
+            if (!KeychainGetDataForService(service, key, NULL).length) {
+                OSStatus status = KeychainSetItemForService(service, key, found);
+                HandoverLog([NSString stringWithFormat:@"session-migrate %@: %@ -> %@ status=%ld",
+                             key, foundService, service, (long)status]);
+            }
+        }
+    }
+    BOOL visible = KeychainGetDataForService(@"com.kdt.livecontainer", @"appleIDEmailAddress", NULL).length > 0
+        && KeychainGetDataForService(@"com.kdt.livecontainer", @"appleIDXcodeToken", NULL).length > 0
+        && KeychainGetDataForService(@"com.kdt.livecontainer", @"signingCertificate", NULL).length > 0;
+    HandoverLog([NSString stringWithFormat:@"session-migrate: guestVisible=%d service=com.kdt.livecontainer", visible]);
+}
+
 void RafiBootHandoverImportIfNeeded(void) {
     @try {
+        // 2.6.8: heal guest visibility first, seed or no seed.
+        MigrateSessionToGuestService();
         // 2.6.3: the self-heal runs on EVERY load, seed or not — a
         // poisoned import's seed is already gone, so this is the
         // only chance to clear it. It is receipt-gated and cannot
