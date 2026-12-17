@@ -80,9 +80,9 @@ LC_MIRROR_SHA256 = "bec41bc21d75a0f2e85a0aa589ce5772e24e410deb017486758a3bc0503c
 # update`'s app half compares the installed app's version against
 # this one. Until the 2.5.0 repin, the pin still names the 1.0.0
 # build it points at — the truth about that build.
-RAFISIGN_VERSION = "2.6.8"
-RAFISIGN_URL = "https://github.com/Rafi918/rafisign/releases/download/v2.6.8/RafiSign-2.6.8.ipa"
-RAFISIGN_SHA256 = "a0487063cb0f9fa1345686e634af9947b175f509fff0eb487b01b1988def18f8"
+RAFISIGN_VERSION = "2.6.9"
+RAFISIGN_URL = "https://github.com/Rafi918/rafisign/releases/download/v2.6.9/RafiSign-2.6.9.ipa"
+RAFISIGN_SHA256 = "024bedaa308ef86a19d32571c39081e545a639fa062ed454d1e01ff264f78ded"
 
 # Madeira's nightly: what its CI uploads for every push to `main`; its
 # releases before 0.2.0 predate the self-refresh.
