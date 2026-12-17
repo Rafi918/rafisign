@@ -187,8 +187,8 @@ def _quota(session, say):
         afc.close()
 
 
-def _guest_state(session, say):
-    _guest_state_inner(session, say)
+def _guest_state(session, say, seeded=None):
+    _guest_state_inner(session, say, seeded)
     # 2.6.6: read back the guest import log tail — the seed's
     # own verdict (imported / rejected + reason / remnant
     # cleared), printed and logged, never silent.
@@ -225,7 +225,7 @@ def _guest_state(session, say):
         say("خطأ حقيقي بقراءة لوق الاستيراد: %s" % e)
 
 
-def _guest_state_inner(session, say):
+def _guest_state_inner(session, say, seeded=None):
     apps = services.installed_apps(session)
     bid = _rafisign_id(apps)
     if bid is None:
@@ -253,7 +253,9 @@ def _guest_state_inner(session, say):
     # session (2026-12-17: receipt present, SideStore still said
     # "You are not signed in"). The verdict follows the newest
     # marker and whether a seed is still waiting to be imported.
-    if seed_present:
+    if seed_present and seeded is False:
+        say("تنبيه: أكو ملف بذرة قديم باقي، بس هالمرة ما انزرعت بذرة جديدة — لا تعتمد عليه")
+    elif seed_present:
         say("دخول الضيف: البذرة مزروعة وتنتظر — افتح SideStore مرة وحدة حتى تنستورد")
         say("بعدها افتح SideStore واضغط Refresh All، وثبّت اللعبة بالخانة الفارغة")
     elif isinstance(skipped, dict) and at(skipped, "at") >= at(receipt, "importedAt"):
@@ -320,7 +322,8 @@ def _fix_all(say, style, red):
     if not ok:
         say("تحديث رافي ساين ما كمل — نكمل الإصلاح بالنسخة الحالية")
     say("١) الجلسة والبذرة والتجديد:")
-    code = renew_mod.renew(say, style, red)
+    outcome = {}
+    code = renew_mod.renew(say, style, red, outcome=outcome)
     ok = (code == 0) and ok
     app = renew_mod.RenewApp()
     try:
@@ -332,7 +335,7 @@ def _fix_all(say, style, red):
     try:
         say("٢) حالة دخول الضيف:")
         try:
-            _guest_state(session, say)
+            _guest_state(session, say, seeded=outcome.get("seeded", False))
         except Exception as e:
             log("fix-all: guest state unread (%s)" % e)
             say("ما كدرنا نقرأ حالة الضيف هالمرة")

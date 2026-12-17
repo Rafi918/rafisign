@@ -402,6 +402,20 @@ def renew():
             raise
         say(style(RED, "! rafiboot renew isn't in this build."))
         return 1
+    # 2.7.4: the nightly Shortcut runs `rafiboot renew` alone, so
+    # renew updates the engine itself first (like fix-all) and
+    # restarts into it — otherwise the nightly would run last
+    # month's engine forever and never pick up renewal fixes.
+    from . import update as engine_update
+    try:
+        version = engine_update.run(lambda step: log("renew: engine: %s" % step))
+    except RuntimeError as e:
+        if "not from its install" not in str(e):
+            say("تحديث المثبّت ما كمل (%s) — نكمل التجديد بالنسخة الحالية" % e)
+        version = None
+    if version is not None:
+        say("تحدّث المثبّت إلى %s — نعيد التشغيل بيه ونكمل التجديد" % version)
+        return UPDATED
     return renew_mod.renew(say, style, RED)
 
 

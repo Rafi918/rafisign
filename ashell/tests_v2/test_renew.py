@@ -106,7 +106,7 @@ class Renew(unittest.TestCase):
         self.fake = FakePortal(self.cert)
         self.account = types.SimpleNamespace(email="student@example.com", adsid="123456789",
                                              xcode_token="TOKEN-OLD", xcode_expiry_ms=1893456000000,
-                                             save=lambda: None)
+                                             save=lambda: None, token_fresh=lambda: True)
         self.gs = types.SimpleNamespace(
             anisette_lock=threading.Lock(),
             anisette=types.SimpleNamespace(server=payload.ANISETTE_SERVER))
@@ -234,6 +234,19 @@ class Renew(unittest.TestCase):
         self.assertEqual(self.seeds[0][2].xcode_token, "TOKEN-OLD")
         self.assertTrue(any(renew_mod.SEED_OK_LINE in l for l in self.lines), self.lines)
         self.assertNotIn(renew_mod.SEED_WARNING_LINE, self.lines)
+
+    def test_an_expired_saved_token_is_never_planted(self):
+        # 2026-12-17: mint kept failing (anisette timeouts/-22411)
+        # and the EXPIRED saved token was planted all day; the guest
+        # answered session expired -1. Expired + mint refused = no seed.
+        def refuse(gs, account):
+            self.mint_calls += 1
+            raise RuntimeError("Apple error -22411 This action cannot be completed at this time")
+        self.patch(gsa, "app_token", refuse)
+        self.account.token_fresh = lambda: False
+        self.run_renew()
+        self.assertEqual(len(self.seeds), 0)
+        self.assertTrue(any("التوكن المحفوظ منتهي" in l for l in self.lines), self.lines)
 
     def test_one_failure_exits_1_and_the_rest_still_renew(self):
         slow_bid = "com.example.slow." + TEAM

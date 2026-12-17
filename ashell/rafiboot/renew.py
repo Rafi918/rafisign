@@ -55,7 +55,8 @@ NO_ROUTE_LINE = "ما وصلنا للآيفون — تأكد إنك على ال�
 DEAD_LINE = "تسجيل الدخول المحفوظ ما اشتغل — افتح rafiboot وسجّل دخول مرة وحدة، وبعدين جرّب التجديد مرة ثانية"
 THROTTLED_LINE = "أبل محدّدة تسجيل الدخول هسه — انتظر شوية وجرّب بعدين، وكل محاولة تطوّل الانتظار"
 TEAM_LINE = "ما كدرنا نختار فريق التوقيع من هنا — افتح rafiboot مرة وحدة واختاره، وبعدين جدّد من هنا"
-FAILED_LINE = "ما صار تجديد — شوف rafiboot log للتفاصيل"
+FAILED_LINE = "ما صار تجديد — السبب: %s"
+NO_SEED_LINE = "تنبيه: ما انزرعت بذرة دخول جديدة هالمرة — جلسة SideStore تبقى على التوكن القديم"
 NOTHING_LINE = "ما لقينا تطبيقات تتجدد على هذا الآيفون"
 EMPTY_REGISTRY_LINE = "ما عندنا تطبيقات مسجلة بسجل rafiboot — نفحص الباقي على الآيفون"
 SCAN_WARNING_LINE = "تحذير: ما كدرنا نفحص بقية التطبيقات على الآيفون هالمرة"
@@ -189,24 +190,43 @@ def _seed(app, session, apple, team, sh, results, say):
     rafisign = next((bid for _name, bid, ok, _detail in results
                      if ok is True and (bid == payload.BUNDLE_ID or bid.startswith(payload.BUNDLE_ID + "."))), None)
     if rafisign is None:
+        # 2.7.4: renewal failing must not starve the guest of a
+        # fresh token (2026-12-17: registration timed out on the
+        # anisette server, no seed was planted, guest kept its
+        # expired token and Refresh All said session expired -1).
+        # Find RafiSign on the device and seed it anyway.
+        try:
+            rafisign = next((e.get("CFBundleIdentifier") for e in services.installed_apps(session)
+                             if (e.get("CFBundleIdentifier") or "") == payload.BUNDLE_ID
+                             or (e.get("CFBundleIdentifier") or "").startswith(payload.BUNDLE_ID + ".")), None)
+        except Exception as e:
+            log("renew: RafiSign lookup for seeding failed (%s)" % e)
+    if rafisign is None:
         say(SEED_SKIPPED_LINE)
-        return
+        return False
     gs, account = apple
     try:
         if not app.minted:
             try:
                 gsa.app_token(gs, account)
             except Exception as e:
-                # Apple can refuse the extra mint (-22411, seen on
-                # device 2026-12-14) while the saved token is still
-                # valid: plant with that token instead of cancelling
-                # the seed — a signed-in guest beats no seed at all.
-                log("renew: the fresh token wasn't minted (%s); planting with the saved token" % e)
+                # Apple can refuse the extra mint (-22411) while the
+                # saved token is still valid: plant with that token.
+                # But NEVER plant an expired saved token as if fresh
+                # (2026-12-17: planted all day, guest -1 all day).
+                if not account.token_fresh():
+                    log("renew: token mint failed (%s) and the saved token is EXPIRED; not planting" % e)
+                    say("تنبيه: التوكن المحفوظ منتهي وما كدرنا نصكّ واحد جديد (%s) — ما زرعنا بذرة" % e)
+                    return False
+                log("renew: the fresh token wasn't minted (%s); saved token still fresh, planting with it" % e)
             else:
                 try:
                     account.save()
                 except OSError:
                     pass
+        if not account.token_fresh():
+            say("تنبيه: التوكن منتهي — ما زرعنا بذرة دخول")
+            return False
         with gs.anisette_lock:
             server = gs.anisette.server
         with app.lock:
@@ -215,11 +235,12 @@ def _seed(app, session, apple, team, sh, results, say):
     except Exception as e:
         log("renew: the fresh seed wasn't planted (%s)" % e)
         say(SEED_WARNING_LINE)
-        return
+        return False
     say(SEED_OK_LINE)
+    return True
 
 
-def renew(say, style, red):
+def renew(say, style, red, outcome=None):
     """`rafiboot renew`: every registered app, every other app signed
     with the same certificate, a fresh seed for RafiSign, one Arabic
     line per app and a summary. The exit code: 0 when everything
@@ -290,7 +311,7 @@ def renew(say, style, red):
                 # portal) — that is the run's failure, said plainly.
                 log("renew: the registered refresh stopped (%s)" % app_mod.words(e))
                 if not results:
-                    say(FAILED_LINE)
+                    say(FAILED_LINE % app_mod.words(e))
                     return 1
         else:
             say(EMPTY_REGISTRY_LINE)
@@ -314,15 +335,19 @@ def renew(say, style, red):
         except Exception as e:
             log("renew: no certificate to renew the rest with (%s)" % app_mod.words(e))
             if not results:
-                say(FAILED_LINE)
+                say(FAILED_LINE % app_mod.words(e))
                 return 1
             say(SCAN_WARNING_LINE)
+            say(NO_SEED_LINE)
             return summary()
 
         if not _unregistered(session, ctx, sh, team, {e.bundle_id for e in entries}, report):
             say(SCAN_WARNING_LINE)
-        if any(ok is True for _name, _bid, ok, _detail in results):
-            _seed(app, session, apple, team, sh, results, say)
+        seeded = _seed(app, session, apple, team, sh, results, say)
+        if outcome is not None:
+            outcome["seeded"] = bool(seeded)
+        if not seeded:
+            say(NO_SEED_LINE)
         return summary()
     finally:
         app.drop_session()

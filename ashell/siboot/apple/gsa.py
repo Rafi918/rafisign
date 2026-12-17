@@ -750,18 +750,36 @@ def resume():
     if account is None:
         raise RuntimeError("not signed in")
     route = saved_route() or (anisette.chosen() or anisette.SERVERS[0], anisette.ADVERTISED)
-    adv = anisette.advertised(http_client(), route[0])
-    gs = GrandSlam(route[0], adv, route[1])
-    if not account.token_fresh():
+    # 2.7.4: the saved server can simply not answer (2026-12-17:
+    # new.ani.sidestore.io timed out all day, token mint and device
+    # registration both died on it, and the guest kept an expired
+    # token). Fall back across the known servers on reachability
+    # failures and on -22411 token-mint refusals; Apple throttling
+    # (429/limiting) still stops at once.
+    servers = [route[0]] + [s for s in anisette.SERVERS if s != route[0]]
+    last = None
+    for server in servers[:5]:
         try:
-            app_token(gs, account)
-        except LoginError as e:
-            raise RuntimeError(str(e)) from e
-        try:
-            account.save()
-        except OSError:
-            pass
-    return gs, account
+            adv = anisette.advertised(http_client(), server)
+            gs = GrandSlam(server, adv, route[1])
+            if not account.token_fresh():
+                app_token(gs, account)
+                try:
+                    account.save()
+                except OSError:
+                    pass
+            if server != route[0]:
+                log("gsa: resume fell back to %s (saved server %s failed: %s)"
+                    % (server, route[0], last))
+            return gs, account
+        except Exception as e:
+            text = str(e)
+            if "limiting" in text or "HTTP 429" in text:
+                raise RuntimeError(text) from e
+            log("gsa: resume via %s failed (%s); trying next anisette server"
+                % (server, text))
+            last = e
+    raise RuntimeError("no anisette server answered (last: %s)" % last)
 
 
 def probe(server, claim):
