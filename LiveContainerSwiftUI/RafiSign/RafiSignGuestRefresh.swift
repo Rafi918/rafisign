@@ -78,13 +78,19 @@ enum RafiSignLedgerExpiry {
     /// profile expiration date, for the ledger's ACTIVE apps.
     /// nil when the store cannot be read at all.
     static func snapshot() -> [String: Date]? {
-        guard let storeURL = storeFileURL() else { return nil }
+        guard let storeURL = storeFileURL() else {
+            RafiSignLog.line("ledger snapshot: nil (store file not found in app-group Database)")
+            return nil
+        }
         let fm = FileManager.default
         let work = fm.temporaryDirectory
             .appendingPathComponent("RafiSignLedgerRead-\(UUID().uuidString)", isDirectory: true)
         do {
             try fm.createDirectory(at: work, withIntermediateDirectories: true)
-        } catch { return nil }
+        } catch {
+            RafiSignLog.line("ledger snapshot: nil (temp dir failed)")
+            return nil
+        }
         defer { try? fm.removeItem(at: work) }
 
         // Copy the store and its WAL companions: opening the
@@ -99,11 +105,15 @@ enum RafiSignLedgerExpiry {
                     try? fm.copyItem(at: sidecar, to: URL(fileURLWithPath: copyURL.path + suffix))
                 }
             }
-        } catch { return nil }
+        } catch {
+            RafiSignLog.line("ledger snapshot: nil (store copy failed)")
+            return nil
+        }
 
         var db: OpaquePointer?
         guard sqlite3_open(copyURL.path, &db) == SQLITE_OK, let db else {
             if let db { sqlite3_close(db) }
+            RafiSignLog.line("ledger snapshot: nil (sqlite open failed)")
             return nil
         }
         defer { sqlite3_close(db) }
@@ -122,12 +132,18 @@ enum RafiSignLedgerExpiry {
             }
         }
         sqlite3_finalize(stmt)
-        guard columns.contains("ZBUNDLEIDENTIFIER"), columns.contains("ZEXPIRATIONDATE") else { return nil }
+        guard columns.contains("ZBUNDLEIDENTIFIER"), columns.contains("ZEXPIRATIONDATE") else {
+            RafiSignLog.line("ledger snapshot: nil (ZINSTALLEDAPP schema unexpected: \(columns.sorted().joined(separator: ",")))")
+            return nil
+        }
 
         var sql = "SELECT ZBUNDLEIDENTIFIER, ZEXPIRATIONDATE FROM ZINSTALLEDAPP"
         if columns.contains("ZISACTIVE") { sql += " WHERE ZISACTIVE = 1" }
         var query: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &query, nil) == SQLITE_OK, let query else { return nil }
+        guard sqlite3_prepare_v2(db, sql, -1, &query, nil) == SQLITE_OK, let query else {
+            RafiSignLog.line("ledger snapshot: nil (query prepare failed)")
+            return nil
+        }
         defer { sqlite3_finalize(query) }
 
         var result: [String: Date] = [:]
@@ -143,8 +159,89 @@ enum RafiSignLedgerExpiry {
         return result
     }
 
+    /// 2.6.6: the store half of the ONE live-session definition
+    /// (certificate in keychain + active free Team + active
+    /// Account — Gate A in RafiBootHandoverImport.m is the other
+    /// reader). nil = store unreadable/schema unexpected, which
+    /// callers must read as "liveness unprovable", never as dead.
+    struct SessionState {
+        var activeFreeTeam: Bool
+        var activeAccount: Bool
+        var teamRows: Int
+        var accountRows: Int
+    }
+
+    static func sessionState() -> SessionState? {
+        guard let storeURL = storeFileURL() else {
+            RafiSignLog.line("session state: nil (store file not found)")
+            return nil
+        }
+        let fm = FileManager.default
+        let work = fm.temporaryDirectory
+            .appendingPathComponent("RafiSignSessionRead-\(UUID().uuidString)", isDirectory: true)
+        guard (try? fm.createDirectory(at: work, withIntermediateDirectories: true)) != nil else { return nil }
+        defer { try? fm.removeItem(at: work) }
+        let copyURL = work.appendingPathComponent(storeURL.lastPathComponent)
+        do {
+            try fm.copyItem(at: storeURL, to: copyURL)
+            for suffix in ["-wal", "-shm"] {
+                let sidecar = URL(fileURLWithPath: storeURL.path + suffix)
+                if fm.fileExists(atPath: sidecar.path) {
+                    try? fm.copyItem(at: sidecar, to: URL(fileURLWithPath: copyURL.path + suffix))
+                }
+            }
+        } catch {
+            RafiSignLog.line("session state: nil (store copy failed)")
+            return nil
+        }
+        var db: OpaquePointer?
+        guard sqlite3_open(copyURL.path, &db) == SQLITE_OK, let db else {
+            if let db { sqlite3_close(db) }
+            RafiSignLog.line("session state: nil (sqlite open failed)")
+            return nil
+        }
+        defer { sqlite3_close(db) }
+
+        func columns(of table: String) -> Set<String> {
+            var cols: Set<String> = []
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "PRAGMA table_info(\(table))", -1, &stmt, nil) == SQLITE_OK,
+                  let stmt else { return cols }
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let c = sqlite3_column_text(stmt, 1) { cols.insert(String(cString: c)) }
+            }
+            sqlite3_finalize(stmt)
+            return cols
+        }
+        func count(_ sql: String) -> Int? {
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
+            defer { sqlite3_finalize(stmt) }
+            guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+            return Int(sqlite3_column_int(stmt, 0))
+        }
+        let teamCols = columns(of: "ZTEAM")
+        let accountCols = columns(of: "ZACCOUNT")
+        guard teamCols.contains("ZISACTIVETEAM"), teamCols.contains("ZTYPE"),
+              accountCols.contains("ZISACTIVEACCOUNT") else {
+            RafiSignLog.line("session state: nil (ZTEAM/ZACCOUNT schema unexpected team=\(teamCols.sorted().joined(separator: ",")) account=\(accountCols.sorted().joined(separator: ",")))")
+            return nil
+        }
+        guard let teams = count("SELECT COUNT(*) FROM ZTEAM"),
+              let freeActive = count("SELECT COUNT(*) FROM ZTEAM WHERE ZISACTIVETEAM = 1 AND ZTYPE = 1"),
+              let accounts = count("SELECT COUNT(*) FROM ZACCOUNT"),
+              let activeAccounts = count("SELECT COUNT(*) FROM ZACCOUNT WHERE ZISACTIVEACCOUNT = 1")
+        else {
+            RafiSignLog.line("session state: nil (count query failed)")
+            return nil
+        }
+        return SessionState(activeFreeTeam: freeActive > 0, activeAccount: activeAccounts > 0,
+                            teamRows: teams, accountRows: accounts)
+    }
+
     private static func storeFileURL() -> URL? {
-        guard let groupID = LCSharedUtils.appGroupID(), !groupID.isEmpty, groupID != "Unknown",
+        let groupID = LCSharedUtils.appGroupID()
+        guard !groupID.isEmpty, groupID != "Unknown",
               let container = FileManager.default
                 .containerURL(forSecurityApplicationGroupIdentifier: groupID)
         else { return nil }

@@ -455,6 +455,48 @@ enum RafiSignStandaloneLedger {
         return changed
     }
 
+    /// 2.6.6 quota unification (fix-all): match the ledger
+    /// against SideStore's ACTIVE app snapshot. An entry absent
+    /// from the active set, handed off in an earlier session and
+    /// not recent, is a deleted app still holding a slot (the
+    /// verification channel is unavailable on free-team hosts,
+    /// so reconcile() could never prune it) — remove it and say
+    /// why. An entry present in the active set is confirmed.
+    /// Recent / this-session entries are never touched: their
+    /// install may still be landing. Returns human lines.
+    static func reconcileAgainstActiveSnapshot(_ activeIDs: Set<String>) -> [String] {
+        func matches(_ bundleID: String) -> Bool {
+            activeIDs.contains { $0 == bundleID || $0.hasPrefix(bundleID + ".") || bundleID.hasPrefix($0 + ".") }
+        }
+        let before = usedSlots
+        RafiSignLog.line("quota reconcile: before used=\(before)/\(quota) entries=\(entries().map { "\($0.name)[\($0.bundleID)]" }.joined(separator: "; ")) active=\(activeIDs.sorted().joined(separator: "; "))")
+        var lines: [String] = []
+        for entry in entries() {
+            if isSelfIdentity(entry.bundleID) { continue }
+            if matches(entry.bundleID) {
+                if entry.state == .pending {
+                    confirmManually(bundleID: entry.bundleID)
+                    lines.append("الحصّة: «\(entry.name)» موجود بالنشطة — تأكد بالسجل")
+                    RafiSignLog.line("quota reconcile: confirmed \(entry.bundleID) (present in active snapshot)")
+                }
+                continue
+            }
+            let age = Date().timeIntervalSince(entry.installedAt)
+            if entry.installedAt < sessionStart && age > 3600 {
+                remove(bundleID: entry.bundleID)
+                lines.append("الحصّة: شلنا «\(entry.name)» من السجل — مو موجود بالتطبيقات النشطة (محذوف)")
+                RafiSignLog.line("quota reconcile: removed \(entry.bundleID) reason=absent-from-active-snapshot ageHours=\(String(format: "%.1f", age / 3600))")
+                RafiSignHistory.record(kind: "standalone-ledger", outcome: "pruned-active-snapshot",
+                                       detail: "\(entry.bundleID): absent from SideStore active snapshot, earlier session")
+            } else {
+                lines.append("الحصّة: «\(entry.name)» مو بالنشطة بعد — إدخال حديث، ما لمسناه")
+                RafiSignLog.line("quota reconcile: kept recent \(entry.bundleID) ageMinutes=\(String(format: "%.0f", age / 60))")
+            }
+        }
+        RafiSignLog.line("quota reconcile: after used=\(usedSlots)/\(quota) remaining=\(remainingSlots)")
+        return lines
+    }
+
     /// 2.5.4 (audit-254 F4): the ledger as the diagnostic export
     /// prints it — bundleID, state and installedAt per entry —
     /// so an export shows what the ledger held even when a

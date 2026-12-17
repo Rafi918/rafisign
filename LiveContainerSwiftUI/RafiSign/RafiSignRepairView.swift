@@ -24,6 +24,8 @@ struct RafiSignRepairView: View {
     /// renewal card uses (F4), never silence.
     @State private var attemptNote: String?
     @State private var sharingDiagnostic = false
+    @State private var logShareURL: URL?
+    @State private var sharingLogFile = false
     @State private var guestCertStatus: RafiSignGuestCert.Status?
     @State private var guestCertMessage: String?
     @State private var guestCertBusy = false
@@ -230,6 +232,7 @@ struct RafiSignRepairView: View {
     /// automations are read in Shortcuts, not here).
     private func runFixAll() {
         fixAllBusy = true
+        RafiSignLog.line("fix-all started (repair screen)")
         var lines: [String] = []
         _ = RafiSignSettingsGuard.verifyAndRepair()
         lines.append("✓ الإعدادات المحروسة: مضبوطة")
@@ -241,9 +244,20 @@ struct RafiSignRepairView: View {
                 removed += 1
             }
         }
-        lines.append(removed > 0
-            ? "✓ الحصّة: شلنا \(removed) من السجل — مستعمل \(RafiSignStandaloneLedger.usedSlots) من 3، باقي \(RafiSignStandaloneLedger.remainingSlots)"
-            : "✓ الحصّة: مستعمل \(RafiSignStandaloneLedger.usedSlots) من 3 — باقي \(RafiSignStandaloneLedger.remainingSlots)")
+        if removed > 0 {
+            lines.append("✓ الحصّة: شلنا \(removed) مكرر/ذاتي من السجل")
+            RafiSignLog.line("fix-all quota: removed \(removed) self/duplicate entries")
+        }
+        // 2.6.6: unify with SideStore's active snapshot — a
+        // deleted app's entry held a slot forever while the
+        // verification channel is unavailable.
+        if let snapshot = RafiSignLedgerExpiry.snapshot() {
+            lines.append(contentsOf: RafiSignStandaloneLedger.reconcileAgainstActiveSnapshot(Set(snapshot.keys)))
+        } else {
+            lines.append("• الحصّة: ما كدرنا نقرأ لقطة SideStore النشطة — السجل ما تبدّل (السبب باللوق)")
+            RafiSignLog.line("fix-all quota: active snapshot nil; ledger untouched")
+        }
+        lines.append("✓ الحصّة: مستعمل \(RafiSignStandaloneLedger.usedSlots) من 3 — باقي \(RafiSignStandaloneLedger.remainingSlots)")
         switch RafiSignHealth.handoverState() {
         case "imported", "session-live":
             lines.append("✓ دخول الضيف: شغّال")
@@ -262,6 +276,7 @@ struct RafiSignRepairView: View {
             fixAllLines.append(outcome.succeeded
                 ? "✓ سجل شهادة الضيوف: انحدّث"
                 : "• سجل شهادة الضيوف: \(outcome.message)")
+            RafiSignLog.line("fix-all finished: guestCert=\(outcome.succeeded) quotaUsed=\(RafiSignStandaloneLedger.usedSlots)/3 handover=\(RafiSignHealth.handoverState())")
             report = RafiSignHealth.evaluate(apps: apps)
             diagnosticText = RafiSignDiagnostic.buildText(apps: apps)
             fixAllBusy = false
@@ -779,6 +794,24 @@ struct RafiSignRepairView: View {
             }
             .sheet(isPresented: $sharingDiagnostic) {
                 ActivityViewController(activityItems: [diagnosticText])
+            }
+            Button {
+                // 2.6.6: the whole diagnostic + log tails as a
+                // FILE the user can send as-is.
+                let text = RafiSignDiagnostic.buildText(apps: apps)
+                let url = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("RafiSign-Log.txt")
+                try? Data(text.utf8).write(to: url, options: .atomic)
+                logShareURL = url
+                sharingLogFile = true
+                RafiSignLog.line("log file prepared for sharing (\(text.count) chars)")
+            } label: {
+                Label("إرسال ملف اللوق لرافي", systemImage: "doc.text")
+            }
+            .sheet(isPresented: $sharingLogFile) {
+                if let logShareURL {
+                    ActivityViewController(activityItems: [logShareURL])
+                }
             }
         }
     }

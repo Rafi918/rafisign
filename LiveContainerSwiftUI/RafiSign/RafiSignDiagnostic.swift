@@ -215,8 +215,25 @@ enum RafiSignDiagnostic {
             let cause = UserDefaults.lcShared().string(forKey: "RafiSignGuestDeathCause.\(folder)") ?? "-"
             lines.append("  guest \(folder): kind=\(kind) version=\(version) profile=\(profile) cause=\(cause) bundle=\(bundleID ?? "-")")
         }
-        lines.append("history (latest 40):")
-        for entry in RafiSignHistory.all().suffix(40) {
+        // 2.6.6: quota as SideStore's active snapshot sees it,
+        // beside the ledger dump above — the two numbers that
+        // disagreed (app 3/3, engine 2/3) now print together.
+        if let snapshot = RafiSignLedgerExpiry.snapshot() {
+            let fmt = ISO8601DateFormatter()
+            lines.append("sidestore-active: \(snapshot.count) apps")
+            for (bundleID, expiry) in snapshot.sorted(by: { $0.key < $1.key }) {
+                lines.append("  active \(bundleID): expires \(fmt.string(from: expiry))")
+            }
+        } else {
+            lines.append("sidestore-active: unreadable (reason in log tail below)")
+        }
+        if let session = RafiSignLedgerExpiry.sessionState() {
+            lines.append("guest-session: activeFreeTeam=\(session.activeFreeTeam) activeAccount=\(session.activeAccount) teamRows=\(session.teamRows) accountRows=\(session.accountRows)")
+        } else {
+            lines.append("guest-session: store unreadable")
+        }
+        lines.append("history (latest 100):")
+        for entry in RafiSignHistory.all().suffix(100) {
             let cls = entry.errorClass.map { " class=\($0)" } ?? ""
             // 2.5.5 (audit-255 C2): a folded entry renders its
             // repeat count, so a run of identical records reads as
@@ -225,6 +242,15 @@ enum RafiSignDiagnostic {
             lines.append("  \(entry.ts.ISO8601Format()) \(entry.kind) \(entry.outcome)\(cls) \(entry.detail)\(rep)")
         }
         lines.append(RafiSignStats.footer())
+        // 2.6.6 strong log tails: the guest import's own file
+        // and the host log — every seed/cert/quota/verdict step,
+        // timestamped, credential-free.
+        lines.append("import-log (latest 80):")
+        let importTail = RafiSignLog.tail(of: RafiSignLog.importLogURL, lines: 80)
+        lines.append(contentsOf: importTail.isEmpty ? ["  (empty — guest import has not run under 2.6.6 yet)"] : importTail.map { "  " + $0 })
+        lines.append("host-log (latest 80):")
+        let hostTail = RafiSignLog.tail(of: RafiSignLog.fileURL, lines: 80)
+        lines.append(contentsOf: hostTail.isEmpty ? ["  (empty)"] : hostTail.map { "  " + $0 })
         return lines.joined(separator: "\n")
     }
 }

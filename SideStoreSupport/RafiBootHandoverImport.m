@@ -58,8 +58,51 @@ static const NSTimeInterval kSeedTTL = 24 * 3600;
 /// the only seed type it now accepts.
 static const int16_t kFreeTeamTypeValue = 1;
 
+static NSString *GuestHomePath(void);
+/// 2.6.6 strong log: every import step lands, timestamped, in
+/// Documents/SideStore/Documents/RafiSignImportLog.txt inside the
+/// host container, where the host diagnostic can tail it and the
+/// user can send it. Credential-free by construction: callers log
+/// reasons, counts and component verdicts only — never an email,
+/// token, certificate or seed content. Capped: past ~256 KB the
+/// oldest half is dropped so the file can never grow unbounded.
+static void ImportLogLine(NSString *message) {
+    @try {
+        NSString *dir = [GuestHomePath() stringByAppendingPathComponent:@"Documents"];
+        [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        NSString *path = [dir stringByAppendingPathComponent:@"RafiSignImportLog.txt"];
+        NSISO8601DateFormatter *fmt = [NSISO8601DateFormatter new];
+        NSString *line = [NSString stringWithFormat:@"%@ %@\n", [fmt stringFromDate:[NSDate date]], message];
+        NSData *existing = [NSData dataWithContentsOfFile:path];
+        if (existing.length > 256 * 1024) {
+            existing = [existing subdataWithRange:NSMakeRange(existing.length / 2, existing.length - existing.length / 2)];
+            // Resume at a line boundary.
+            NSRange nl = [existing rangeOfData:[@"\n" dataUsingEncoding:NSUTF8StringEncoding]
+                                       options:0 range:NSMakeRange(0, existing.length)];
+            if (nl.location != NSNotFound) {
+                existing = [existing subdataWithRange:NSMakeRange(nl.location + 1, existing.length - nl.location - 1)];
+            }
+            NSMutableData *kept = [existing mutableCopy];
+            [kept appendData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+            [kept writeToFile:path atomically:YES];
+            return;
+        }
+        NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
+        if (!fh) {
+            [line writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            return;
+        }
+        [fh seekToEndOfFile];
+        [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+        [fh closeFile];
+    } @catch (NSException *e) {
+        // Logging must never break the import.
+    }
+}
+
 static void HandoverLog(NSString *message) {
     NSLog(@"[RafiSign handover] %@", message);
+    ImportLogLine(message);
 }
 
 /// The guest's home (Documents/SideStore inside the host container),
@@ -408,37 +451,6 @@ static BOOL VerifyTeamAndAccount(NSString *teamID, NSString *email, int16_t expe
 
 #pragma mark - 2.6.3 session guards
 
-/// YES when the guest's store already holds ANY Account or Team row.
-/// A guest with rows has a session story of its own (an interactive
-/// sign-in, an earlier import) that an import must never overwrite.
-/// Returns NO when the store cannot be opened: existence is then
-/// unprovable from the store, and the import falls through to
-/// WriteTeamAndAccount's own fail-safe (tombstone, no blind write).
-static BOOL GuestStoreHasSessionRows(void) {
-    NSString *openFailure = nil;
-    NSString *openDetail = nil;
-    NSPersistentContainer *container = OpenStoreContainer(&openFailure, &openDetail);
-    if (!container) {
-        return NO;
-    }
-    NSManagedObjectContext *ctx = container.newBackgroundContext;
-    __block BOOL hasRows = NO;
-    [ctx performBlockAndWait:^{
-        NSFetchRequest *accounts = [NSFetchRequest fetchRequestWithEntityName:@"Account"];
-        accounts.fetchLimit = 1;
-        if ([ctx countForFetchRequest:accounts error:nil] > 0) {
-            hasRows = YES;
-            return;
-        }
-        NSFetchRequest *teams = [NSFetchRequest fetchRequestWithEntityName:@"Team"];
-        teams.fetchLimit = 1;
-        if ([ctx countForFetchRequest:teams error:nil] > 0) {
-            hasRows = YES;
-        }
-    }];
-    return hasRows;
-}
-
 /// The committed type of the ACTIVE Team row for teamID, or nil when
 /// there is no such row (or the store cannot be opened).
 static NSNumber *ActiveTeamType(NSString *teamID) {
@@ -499,6 +511,115 @@ static void DeleteImportedRows(NSString *teamID) {
     }];
 }
 
+/// 2.6.6: the ONE definition of a live guest session, shared by
+/// Gate A here and the host's stale-seed guard: signing
+/// certificate present in the keychain AND an active Team row of
+/// the free type AND an active Account row. Anything less is a
+/// remnant — however it got that way (healed import, replaced
+/// tombstone, half-cleared state) — and a fresh seed for the same
+/// account may clear it and import. Before 2.6.6 Gate A cleared
+/// remnants only when the certificate was gone or the standing
+/// tombstone still said healed-wrong-type; an old certificate
+/// left behind with the tombstone since replaced made every seed
+/// die session-exists forever, and the clear never touched the
+/// CoreData rows at all.
+typedef struct {
+    BOOL storeReadable;
+    BOOL hasRows;
+    BOOL activeFreeTeam;
+    BOOL activeAccount;
+} SessionStoreState;
+
+static SessionStoreState ReadSessionStoreState(void) {
+    __block SessionStoreState state = {NO, NO, NO, NO};
+    NSString *openFailure = nil;
+    NSString *openDetail = nil;
+    NSPersistentContainer *container = OpenStoreContainer(&openFailure, &openDetail);
+    if (!container) {
+        return state;
+    }
+    state.storeReadable = YES;
+    NSManagedObjectContext *ctx = container.newBackgroundContext;
+    [ctx performBlockAndWait:^{
+        NSError *err = nil;
+        NSArray *teams = [ctx executeFetchRequest:[NSFetchRequest fetchRequestWithEntityName:@"Team"] error:&err];
+        if (err) { state.storeReadable = NO; return; }
+        NSArray *accounts = [ctx executeFetchRequest:[NSFetchRequest fetchRequestWithEntityName:@"Account"] error:&err];
+        if (err) { state.storeReadable = NO; return; }
+        state.hasRows = teams.count > 0 || accounts.count > 0;
+        for (NSManagedObject *team in teams) {
+            if ([[team valueForKey:@"isActiveTeam"] boolValue]
+                && [[team valueForKey:@"type"] shortValue] == kFreeTeamTypeValue) {
+                state.activeFreeTeam = YES;
+            }
+        }
+        for (NSManagedObject *account in accounts) {
+            if ([[account valueForKey:@"isActiveAccount"] boolValue]) {
+                state.activeAccount = YES;
+            }
+        }
+    }];
+    return state;
+}
+
+/// Deletes the DEAD session rows belonging to this seed/receipt:
+/// Team rows named by the seed or receipt team id, Team rows
+/// linked to an Account with the seed's email, and that Account
+/// row itself. Rows of any other account/team are never touched.
+/// Returns how many rows were deleted (for the log), or -1 when
+/// the store could not be opened/saved.
+static NSInteger DeleteDeadSessionRows(NSString *seedTeamID, NSString *receiptTeamID, NSString *email) {
+    NSString *openFailure = nil;
+    NSString *openDetail = nil;
+    NSPersistentContainer *container = OpenStoreContainer(&openFailure, &openDetail);
+    if (!container) {
+        return -1;
+    }
+    NSManagedObjectContext *ctx = container.newBackgroundContext;
+    __block NSInteger deleted = 0;
+    __block BOOL failed = NO;
+    [ctx performBlockAndWait:^{
+        NSError *err = nil;
+        NSArray *teams = [ctx executeFetchRequest:[NSFetchRequest fetchRequestWithEntityName:@"Team"] error:&err];
+        if (err) { failed = YES; return; }
+        NSArray *accounts = [ctx executeFetchRequest:[NSFetchRequest fetchRequestWithEntityName:@"Account"] error:&err];
+        if (err) { failed = YES; return; }
+        NSMutableSet *deadAccounts = [NSMutableSet set];
+        for (NSManagedObject *account in accounts) {
+            NSString *appleID = [account valueForKey:@"appleID"];
+            if (email.length && [appleID isKindOfClass:NSString.class]
+                && [appleID.lowercaseString isEqualToString:email.lowercaseString]) {
+                [deadAccounts addObject:account];
+            }
+        }
+        for (NSManagedObject *team in teams) {
+            NSString *tid = [team valueForKey:@"identifier"];
+            NSManagedObject *linked = [team valueForKey:@"account"];
+            BOOL mine = (seedTeamID.length && [tid isEqualToString:seedTeamID])
+                || (receiptTeamID.length && [tid isEqualToString:receiptTeamID])
+                || (linked && [deadAccounts containsObject:linked]);
+            if (mine) {
+                if (linked) { [deadAccounts addObject:linked]; }
+                [ctx deleteObject:team];
+                deleted++;
+            }
+        }
+        for (NSManagedObject *account in deadAccounts) {
+            [ctx deleteObject:account];
+            deleted++;
+        }
+        if (ctx.hasChanges) {
+            NSError *saveError = nil;
+            if (![ctx save:&saveError]) {
+                HandoverLog([NSString stringWithFormat:@"dead-row removal save failed (%@)", ErrorDetail(saveError)]);
+                [ctx rollback];
+                failed = YES;
+            }
+        }
+    }];
+    return failed ? -1 : deleted;
+}
+
 #pragma mark - Import
 
 static void TombstoneDetailed(NSString *runId, NSString *reason, NSString *detail) {
@@ -510,7 +631,7 @@ static void TombstoneDetailed(NSString *runId, NSString *reason, NSString *detai
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     [defaults setObject:entry forKey:kTombstoneKey];
     [defaults synchronize];
-    HandoverLog([NSString stringWithFormat:@"import failed (%@); guided sign-in fallback applies", reason]);
+    HandoverLog([NSString stringWithFormat:@"import REJECTED reason=%@ detail=%@; guided sign-in fallback applies", reason, detail ?: @"-"]);
 }
 
 static void Tombstone(NSString *runId, NSString *reason) {
@@ -527,7 +648,7 @@ static void RecordSkipped(NSString *runId, NSString *reason) {
                           @"at": @([[NSDate date] timeIntervalSince1970])}
                  forKey:kSkippedKey];
     [defaults synchronize];
-    HandoverLog([NSString stringWithFormat:@"import skipped (%@); existing session untouched", reason]);
+    HandoverLog([NSString stringWithFormat:@"import SKIPPED reason=%@; existing session untouched", reason]);
 }
 
 /// 2.6.3 self-heal: a guest an EARLIER import already poisoned (the
@@ -567,7 +688,7 @@ static void HealPoisonedImportIfNeeded(void) {
     NSString *runId = [receipt[@"runId"] isKindOfClass:NSString.class] ? receipt[@"runId"] : @"";
     [defaults removeObjectForKey:kReceiptKey];
     Tombstone(runId, @"healed-wrong-type");
-    HandoverLog(@"healed a wrong-type imported session; guided sign-in fallback applies");
+    HandoverLog(@"healed a wrong-type imported session (keychain + rows cleared); guided sign-in fallback applies");
 }
 
 void RafiBootHandoverImportIfNeeded(void) {
@@ -639,85 +760,80 @@ void RafiBootHandoverImportIfNeeded(void) {
             return;
         }
 
-        // 2.6.3 Gate A — import ONLY into a session-less guest.
-        // Before 2.6.3 the only existence guard was the
-        // account-mismatch refusal below: a seed naming the SAME
-        // account overwrote the live session wholesale (keychain,
-        // certificate, Team/Account rows) — which is how the
-        // 2.6.2 update's first launch replaced a working
-        // interactive session with the handover artefact that
-        // resolves as "Organization". Now ANY existing session —
-        // any keychain session item, any Team/Account row — skips
-        // the import entirely, on every launch, updates included.
-        // Status-aware like the reads below: a locked keychain
-        // defers the decision untouched rather than guessing.
-        BOOL sessionExists = NO;
+        // 2.6.6 Gate A — a LIVE session is never touched; a dead
+        // remnant never blocks a fresh seed again. Live means ALL
+        // of: signing certificate in the keychain, an active Team
+        // row of the free type, an active Account row (see
+        // ReadSessionStoreState). 2.6.3 skipped on ANY remnant;
+        // 2.6.5 cleared only when the certificate was gone or the
+        // healed-wrong-type tombstone still stood — an old
+        // certificate with that tombstone since replaced rejected
+        // every seed session-exists forever, and the clear left
+        // the CoreData rows behind. Now: live -> skip (or the
+        // account-mismatch refusal for a different account);
+        // not live -> clear keychain AND the dead rows of this
+        // seed/receipt account, then import. A different
+        // account's remnant is refused, never cleared. An
+        // unreadable store with anything present defers untouched
+        // (seed kept): liveness unprovable means hands off.
+        NSString *seedEmail = [SeedString(seed, @"email") lowercaseString];
+        NSString *seedTeamID = SeedString(seedTeam, @"identifier");
         BOOL keychainLocked = NO;
+        BOOL sessionItems = NO;
         for (NSString *itemKey in @[@"appleIDEmailAddress", @"appleIDAdsid", @"appleIDXcodeToken"]) {
             OSStatus itemStatus = errSecSuccess;
             NSData *itemData = KeychainGetData(itemKey, &itemStatus);
             if (itemStatus == errSecInteractionNotAllowed) {
                 keychainLocked = YES;
             } else if (itemData.length) {
-                sessionExists = YES;
+                sessionItems = YES;
             }
+        }
+        OSStatus certStatus = errSecSuccess;
+        NSData *certData = KeychainGetData(@"signingCertificate", &certStatus);
+        if (certStatus == errSecInteractionNotAllowed) {
+            keychainLocked = YES;
         }
         if (keychainLocked) {
-            HandoverLog(@"keychain locked at +load; import deferred to a later launch");
+            HandoverLog(@"keychain locked at +load; import deferred to a later launch (seed kept)");
             return;
         }
-        if (!sessionExists) {
-            sessionExists = GuestStoreHasSessionRows();
-        }
-        if (sessionExists) {
-            // 2.6.5: a session REMNANT is not a live session. When
-            // the signing certificate is gone from the keychain, or
-            // the self-heal already cleared a poisoned import
-            // (healed-wrong-type tombstone), the guest is signed
-            // out in every way that matters — yet Gate A skipped
-            // every fresh seed forever (device-proven 2026-12-16:
-            // seed rejected session-exists nightly, guest cert
-            // record stale, nightly refresh failing silently).
-            // Clear the remnants and let this seed import; the
-            // account-mismatch refusal below still guards a
-            // different account, and a session WITH its certificate
-            // is untouched exactly as before.
-            OSStatus certStatus = errSecSuccess;
-            NSData *certData = KeychainGetData(@"signingCertificate", &certStatus);
-            NSDictionary *tomb = [defaults dictionaryForKey:kTombstoneKey];
-            BOOL healed = [tomb[@"reason"] isEqualToString:@"healed-wrong-type"];
-            if (certStatus != errSecInteractionNotAllowed && (!certData.length || healed)) {
-                ClearImportedKeychainItems();
-                HandoverLog(@"cleared a broken session remnant; the fresh seed imports");
-            } else {
-                RecordSkipped(runId, @"session-exists");
-                [NSFileManager.defaultManager removeItemAtPath:path error:nil];
-                return;
-            }
-        }
+        BOOL certPresent = certData.length > 0;
+        SessionStoreState store = ReadSessionStoreState();
+        BOOL live = sessionItems && certPresent && store.storeReadable && store.activeFreeTeam && store.activeAccount;
+        HandoverLog([NSString stringWithFormat:
+            @"seed found run=%@ gateA: sessionItems=%d cert=%d storeReadable=%d rows=%d activeFreeTeam=%d activeAccount=%d live=%d",
+            runId.length ? [runId substringToIndex:MIN((NSUInteger)8, runId.length)] : @"-",
+            sessionItems, certPresent, store.storeReadable, store.hasRows,
+            store.activeFreeTeam, store.activeAccount, live]);
 
-        // Account-mismatch refusal (SS3.2 step 2): never overwrite a
-        // different account's session that is already on this device.
-        // W2: the read is status-aware — on a locked background wake
-        // (errSecInteractionNotAllowed) the check cannot run at all,
-        // so bail out untouched: no tombstone, seed kept, retried on
-        // a later unlocked launch. Proceeding blind could overwrite a
-        // different account's live session.
-        NSString *seedEmail = [SeedString(seed, @"email") lowercaseString];
-        OSStatus existingStatus = errSecSuccess;
-        NSString *existingEmail = nil;
-        NSData *existingData = KeychainGetData(@"appleIDEmailAddress", &existingStatus);
-        if (existingData) {
-            existingEmail = [[[NSString alloc] initWithData:existingData encoding:NSUTF8StringEncoding] lowercaseString];
-        }
-        if (existingStatus == errSecInteractionNotAllowed) {
-            HandoverLog(@"keychain locked at +load; import deferred to a later launch");
-            return;
-        }
+        // Account-mismatch refusal (SS3.2 step 2), judged BEFORE
+        // any clearing, on the session as found: a seed for a
+        // different account never overwrites or clears what is
+        // here, live or remnant.
+        NSString *existingEmail = [KeychainGetString(@"appleIDEmailAddress") lowercaseString];
         if (existingEmail.length && seedEmail.length && ![existingEmail isEqualToString:seedEmail]) {
             Tombstone(runId, @"account-mismatch");
             [NSFileManager.defaultManager removeItemAtPath:path error:nil];
             return;
+        }
+
+        if (live) {
+            RecordSkipped(runId, @"session-exists-live");
+            [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+            return;
+        }
+        if (!store.storeReadable && (sessionItems || certPresent)) {
+            HandoverLog(@"store unreadable with a session present; liveness unprovable — import deferred, seed kept, nothing touched");
+            return;
+        }
+        if (sessionItems || certPresent || store.hasRows) {
+            NSString *receiptTeam = [receipt[@"team"] isKindOfClass:NSString.class] ? receipt[@"team"] : nil;
+            NSInteger deletedRows = DeleteDeadSessionRows(seedTeamID, receiptTeam, seedEmail);
+            ClearImportedKeychainItems();
+            HandoverLog([NSString stringWithFormat:
+                @"cleared dead session remnant (keychain items + %ld CoreData rows); the fresh seed imports",
+                (long)deletedRows]);
         }
 
         // 1. Session into the keychain (no password — by design).
@@ -815,8 +931,8 @@ void RafiBootHandoverImportIfNeeded(void) {
                       forKey:kReceiptKey];
         [defaults synchronize];
         [NSFileManager.defaultManager removeItemAtPath:path error:nil];
-        HandoverLog(@"seed consumed; the session was planted from the install sign-in");
+        HandoverLog(@"seed IMPORTED ok: session+certificate keychain written, Team/Account rows verified free+active, receipt recorded, seed deleted");
     } @catch (NSException *exception) {
-        HandoverLog(@"import raised; guided sign-in fallback applies");
+        HandoverLog([NSString stringWithFormat:@"import raised exception=%@; guided sign-in fallback applies", exception.name ?: @"?"]);
     }
 }

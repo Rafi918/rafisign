@@ -287,29 +287,36 @@ enum RafiSignHealth {
     /// exists there yet, so the legitimate seed survives to its one
     /// import. Runs synchronously at launch, ahead of every guest.
     static func removeStaleHandoverSeedIfNeeded() {
-        // 2.6.5: keychain session items alone are a remnant, not a
-        // live session — with the signing certificate gone the
-        // guest is signed out and the fresh seed is its only road
-        // back (device-proven 2026-12-16). Remove the seed only
-        // when the session demonstrably works: items AND cert.
-        guard liveSessionPresent(), RafiSignGuestCert.status().present else { return }
+        // 2.6.6: the seed is removed ONLY under a fully live
+        // session — the same definition Gate A uses in the guest:
+        // session items + signing certificate in the keychain +
+        // active free Team + active Account. Anything less (a
+        // remnant, an unreadable store) keeps the seed: it is the
+        // guest's road back, and Gate A now clears remnants
+        // itself instead of rejecting the seed forever.
         let seedURL = LCPath.docPath.appendingPathComponent("SideStore/Documents/RafiBootHandover.json")
         guard FileManager.default.fileExists(atPath: seedURL.path) else { return }
+        let live = liveSessionPresent()
+        RafiSignLog.line("stale-seed guard: seed present, liveSession=\(live) -> \(live ? "seed removed" : "seed KEPT for guest import")")
+        guard live else { return }
         do {
             try FileManager.default.removeItem(at: seedURL)
             RafiSignHistory.record(kind: "handover", outcome: "seed-removed-stale",
-                                   detail: "live session present; a re-planted handover seed was removed before any guest launch (2.5.8 F3)")
+                                   detail: "fully live session (items+cert+free team+account); re-planted seed removed before any guest launch (2.6.6)")
         } catch {
             RafiSignHistory.record(kind: "handover", outcome: "seed-remove-failed",
                                    detail: "live session present but the stale seed could not be removed: \(error.localizedDescription)")
         }
     }
 
-    /// The audit-specified live-session check (M1): both session items
-    /// present and non-empty in the guest's keychain. Host-side reads
-    /// of guest-written items are proven — the settings cert import
-    /// reads the same keychain the same way.
-    private static func liveSessionPresent() -> Bool {
+    /// 2.6.6: THE live-session definition, host side — identical
+    /// to Gate A's in RafiBootHandoverImport.m: session items and
+    /// the signing certificate present in the keychain, an active
+    /// free Team row and an active Account row in the guest
+    /// store. Cached briefly: evaluate() asks on every screen.
+    private static var liveCache: (at: Date, value: Bool)?
+    static func liveSessionPresent() -> Bool {
+        if let liveCache, Date().timeIntervalSince(liveCache.at) < 20 { return liveCache.value }
         func itemPresent(_ account: String) -> Bool {
             let query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
@@ -324,7 +331,13 @@ enum RafiSignHealth {
                   let data = result as? Data else { return false }
             return !data.isEmpty
         }
-        return itemPresent("appleIDEmailAddress") && itemPresent("appleIDXcodeToken")
+        let items = itemPresent("appleIDEmailAddress") && itemPresent("appleIDXcodeToken")
+        let cert = RafiSignGuestCert.keychainCertificatePresent()
+        let store = RafiSignLedgerExpiry.sessionState()
+        let live = items && cert && (store?.activeFreeTeam ?? false) && (store?.activeAccount ?? false)
+        RafiSignLog.line("live-session check: items=\(items) cert=\(cert) store=\(store.map { "freeTeam=\($0.activeFreeTeam) account=\($0.activeAccount) rows=\($0.teamRows)/\($0.accountRows)" } ?? "unreadable") live=\(live)")
+        liveCache = (Date(), live)
+        return live
     }
 
     // MARK: M4 — escalation alerts, scheduled from the read-back expiry
@@ -547,9 +560,22 @@ enum RafiSignHealth {
     /// at verdict time records nothing (the aggregate verdict
     /// above still lands — the pre-2.6.2 behaviour).
     private static func recordPerAppVerdicts(appsBefore: [String: Date], source: String) {
-        guard !appsBefore.isEmpty, let now = RafiSignLedgerExpiry.snapshot() else { return }
+        guard !appsBefore.isEmpty else {
+            RafiSignLog.line("per-app verdicts (\(source)): none — no ledger baseline was captured at attempt time")
+            RafiSignHistory.record(kind: "refresh-app", outcome: "unverifiable",
+                                   detail: "no ledger baseline at attempt time (\(source))")
+            return
+        }
+        guard let now = RafiSignLedgerExpiry.snapshot() else {
+            RafiSignLog.line("per-app verdicts (\(source)): none — ledger snapshot nil at verdict time (reason logged above)")
+            RafiSignHistory.record(kind: "refresh-app", outcome: "unverifiable",
+                                   detail: "ledger unreadable at verdict time (\(source))")
+            return
+        }
+        RafiSignLog.line("per-app verdicts (\(source)): before=\(appsBefore.count) apps after=\(now.count) apps")
         let fmt = ISO8601DateFormatter()
         for (bundleID, beforeDate) in appsBefore.sorted(by: { $0.key < $1.key }) {
+            RafiSignLog.line("guest verdict \(bundleID): before=\(fmt.string(from: beforeDate)) after=\(now[bundleID].map { fmt.string(from: $0) } ?? "absent-from-ledger")")
             if let afterDate = now[bundleID], afterDate > beforeDate {
                 RafiSignHistory.record(kind: "refresh-app", outcome: "ok",
                                        detail: "\(bundleID): expiry moved \(fmt.string(from: beforeDate)) -> \(fmt.string(from: afterDate)) (\(source))")
@@ -652,6 +678,13 @@ enum RafiSignHealth {
         // guest is not running), so the launch verdict records
         // every app's movement individually.
         let ledgerBefore = RafiSignLedgerExpiry.snapshot()
+        if let ledgerBefore {
+            let fmt = ISO8601DateFormatter()
+            RafiSignLog.line("renewal attempt (\(source)): ledger before = " + ledgerBefore.sorted { $0.key < $1.key }
+                .map { "\($0.key) expires \(fmt.string(from: $0.value))" }.joined(separator: "; "))
+        } else {
+            RafiSignLog.line("renewal attempt (\(source)): ledger before = nil (reason logged above); per-app verdict will be unverifiable")
+        }
         plantPendingVerification(hostBefore: RafiSignProfileExpiry.hostExpiry(),
                                  guestBefore: RafiSignProfileExpiry.guestExpiry(apps: apps),
                                  effectiveBefore: before,
@@ -886,20 +919,55 @@ enum RafiSignGuestCert {
         }
     }
 
-    /// The keychain read, mirroring LCSettingsView's
-    /// importCertificateFromSideStore query for query.
-    private static func keychainItem(account: String) -> (OSStatus, Data?) {
+    /// 2.6.6: the certificate pair has lived under TWO keychain
+    /// services — the handover import writes
+    /// com.SideStore.SideStore (the guest's own service), while
+    /// this reader historically asked only com.kdt.livecontainer
+    /// (LCSettingsView's query) and reported "no certificate"
+    /// while the import had planted one. Every read/write now
+    /// tries both services plus the host bundle id, and logs
+    /// which service answered.
+    static var keychainServices: [String] {
+        var services = ["com.SideStore.SideStore", "com.kdt.livecontainer"]
+        if let own = Bundle.main.bundleIdentifier, !services.contains(own) { services.append(own) }
+        return services
+    }
+
+    private static func keychainItem(account: String, service: String) -> (OSStatus, Data?) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
-            kSecAttrService as String: "com.kdt.livecontainer",
+            kSecAttrService as String: service,
             kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
         ]
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         return (status, item as? Data)
+    }
+
+    /// First service that holds the item wins; the log names it.
+    /// Returns the last status seen when no service holds it
+    /// (errSecItemNotFound only when every service said so).
+    private static func keychainItem(account: String) -> (status: OSStatus, data: Data?, service: String?) {
+        var lastStatus: OSStatus = errSecItemNotFound
+        for service in keychainServices {
+            let (status, data) = keychainItem(account: account, service: service)
+            if status == errSecSuccess, let data, !data.isEmpty {
+                RafiSignLog.line("cert keychain read \(account): found via service \(service) (\(data.count) bytes)")
+                return (status, data, service)
+            }
+            if status != errSecItemNotFound { lastStatus = status }
+            RafiSignLog.line("cert keychain read \(account): service \(service) -> status \(status)")
+        }
+        return (lastStatus, nil, nil)
+    }
+
+    /// Keychain-certificate presence for the live-session
+    /// definition (any service).
+    static func keychainCertificatePresent() -> Bool {
+        keychainItem(account: "signingCertificate").data != nil
     }
 
     /// The re-import itself: keychain certificate -> app-group record
@@ -909,7 +977,7 @@ enum RafiSignGuestCert {
     /// the automatic pass and by the repair screen's manual action.
     static func reimportFromSideStore(completion: @escaping (ReimportOutcome) -> Void) {
         let before = status()
-        let (certStatus, certData) = keychainItem(account: "signingCertificate")
+        let (certStatus, certData, certService) = keychainItem(account: "signingCertificate")
         guard certStatus == errSecSuccess, let data = certData else {
             let message = certStatus == errSecItemNotFound
                 ? "SideStore المدمج ما عنده شهادة محفوظة بعد — افتحه وسجّل دخولك مرة وحدة، وبعدها ارجع اضغط الزر"
@@ -918,7 +986,8 @@ enum RafiSignGuestCert {
                                        keychainMissing: certStatus == errSecItemNotFound))
             return
         }
-        let (_, passwordData) = keychainItem(account: "signingCertificatePassword")
+        let (_, passwordData, _) = keychainItem(account: "signingCertificatePassword")
+        RafiSignLog.line("guest-cert reimport: certificate from service \(certService ?? "?"), record before issue=\(before.diagnosticToken)")
         let password = passwordData.flatMap { String(data: $0, encoding: .utf8) } ?? ""
         let defaults = LCUtils.appGroupUserDefault
         defaults.set(data, forKey: "LCCertificateData")
@@ -935,7 +1004,7 @@ enum RafiSignGuestCert {
             if verified {
                 clearGuidance()
                 RafiSignHistory.record(kind: "guest-cert", outcome: "ok",
-                                       detail: "reimport: updated \(before.updatedAt.map { "\($0)" } ?? "none") -> \(after.updatedAt!), team \(after.teamID ?? "?")")
+                                       detail: "reimport via service \(certService ?? "?"): updated \(before.updatedAt.map { "\($0)" } ?? "none") -> \(after.updatedAt!), team \(after.teamID ?? "?")")
                 completion(ReimportOutcome(succeeded: true,
                                            message: "انحدّث سجل الشهادة — الضيوف تنوقّع بشهادة التطبيق الحالية هسه",
                                            before: before, after: after, keychainMissing: false))
@@ -957,7 +1026,7 @@ enum RafiSignGuestCert {
     /// nothing here logs it, exports it in diagnostics, or keeps a
     /// second copy.
     static func exportCertificateData() -> Data? {
-        let (status, data) = keychainItem(account: "signingCertificate")
+        let (status, data, _) = keychainItem(account: "signingCertificate")
         guard status == errSecSuccess else { return nil }
         return data
     }
@@ -967,19 +1036,17 @@ enum RafiSignGuestCert {
     /// theirs, on their device. Nil when no password item exists
     /// (an empty-password certificate is a real shape).
     static var storedCertificatePassword: String? {
-        let (status, data) = keychainItem(account: "signingCertificatePassword")
+        let (status, data, _) = keychainItem(account: "signingCertificatePassword")
         guard status == errSecSuccess, let data else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
-    /// Writes one keychain item at the exact identity the reimport
-    /// path reads (same class, service and account; update first,
-    /// add when absent). Returns false when the store refuses —
-    /// the caller must not proceed on a half-written pair.
-    private static func writeKeychainItem(account: String, data: Data) -> Bool {
+    /// Writes one keychain item under one service (update first,
+    /// add when absent).
+    private static func writeKeychainItem(account: String, data: Data, service: String) -> Bool {
         let identity: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "com.kdt.livecontainer",
+            kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
         ]
@@ -988,25 +1055,41 @@ enum RafiSignGuestCert {
         guard updateStatus == errSecItemNotFound else { return false }
         var add = identity
         add[kSecValueData as String] = data
-        // A fresh item is created non-synchronizable (the read
-        // query matches any synchronizability, so the reimport
-        // below still finds it); the password/certificate pair
-        // stays on this device unless the user's own keychain
-        // sync already covers the pre-existing item.
         add.removeValue(forKey: kSecAttrSynchronizable as String)
         return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
 
-    /// Deletes one item at the same identity (the import
-    /// rollback's second half).
+    /// 2.6.6: writes the cert+password PAIR under one service —
+    /// the service already holding a certificate first, then the
+    /// import's service, then the rest — so the pair never splits
+    /// across services. Logs the service that took it.
+    private static func writeKeychainPair(cert: Data, password: Data) -> String? {
+        var order = keychainServices
+        if let existing = keychainItem(account: "signingCertificate").service {
+            order.removeAll { $0 == existing }
+            order.insert(existing, at: 0)
+        }
+        for service in order {
+            if writeKeychainItem(account: "signingCertificate", data: cert, service: service),
+               writeKeychainItem(account: "signingCertificatePassword", data: password, service: service) {
+                RafiSignLog.line("cert keychain write: pair written via service \(service)")
+                return service
+            }
+            RafiSignLog.line("cert keychain write: service \(service) refused")
+        }
+        return nil
+    }
+
     private static func deleteKeychainItem(account: String) {
-        let identity: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "com.kdt.livecontainer",
-            kSecAttrAccount as String: account,
-            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
-        ]
-        SecItemDelete(identity as CFDictionary)
+        for service in keychainServices {
+            let identity: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: account,
+                kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+            ]
+            SecItemDelete(identity as CFDictionary)
+        }
     }
 
     /// Imports a user-supplied .p12: writes the pair at the proven
@@ -1020,26 +1103,25 @@ enum RafiSignGuestCert {
     /// outcome/message the manual reimport button renders.
     static func importCertificate(p12: Data, password: String, completion: @escaping (ReimportOutcome) -> Void) {
         let before = status()
-        let (_, oldCert) = keychainItem(account: "signingCertificate")
-        let certWritten = writeKeychainItem(account: "signingCertificate", data: p12)
-        let passwordWritten = certWritten && writeKeychainItem(account: "signingCertificatePassword", data: Data(password.utf8))
-        guard certWritten, passwordWritten else {
-            if certWritten {
-                if let oldCert {
-                    _ = writeKeychainItem(account: "signingCertificate", data: oldCert)
-                } else {
-                    deleteKeychainItem(account: "signingCertificate")
-                }
+        let (_, oldCert, _) = keychainItem(account: "signingCertificate")
+        let oldPassword = storedCertificatePassword ?? ""
+        let writtenService = writeKeychainPair(cert: p12, password: Data(password.utf8))
+        guard writtenService != nil else {
+            if let oldCert {
+                _ = writeKeychainPair(cert: oldCert, password: Data(oldPassword.utf8))
+            } else {
+                deleteKeychainItem(account: "signingCertificate")
+                deleteKeychainItem(account: "signingCertificatePassword")
             }
             RafiSignHistory.record(kind: "guest-cert", outcome: "failed",
-                                   detail: "p12 import: keychain write refused; rolled back, nothing changed (2.6.0)")
+                                   detail: "p12 import: keychain write refused on every service; rolled back, nothing changed (2.6.6)")
             completion(ReimportOutcome(succeeded: false,
                                        message: "تعذّرت كتابة الشهادة بمخزن المفاتيح — ما تبدّل شي",
                                        before: before, after: before, keychainMissing: false))
             return
         }
         RafiSignHistory.record(kind: "guest-cert", outcome: "info",
-                               detail: "p12 import: pair written; reimport validation follows (2.6.0)")
+                               detail: "p12 import: pair written via service \(writtenService!); reimport validation follows (2.6.6)")
         reimportFromSideStore(completion: completion)
     }
 

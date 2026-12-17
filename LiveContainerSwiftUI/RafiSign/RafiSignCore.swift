@@ -54,6 +54,45 @@ enum RafiSignPaths {
     }
 }
 
+/// 2.6.6 strong log: one timestamped, credential-free line per
+/// step (seed decision, certificate read + which keychain service
+/// answered, quota before/after, every guest verdict), appended
+/// to Documents/RafiSign/RafiSignLog.txt. The diagnostic export
+/// tails this file and the guest import log; the repair screen
+/// shares the combined file. Never log an email, token, password
+/// or certificate — reasons, counts, bundle ids and service names
+/// only. Capped like the import log (oldest half dropped).
+enum RafiSignLog {
+    static var fileURL: URL { RafiSignPaths.root.appendingPathComponent("RafiSignLog.txt") }
+    static var importLogURL: URL {
+        LCPath.docPath.appendingPathComponent("SideStore/Documents/RafiSignImportLog.txt")
+    }
+    private static let lock = NSLock()
+
+    static func line(_ message: String) {
+        lock.lock(); defer { lock.unlock() }
+        RafiSignPaths.ensureDirs()
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let text = "\(stamp) \(message)\n"
+        if let existing = try? Data(contentsOf: fileURL), existing.count > 256 * 1024 {
+            var kept = existing.suffix(existing.count / 2)
+            if let nl = kept.firstIndex(of: 0x0A) { kept = kept.suffix(from: kept.index(after: nl)) }
+            try? (Data(kept) + Data(text.utf8)).write(to: fileURL, options: .atomic)
+            return
+        }
+        if let fh = try? FileHandle(forWritingTo: fileURL) {
+            fh.seekToEndOfFile(); fh.write(Data(text.utf8)); try? fh.close()
+        } else {
+            try? Data(text.utf8).write(to: fileURL, options: .atomic)
+        }
+    }
+
+    static func tail(of url: URL, lines: Int) -> [String] {
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        return Array(text.split(separator: "\n", omittingEmptySubsequences: true).suffix(lines).map(String.init))
+    }
+}
+
 // MARK: - Error classification (refresh-hardening §2.3, repair-rope H3)
 
 enum RafiSignErrorClass: String {
