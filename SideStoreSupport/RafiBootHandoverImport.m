@@ -1061,6 +1061,16 @@ void RafiBootHandoverImportIfNeeded(void) {
             [defaults setObject:anisetteServer forKey:@"menuAnisetteURL"];
         }
 
+        // 4b. 2.7.0: reset the guest adiPb on seed import, keeping
+        // the identifier (upstream -45061 recovery). The guest's
+        // adi.pb may have been provisioned under an identity that
+        // no longer matches the pinned client-info; a stale pairing
+        // makes Apple refuse the transplanted token. Deleting only
+        // adiPb forces clean re-provisioning under the pinned
+        // identity on next anisette fetch.
+        KeychainDeleteItem(@"adiPb");
+        HandoverLog(@"anisette adiPb reset on seed import (identifier kept)");
+
         // 5. Verify against the stores just written (SS3.2 step 5):
         // M3 — check EVERYTHING the receipt claims: the session reads
         // back, the keychain certificate is present, and the Team +
