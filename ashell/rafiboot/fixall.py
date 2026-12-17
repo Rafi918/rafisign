@@ -1,4 +1,4 @@
-"""RafiBoot 2.7.1: `rafiboot fix-all` — one command that repairs
+"""RafiBoot 2.7.2: `rafiboot fix-all` — one command that repairs
 everything repairable from the engine side, in order, and reports
 in plain Arabic what was fixed and what still needs the user:
 
@@ -200,7 +200,7 @@ def _guest_state(session, say):
         afc, whole = handoff._container(session, bid)
         try:
             path = handoff.vended(IMPORT_LOG, whole)
-            # 2.7.1: the import log is written by the GUEST when
+            # 2.7.2: the import log is written by the GUEST when
             # it imports; before Rafi opens SideStore it simply
             # does not exist yet. That is not a read failure.
             if not path:

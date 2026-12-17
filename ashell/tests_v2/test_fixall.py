@@ -1,4 +1,4 @@
-"""`rafiboot fix-all` (2.6.7): the quota-ledger prune keeps only
+"""`rafiboot fix-all` (2.6.8): the quota-ledger prune keeps only
 entries whose app is actually installed and never RafiSign itself
 or a built-in component; main dispatches `fix-all` and its usage
 names it. Run from the ashell folder:

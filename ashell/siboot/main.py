@@ -406,7 +406,7 @@ def renew():
 
 
 def fix_all():
-    # RafiBoot 2.6.7: `rafiboot fix-all` (rafiboot.fixall) — renew +
+    # RafiBoot 2.6.8: `rafiboot fix-all` (rafiboot.fixall) — renew +
     # seed, guest-state read-back, quota-ledger cleanup against the
     # device's own app list, automation checklist, Arabic report.
     try:
