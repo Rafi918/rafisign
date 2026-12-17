@@ -1,4 +1,4 @@
-"""RafiBoot 2.7.0: `rafiboot fix-all` — one command that repairs
+"""RafiBoot 2.7.1: `rafiboot fix-all` — one command that repairs
 everything repairable from the engine side, in order, and reports
 in plain Arabic what was fixed and what still needs the user:
 
@@ -200,7 +200,17 @@ def _guest_state(session, say):
         afc, whole = handoff._container(session, bid)
         try:
             path = handoff.vended(IMPORT_LOG, whole)
-            raw = afc.read_file(path, 256 << 10) if path else b""
+            # 2.7.1: the import log is written by the GUEST when
+            # it imports; before Rafi opens SideStore it simply
+            # does not exist yet. That is not a read failure.
+            if not path:
+                say("لوق الاستيراد بعده ما انكتب — افتح SideStore مرة حتى يستورد البذرة وينكتب اللوق")
+                return
+            try:
+                raw = afc.read_file(path, 256 << 10)
+            except services.ServiceError:
+                say("لوق الاستيراد بعده ما انكتب — افتح SideStore مرة حتى يستورد البذرة وينكتب اللوق")
+                return
         finally:
             afc.close()
         tail = raw.decode("utf-8", "replace").strip().splitlines()[-10:]
@@ -209,10 +219,10 @@ def _guest_state(session, say):
             for line in tail:
                 say("  " + line)
         else:
-            say("لوق زرع الدخول: فارغ بعد — افتح رافي ساين مرة حتى ينكتب")
+            say("لوق الاستيراد بعده ما انكتب — افتح SideStore مرة حتى يستورد البذرة وينكتب اللوق")
     except Exception as e:
         log("fix-all: import log unread (%s)" % e)
-        say("ما كدرنا نقرأ لوق زرع الدخول هالمرة")
+        say("خطأ حقيقي بقراءة لوق الاستيراد: %s" % e)
 
 
 def _guest_state_inner(session, say):
@@ -244,7 +254,7 @@ def _guest_state_inner(session, say):
     # "You are not signed in"). The verdict follows the newest
     # marker and whether a seed is still waiting to be imported.
     if seed_present:
-        say("دخول الضيف: البذرة مزروعة وتنتظر — افتح رافي ساين مرة وحدة حتى تنستورد")
+        say("دخول الضيف: البذرة مزروعة وتنتظر — افتح SideStore مرة وحدة حتى تنستورد")
         say("بعدها افتح SideStore واضغط Refresh All، وثبّت اللعبة بالخانة الفارغة")
     elif isinstance(skipped, dict) and at(skipped, "at") >= at(receipt, "importedAt"):
         say("تنبيه: بذرة الدخول انرفضت (%s) — أكو بقايا جلسة قديمة"
@@ -255,7 +265,7 @@ def _guest_state_inner(session, say):
     elif isinstance(receipt, dict):
         say("دخول الضيف: آخر بذرة انستوردت ✓ — إذا SideStore بعده يقول مو مسجل، شغّل هذا الأمر مرة ثانية")
     else:
-        say("دخول الضيف: ما لقينا أثر بذرة — افتح رافي ساين مرة وحدة")
+        say("دخول الضيف: ما لقينا أثر بذرة — افتح SideStore مرة وحدة")
 
 
 def fix_all(say, style, red):
@@ -339,6 +349,6 @@ def _fix_all(say, style, red):
     say("ما نكدر نقراها من هنا — تأكد من الاختصارات:")
     say("تجديد 03:30 وقطع VPN 03:35 مشغّلات")
     say("٥) آخر خطوة بيدك:")
-    say("افتح رافي ساين مرة وحدة، بعدين SideStore واضغط Refresh All")
+    say("افتح SideStore مرة وحدة حتى تنستورد البذرة، بعدين اضغط Refresh All")
     say("خلص الإصلاح" if ok else "خلص الإصلاح مع ملاحظات فوق")
     return 0 if ok else 1

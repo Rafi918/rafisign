@@ -38,8 +38,8 @@ from siboot.apple import gsa, portal  # noqa: E402
 from siboot.pairing import identity as pairing_identity  # noqa: E402
 from rafiboot import handover, payload  # noqa: E402
 
-PIN = "49a54987053d573cadb26b28efd458cadca85ec2c73a1976531fe94abc88c061"
-URL = "https://github.com/Rafi918/rafisign/releases/download/v2.6.6/RafiSign-2.6.6.ipa"
+PIN = "9f8db46651b50048df5d903133ab05f94c78859f6b102ff3e2e14f95bb81ffb4"
+URL = "https://github.com/Rafi918/rafisign/releases/download/v2.6.7/RafiSign-2.6.7.ipa"
 
 
 # ------------------------------------------------------------------ (a)
@@ -57,7 +57,7 @@ class DefaultTarget(unittest.TestCase):
         self.assertEqual(r.url, URL)
         self.assertEqual(r.sha256, PIN)
         self.assertEqual(r.key, PIN)
-        self.assertEqual(r.version, "2.6.6")
+        self.assertEqual(r.version, "2.6.7")
         self.assertEqual(catalog.RAFISIGN_URL, URL)
         self.assertEqual(catalog.RAFISIGN_SHA256, PIN)
         self.assertEqual(payload.IPA_URL, URL)
