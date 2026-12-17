@@ -227,8 +227,9 @@ enum RafiSignLedgerExpiry {
             RafiSignLog.line("session state: nil (ZTEAM/ZACCOUNT schema unexpected team=\(teamCols.sorted().joined(separator: ",")) account=\(accountCols.sorted().joined(separator: ",")))")
             return nil
         }
+        // ALTTeamType.free = 3 (1 = organization; pre-2.6.9 bug).
         guard let teams = count("SELECT COUNT(*) FROM ZTEAM"),
-              let freeActive = count("SELECT COUNT(*) FROM ZTEAM WHERE ZISACTIVETEAM = 1 AND ZTYPE = 3") // ALTTeamType.free = 3 (1 = organization; pre-2.6.9 bug),
+              let freeActive = count("SELECT COUNT(*) FROM ZTEAM WHERE ZISACTIVETEAM = 1 AND ZTYPE = 3"),
               let accounts = count("SELECT COUNT(*) FROM ZACCOUNT"),
               let activeAccounts = count("SELECT COUNT(*) FROM ZACCOUNT WHERE ZISACTIVEACCOUNT = 1")
         else {
