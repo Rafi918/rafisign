@@ -49,7 +49,23 @@
 static NSString *const kReceiptKey = @"RafiBootHandoverImported.v1";
 static NSString *const kTombstoneKey = @"RafiBootHandoverFailed.v1";
 static NSString *const kSkippedKey = @"RafiBootHandoverSkipped.v1";
-static NSString *const kKeychainService = @"com.SideStore.SideStore";
+/// 2.6.7: the guest's appbundleIdentifier is hooked to
+/// com.kdt.livecontainer (SideStoreHooks), so the embedded
+/// SideStore reads its keychain under THAT service, while the
+/// import historically wrote only com.SideStore.SideStore — the
+/// host saw a healthy session, SideStore saw "not signed in".
+/// Every session/certificate item is now written, read and
+/// deleted under BOTH services plus the host bundle id, and the
+/// service that answers is logged.
+static NSArray<NSString *> *KeychainServices(void) {
+    NSMutableArray<NSString *> *services = [NSMutableArray arrayWithObjects:
+        @"com.SideStore.SideStore", @"com.kdt.livecontainer", nil];
+    NSString *host = NSBundle.mainBundle.bundleIdentifier;
+    if (host.length && ![services containsObject:host]) {
+        [services addObject:host];
+    }
+    return services;
+}
 static const NSTimeInterval kSeedTTL = 24 * 3600;
 /// ALTTeamType as stored by WriteTeamAndAccount for a free team
 /// (free = 1, paid = 2, else 0 — the mapping at the write site).
@@ -132,10 +148,10 @@ static NSString *SeedPath(void) {
 /// a delete followed by a failed add (e.g. errSecInteractionNotAllowed
 /// on a locked background wake) would sign the user OUT. An update is
 /// atomic: the old value survives any failure.
-static OSStatus KeychainSetItem(NSString *key, NSData *value) {
+static OSStatus KeychainSetItemForService(NSString *service, NSString *key, NSData *value) {
     NSDictionary *query = @{
         (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
-        (__bridge id)kSecAttrService: kKeychainService,
+        (__bridge id)kSecAttrService: service,
         (__bridge id)kSecAttrAccount: key,
         (__bridge id)kSecAttrSynchronizable: (__bridge id)kSecAttrSynchronizableAny,
     };
@@ -154,10 +170,26 @@ static OSStatus KeychainSetItem(NSString *key, NSData *value) {
     return status;
 }
 
-static NSData *KeychainGetData(NSString *key, OSStatus *outStatus) {
+/// Writes under every service; success requires the two known
+/// services to accept (the host id is best-effort extra).
+static OSStatus KeychainSetItem(NSString *key, NSData *value) {
+    OSStatus result = errSecSuccess;
+    for (NSString *service in KeychainServices()) {
+        OSStatus status = KeychainSetItemForService(service, key, value);
+        HandoverLog([NSString stringWithFormat:@"keychain write %@ service=%@ status=%ld",
+                     key, service, (long)status]);
+        if (status != errSecSuccess && result == errSecSuccess &&
+            ![service isEqualToString:NSBundle.mainBundle.bundleIdentifier]) {
+            result = status;
+        }
+    }
+    return result;
+}
+
+static NSData *KeychainGetDataForService(NSString *service, NSString *key, OSStatus *outStatus) {
     NSDictionary *query = @{
         (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
-        (__bridge id)kSecAttrService: kKeychainService,
+        (__bridge id)kSecAttrService: service,
         (__bridge id)kSecAttrAccount: key,
         (__bridge id)kSecAttrSynchronizable: (__bridge id)kSecAttrSynchronizableAny,
         (__bridge id)kSecReturnData: @YES,
@@ -174,6 +206,28 @@ static NSData *KeychainGetData(NSString *key, OSStatus *outStatus) {
     return (__bridge_transfer NSData *)result;
 }
 
+/// Tries every service; a locked keychain on any service is
+/// reported as locked so callers defer instead of misjudging.
+static NSData *KeychainGetData(NSString *key, OSStatus *outStatus) {
+    OSStatus lastStatus = errSecItemNotFound;
+    for (NSString *service in KeychainServices()) {
+        OSStatus status = errSecSuccess;
+        NSData *data = KeychainGetDataForService(service, key, &status);
+        if (status == errSecInteractionNotAllowed) {
+            if (outStatus) { *outStatus = status; }
+            return nil;
+        }
+        if (data.length) {
+            HandoverLog([NSString stringWithFormat:@"keychain read %@ hit service=%@", key, service]);
+            if (outStatus) { *outStatus = errSecSuccess; }
+            return data;
+        }
+        lastStatus = status;
+    }
+    if (outStatus) { *outStatus = lastStatus; }
+    return nil;
+}
+
 static NSString *KeychainGetString(NSString *key) {
     NSData *data = KeychainGetData(key, NULL);
     return data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
@@ -184,13 +238,15 @@ static NSString *KeychainGetString(NSString *key) {
 /// are gated on that proof: a just-completed import into a guest
 /// Gate A proved empty, or a standing import receipt).
 static void KeychainDeleteItem(NSString *key) {
-    NSDictionary *query = @{
-        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
-        (__bridge id)kSecAttrService: kKeychainService,
-        (__bridge id)kSecAttrAccount: key,
-        (__bridge id)kSecAttrSynchronizable: (__bridge id)kSecAttrSynchronizableAny,
-    };
-    SecItemDelete((__bridge CFDictionaryRef)query);
+    for (NSString *service in KeychainServices()) {
+        NSDictionary *query = @{
+            (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+            (__bridge id)kSecAttrService: service,
+            (__bridge id)kSecAttrAccount: key,
+            (__bridge id)kSecAttrSynchronizable: (__bridge id)kSecAttrSynchronizableAny,
+        };
+        SecItemDelete((__bridge CFDictionaryRef)query);
+    }
 }
 
 /// Removes every keychain item an import plants (session + cert).

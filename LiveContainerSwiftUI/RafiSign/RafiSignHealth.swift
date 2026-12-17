@@ -318,18 +318,26 @@ enum RafiSignHealth {
     static func liveSessionPresent() -> Bool {
         if let liveCache, Date().timeIntervalSince(liveCache.at) < 20 { return liveCache.value }
         func itemPresent(_ account: String) -> Bool {
+            // 2.6.7: try both services (the guest reads under
+            // com.kdt.livecontainer via the appbundleIdentifier
+            // hook; older imports wrote com.SideStore.SideStore).
+            for service in ["com.SideStore.SideStore", "com.kdt.livecontainer"] {
             let query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: "com.SideStore.SideStore",
+                kSecAttrService as String: service,
                 kSecAttrAccount as String: account,
                 kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
                 kSecReturnData as String: true,
                 kSecMatchLimit as String: kSecMatchLimitOne,
             ]
             var result: CFTypeRef?
-            guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-                  let data = result as? Data else { return false }
-            return !data.isEmpty
+            if SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+               let data = result as? Data, !data.isEmpty {
+                RafiSignLog.line("live-session item \(account) hit service=\(service)")
+                return true
+            }
+            }
+            return false
         }
         let items = itemPresent("appleIDEmailAddress") && itemPresent("appleIDXcodeToken")
         let cert = RafiSignGuestCert.keychainCertificatePresent()

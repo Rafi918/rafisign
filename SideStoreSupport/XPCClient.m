@@ -43,6 +43,16 @@ void RafiBootHandoverImportIfNeeded(void);
     // is already gated on isSideStore above); a no-op without a seed.
     RafiBootHandoverImportIfNeeded();
 
+    // 2.6.7: if this guest process was already alive (multitask)
+    // when a fresh seed was planted, +load never re-runs and the
+    // seed sat unimported while SideStore said "not signed in".
+    // Re-run on every foregrounding; the import is idempotent
+    // (receipt/tombstone gated, seed consumed once).
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(rafisignDidBecomeActive:)
+                                                 name:UIApplicationDidBecomeActiveNotification
+                                               object:nil];
+
     if(!NSUserDefaults.isLiveProcess) return;
     
     handler = [PrivClass(LiveProcessSideStoreHandler) shared];
@@ -54,6 +64,10 @@ void RafiBootHandoverImportIfNeeded(void);
                                              selector:@selector(appDidFinishLaunching:)
                                                  name:UIApplicationDidFinishLaunchingNotification
                                                object:nil];
+}
+
++ (void)rafisignDidBecomeActive:(NSNotification *)notification {
+    RafiBootHandoverImportIfNeeded();
 }
 
 // Implement the callback method

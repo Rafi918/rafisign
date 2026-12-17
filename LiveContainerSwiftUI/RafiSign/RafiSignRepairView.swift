@@ -23,9 +23,20 @@ struct RafiSignRepairView: View {
     /// visible on this screen. It renders the same mapping the
     /// renewal card uses (F4), never silence.
     @State private var attemptNote: String?
-    @State private var sharingDiagnostic = false
-    @State private var logShareURL: URL?
-    @State private var sharingLogFile = false
+    // 2.6.7: ONE sheet(item:) for both share buttons. Two
+    // isPresented sheets in one section could present the log
+    // sheet before its URL was set — a black empty sheet.
+    private enum ShareItem: Identifiable {
+        case diagnostic(String)
+        case logFile(URL)
+        var id: String {
+            switch self {
+            case .diagnostic: return "diagnostic"
+            case .logFile(let url): return "log-\(url.lastPathComponent)"
+            }
+        }
+    }
+    @State private var shareItem: ShareItem?
     @State private var guestCertStatus: RafiSignGuestCert.Status?
     @State private var guestCertMessage: String?
     @State private var guestCertBusy = false
@@ -788,12 +799,9 @@ struct RafiSignRepairView: View {
                 // the cap stepper) are in the report the student
                 // sends, not the pre-fix state.
                 diagnosticText = RafiSignDiagnostic.buildText(apps: apps)
-                sharingDiagnostic = true
+                shareItem = .diagnostic(diagnosticText)
             } label: {
                 Label("إرسال تقرير لرافي", systemImage: "paperplane")
-            }
-            .sheet(isPresented: $sharingDiagnostic) {
-                ActivityViewController(activityItems: [diagnosticText])
             }
             Button {
                 // 2.6.6: the whole diagnostic + log tails as a
@@ -802,15 +810,17 @@ struct RafiSignRepairView: View {
                 let url = FileManager.default.temporaryDirectory
                     .appendingPathComponent("RafiSign-Log.txt")
                 try? Data(text.utf8).write(to: url, options: .atomic)
-                logShareURL = url
-                sharingLogFile = true
+                shareItem = .logFile(url)
                 RafiSignLog.line("log file prepared for sharing (\(text.count) chars)")
             } label: {
                 Label("إرسال ملف اللوق لرافي", systemImage: "doc.text")
             }
-            .sheet(isPresented: $sharingLogFile) {
-                if let logShareURL {
-                    ActivityViewController(activityItems: [logShareURL])
+            .sheet(item: $shareItem) { item in
+                switch item {
+                case .diagnostic(let text):
+                    ActivityViewController(activityItems: [text])
+                case .logFile(let url):
+                    ActivityViewController(activityItems: [url])
                 }
             }
         }
