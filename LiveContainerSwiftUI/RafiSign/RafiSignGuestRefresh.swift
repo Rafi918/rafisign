@@ -179,7 +179,7 @@ enum RafiSignLedgerExpiry {
         let fm = FileManager.default
         let work = fm.temporaryDirectory
             .appendingPathComponent("RafiSignSessionRead-\(UUID().uuidString)", isDirectory: true)
-        guard (try? fm.createDirectory(at: work, withIntermediateDirectories: true)) != nil else { return nil }
+        do { try fm.createDirectory(at: work, withIntermediateDirectories: true) } catch { return nil }
         defer { try? fm.removeItem(at: work) }
         let copyURL = work.appendingPathComponent(storeURL.lastPathComponent)
         do {
