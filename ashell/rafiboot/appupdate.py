@@ -216,17 +216,19 @@ def _read_line():
 class Stages:
     """The stage lines, each printed once, in the design's order: a
     trigger prints any stage before it that hasn't shown yet, so the
-    order holds whichever internal step fires first."""
+    order holds whichever internal step fires first. cards=False
+    (fix-all) prints the stage lines only — nothing waits."""
 
-    def __init__(self, say):
+    def __init__(self, say, cards=True):
         self._say = say
+        self._cards = cards
         self.shown = []
 
     def show(self, stage):
         for s in STAGES[:STAGES.index(stage) + 1]:
             if s not in self.shown:
                 card = STAGE_CARDS.get(s)
-                if card is not None:
+                if card is not None and self._cards:
                     _card(self._say, card[0], card[1])
                 self.shown.append(s)
                 self._say(s + self._suffix(s))
@@ -234,7 +236,7 @@ class Stages:
     def _suffix(self, stage):
         """IMP-1: «(خطوة N من ٥)» while learning mode is on; with it off
         the stage line is byte-identical to 2.5.0's."""
-        if not _cards_on():
+        if not (self._cards and _cards_on()):
             return ""
         return " (خطوة %s من ٥)" % str(STAGES.index(stage) + 1).translate(_AR_DIGITS)
 
@@ -322,7 +324,7 @@ def _installed_version(app):
     return None
 
 
-def update(say, style, red):
+def update(say, style, red, skip_engine=False, cards=True):
     """`rafiboot update` with its app half. None when it doesn't
     engage (no pairing record — siboot.main keeps the command's
     engine-only meaning); else the command's exit code."""
@@ -332,17 +334,20 @@ def update(say, style, red):
     # The update's own cards (2.5.1): U0 explains the whole command and
     # blocks for one Return; U-eng then notes the silent engine phase
     # without waiting — the phase is already starting.
-    _card(say, "u-update", U0_LINES)
-    _note(say, U_ENG_LINES)
+    if cards:
+        _card(say, "u-update", U0_LINES)
+        _note(say, U_ENG_LINES)
 
     # 1 · The engine first, by its own mechanism, quietly: the
     # student sees the Arabic stages, not the installer's chatter.
-    from siboot import update as engine_update
-    try:
-        version = engine_update.run(lambda step: log("update: engine: %s" % step))
-    except RuntimeError as e:
-        say(style(red, "! %s" % e))
-        return 1
+    version = None
+    if not skip_engine:
+        from siboot import update as engine_update
+        try:
+            version = engine_update.run(lambda step: log("update: engine: %s" % step))
+        except RuntimeError as e:
+            say(style(red, "! %s" % e))
+            return 1
     if version is not None:
         # A new engine is in place: start again into it (siboot.main
         # answers UPDATED and the launcher restarts this same
@@ -355,7 +360,7 @@ def update(say, style, red):
 
     # 2 · «فحص النسخة» — the version check, before any download or
     # portal work.
-    stages = Stages(say)
+    stages = Stages(say, cards=cards)
     stages.show(CHECK)
     app = TerminalApp(say, stages)
     why = session_mod.route()
@@ -416,7 +421,8 @@ def update(say, style, red):
     say("تحدّث رافي ساين إلى %s" % pin.version)
     say("افتح رافي ساين من الشاشة الرئيسية")
     # U6: the summary card, informational — the run is over.
-    _note(say, [
+    if cards:
+        _note(say, [
         "",
         "خلص التحديث ✓",
         "رافي ساين صار بنسخة %s." % pin.version,
@@ -427,5 +433,5 @@ def update(say, style, red):
         "إذا فد يوم التطبيق ما انفتح: افتح رافي ساين وجدّد الشهادة،",
         "وإذا ما نفع، شغّل هذا الأمر مرة ثانية:",
         "rafiboot update",
-    ])
+        ])
     return 0

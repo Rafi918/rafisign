@@ -15,7 +15,7 @@ def run(argv, build=None):
             path = build()
             sys.path[:] = [p for p in sys.path if not (p.endswith(".zip") and "siboot-" in p)]
             sys.path.insert(0, path)
-        for name in [m for m in sys.modules if m == "siboot" or m.startswith("siboot.")]:
+        for name in [m for m in sys.modules if m.split(".")[0] in ("siboot", "rafiboot")]:
             del sys.modules[name]
         from siboot import main
         code = main.main(argv, restarted, kept)

@@ -1,7 +1,17 @@
-"""RafiBoot 2.6.7: `rafiboot fix-all` — one command that repairs
+"""RafiBoot 2.7.0: `rafiboot fix-all` — one command that repairs
 everything repairable from the engine side, in order, and reports
 in plain Arabic what was fixed and what still needs the user:
 
+0. The engine itself, then RafiSign itself (rafiboot.appupdate,
+   no cards, nothing waits): a newer engine restarts this command
+   into itself; the app update installs over, data intact. ORDER
+   MATTERS (2026-12-17, app 2.6.4 on device): the old app's
+   stale-seed guard deleted every freshly planted seed before the
+   guest could import it, so the seed is planted only AFTER the
+   app is current. Before 2.7.0 fix-all updated neither, and the
+   launcher kept the old rafiboot package in memory across an
+   engine restart, so `rafiboot update` compared against a stale
+   pin and called 2.6.4 the newest.
 1. Session + seed + renewal (rafiboot.renew, unchanged): resumes the
    saved sign-in once, renews every app, plants a fresh seed.
 2. Guest state read-back: the handover receipt/tombstone/skipped
@@ -41,6 +51,8 @@ GUEST_PREFS = "Documents/SideStore/Library/Preferences/com.SideStore.SideStore.p
 MARKERS = ("RafiBootHandoverImported.v1", "RafiBootHandoverFailed.v1",
            "RafiBootHandoverSkipped.v1")
 IMPORT_LOG = "Documents/SideStore/Documents/RafiSignImportLog.txt"
+SEED = "Documents/SideStore/Documents/RafiBootHandover.json"
+UPDATED = 75  # siboot.main.UPDATED: restart into the new engine
 
 # 2.6.6 strong log: every fix-all step, timestamped, appended to
 # a file the user can send (~/Documents/RafiSignFixAllLog.txt in
@@ -212,6 +224,13 @@ def _guest_state_inner(session, say):
     try:
         path = handoff.vended(GUEST_PREFS, whole)
         prefs = _read_plist(afc, path) if path else {}
+        seed_path = handoff.vended(SEED, whole)
+        seed_present = False
+        if seed_path:
+            try:
+                seed_present = bool(afc.read_file(seed_path, 64))
+            except services.ServiceError:
+                seed_present = False
     finally:
         afc.close()
     receipt = prefs.get(MARKERS[0])
@@ -220,16 +239,23 @@ def _guest_state_inner(session, say):
     def at(m, key):
         v = m.get(key) if isinstance(m, dict) else None
         return v if isinstance(v, (int, float)) else -1
-    if isinstance(skipped, dict) and at(skipped, "at") >= at(receipt, "importedAt"):
+    # 2.7.0: a standing receipt alone is NOT proof of a live guest
+    # session (2026-12-17: receipt present, SideStore still said
+    # "You are not signed in"). The verdict follows the newest
+    # marker and whether a seed is still waiting to be imported.
+    if seed_present:
+        say("دخول الضيف: البذرة مزروعة وتنتظر — افتح رافي ساين مرة وحدة حتى تنستورد")
+        say("بعدها افتح SideStore واضغط Refresh All، وثبّت اللعبة بالخانة الفارغة")
+    elif isinstance(skipped, dict) and at(skipped, "at") >= at(receipt, "importedAt"):
         say("تنبيه: بذرة الدخول انرفضت (%s) — أكو بقايا جلسة قديمة"
             % (skipped.get("reason") or "؟"))
         say("افتح رافي ساين واضغط «صلّح كلشي» من الإصلاح، أو سجّل دخول SideStore مرة وحدة")
     elif isinstance(tomb, dict) and at(tomb, "at") > at(receipt, "importedAt"):
         say("تنبيه: زرع الدخول ما اكتمل (%s)" % (tomb.get("reason") or "؟"))
     elif isinstance(receipt, dict):
-        say("دخول الضيف: مزروع ومستورد ✓")
+        say("دخول الضيف: آخر بذرة انستوردت ✓ — إذا SideStore بعده يقول مو مسجل، شغّل هذا الأمر مرة ثانية")
     else:
-        say("دخول الضيف: البذرة مزروعة — افتح رافي ساين مرة حتى تنستورد")
+        say("دخول الضيف: ما لقينا أثر بذرة — افتح رافي ساين مرة وحدة")
 
 
 def fix_all(say, style, red):
@@ -240,6 +266,8 @@ def fix_all(say, style, red):
         say(text)
 
     code = _fix_all(say_and_log, style, red)
+    if code == UPDATED:
+        return code  # the restarted run writes the log
     path = write_log(collected)
     if path:
         say("اللوق انكتب بملف: %s — تكدر تدزه لرافي" % path)
@@ -248,11 +276,42 @@ def fix_all(say, style, red):
     return code
 
 
+def _engine_first(say):
+    """The engine updates itself before anything else; a newer
+    build restarts fix-all into itself (UPDATED), so the rest of
+    the run is the new code, not the build that started it. None
+    when this build is already the newest (or runs from source,
+    where there is nothing to update)."""
+    from siboot import update as engine_update
+    try:
+        version = engine_update.run(lambda step: log("fix-all: engine: %s" % step))
+    except RuntimeError as e:
+        if "not from its install" in str(e):
+            return None
+        say("تحديث المثبّت ما كمل (%s) — نكمل بالنسخة الحالية" % e)
+        return None
+    if version is not None:
+        say("تحدّث المثبّت إلى %s — نعيد التشغيل بيه ونكمل" % version)
+        return UPDATED
+    return None
+
+
 def _fix_all(say, style, red):
     say("صلّح كلشي — نبدي")
+    say("٠) تحديث المثبّت ورافي ساين:")
+    restarted = _engine_first(say)
+    if restarted is not None:
+        return restarted
+    from rafiboot import appupdate
+    app_code = appupdate.update(say, style, red, skip_engine=True, cards=False)
+    if app_code == UPDATED:
+        return UPDATED
+    ok = app_code in (0, None)
+    if not ok:
+        say("تحديث رافي ساين ما كمل — نكمل الإصلاح بالنسخة الحالية")
     say("١) الجلسة والبذرة والتجديد:")
     code = renew_mod.renew(say, style, red)
-    ok = code == 0
+    ok = (code == 0) and ok
     app = renew_mod.RenewApp()
     try:
         session = app.device()
@@ -279,5 +338,7 @@ def _fix_all(say, style, red):
     say("٤) الأتمتة الليلية:")
     say("ما نكدر نقراها من هنا — تأكد من الاختصارات:")
     say("تجديد 03:30 وقطع VPN 03:35 مشغّلات")
+    say("٥) آخر خطوة بيدك:")
+    say("افتح رافي ساين مرة وحدة، بعدين SideStore واضغط Refresh All")
     say("خلص الإصلاح" if ok else "خلص الإصلاح مع ملاحظات فوق")
     return 0 if ok else 1

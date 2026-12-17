@@ -83,3 +83,30 @@ class StrongLog(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StrongFixAll(unittest.TestCase):
+    """2.7.0: fix-all updates engine, then app, then renews/plants;
+    the launcher evicts rafiboot modules across an engine restart."""
+
+    def test_launcher_evicts_rafiboot(self):
+        import pathlib
+        src = pathlib.Path(__file__).with_name("..").joinpath(
+            "siboot", "launcher.py").resolve().read_text(encoding="utf-8")
+        self.assertIn('("siboot", "rafiboot")', src)
+
+    def test_order_engine_app_renew(self):
+        import pathlib
+        src = pathlib.Path(__file__).with_name("..").joinpath(
+            "rafiboot", "fixall.py").resolve().read_text(encoding="utf-8")
+        body = src[src.index("def _fix_all"):]
+        self.assertLess(body.index("_engine_first"), body.index("appupdate.update"))
+        self.assertLess(body.index("appupdate.update"), body.index("renew_mod.renew"))
+
+    def test_engine_restart_sentinel(self):
+        from unittest import mock
+        with mock.patch("siboot.update.run", return_value="9.9.9"):
+            lines = []
+            self.assertEqual(fixall._engine_first(lines.append), fixall.UPDATED)
+        with mock.patch("siboot.update.run", return_value=None):
+            self.assertIsNone(fixall._engine_first(lambda s: None))
