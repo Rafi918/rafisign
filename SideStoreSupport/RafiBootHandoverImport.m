@@ -27,7 +27,10 @@
 //    SignInOperation.saveTeamAndAccount(team, makeActive: true):
 //    account identifier = the account's own id when known (the seed's
 //    adsid), else the team identifier — the operation's own fallback.
-//    Team.type is ALTTeamType as Int16 (free = 1, paid = 2, else 0).
+//    Team.type is ALTTeamType as Int16 (unknown = 0,
+//    organization = 1, individual = 2, free = 3 — SideSign
+//    TeamType raw values; 2.6.9 device-proven: writing free as 1
+//    displayed "Organization" and Refresh All failed -1).
 //  - Anisette server: guest defaults menuAnisetteURL (the phase-8 seed
 //    already plants the same value; asserted here for completeness).
 //
@@ -67,12 +70,19 @@ static NSArray<NSString *> *KeychainServices(void) {
     return services;
 }
 static const NSTimeInterval kSeedTTL = 24 * 3600;
-/// ALTTeamType as stored by WriteTeamAndAccount for a free team
-/// (free = 1, paid = 2, else 0 — the mapping at the write site).
-/// 2.6.3's validation and self-heal compare the committed store
-/// against THIS value: the exact value the import itself writes for
-/// the only seed type it now accepts.
-static const int16_t kFreeTeamTypeValue = 1;
+/// ALTTeamType as stored by WriteTeamAndAccount for a free team.
+/// SideSign TeamType: unknown = 0, organization = 1,
+/// individual = 2, free = 3. Until 2.6.8 this file wrote free
+/// as 1 — literally "Organization" in Settings (2026-12-17
+/// screenshot) — and every guard comparing against 1 blessed
+/// the poisoned row as live, so fresh seeds were skipped and
+/// the guest kept its expired token (Refresh All: -1).
+static const int16_t kFreeTeamTypeValue = 3;
+/// The value pre-2.6.9 imports wrote for a free team. A receipt-
+/// gated row carrying it is provably our own encoding bug (Gate B
+/// admits free seeds only, and no other writer here emits 1), so
+/// it is repaired in place to kFreeTeamTypeValue, never cleared.
+static const int16_t kLegacyFreeTeamTypeValue = 1;
 
 static NSString *GuestHomePath(void);
 /// 2.6.6 strong log: every import step lands, timestamped, in
@@ -366,7 +376,7 @@ static NSString *WriteTeamAndAccount(NSDictionary *seed, NSString **outDetail) {
     NSString *adsid = SeedString(seed, @"adsid");
     NSString *accountID = adsid.length ? adsid : teamID;
     NSString *teamTypeString = SeedString(team, @"type");
-    int16_t teamType = [teamTypeString isEqualToString:@"free"] ? 1 : ([teamTypeString isEqualToString:@"paid"] ? 2 : 0);
+    int16_t teamType = [teamTypeString isEqualToString:@"free"] ? kFreeTeamTypeValue : ([teamTypeString isEqualToString:@"paid"] ? 2 : 0);
 
     NSManagedObjectContext *ctx = container.newBackgroundContext;
     ctx.mergePolicy = NSMergeByPropertyObjectTrumpMergePolicy;
@@ -528,6 +538,42 @@ static NSNumber *ActiveTeamType(NSString *teamID) {
         type = [teamObject valueForKey:@"type"];
     }];
     return type;
+}
+
+/// 2.6.9: rewrites the active Team row's type in place (legacy
+/// free encoding 1 -> free 3). Session, certificate and rows are
+/// kept: the account was always a free team, only the stored
+/// enum was wrong. Returns YES when the committed row now reads
+/// kFreeTeamTypeValue.
+static BOOL RepairTeamType(NSString *teamID, int16_t fromType) {
+    NSString *openFailure = nil;
+    NSString *openDetail = nil;
+    NSPersistentContainer *container = OpenStoreContainer(&openFailure, &openDetail);
+    if (!container) {
+        HandoverLog([NSString stringWithFormat:@"team-type repair: store unopenable (%@)", openFailure ?: @"?"]);
+        return NO;
+    }
+    NSManagedObjectContext *ctx = container.newBackgroundContext;
+    __block BOOL ok = NO;
+    [ctx performBlockAndWait:^{
+        NSFetchRequest *teamFetch = [NSFetchRequest fetchRequestWithEntityName:@"Team"];
+        teamFetch.predicate = [NSPredicate predicateWithFormat:@"identifier == %@ AND isActiveTeam == %@", teamID, @YES];
+        NSManagedObject *teamObject = [ctx executeFetchRequest:teamFetch error:nil].firstObject;
+        if (!teamObject || [[teamObject valueForKey:@"type"] shortValue] != fromType) {
+            return;
+        }
+        [teamObject setValue:@(kFreeTeamTypeValue) forKey:@"type"];
+        NSError *saveError = nil;
+        if ([ctx save:&saveError]) {
+            ok = YES;
+        } else {
+            HandoverLog([NSString stringWithFormat:@"team-type repair: save failed (%@)", ErrorDetail(saveError)]);
+            [ctx rollback];
+        }
+    }];
+    HandoverLog([NSString stringWithFormat:@"team-type repair: %d -> %d ok=%d (legacy free encoding; session kept)",
+                 fromType, kFreeTeamTypeValue, ok]);
+    return ok;
 }
 
 /// Deletes the Team row an import wrote (by identifier) and the
@@ -739,6 +785,14 @@ static void HealPoisonedImportIfNeeded(void) {
     if (!type || type.shortValue == kFreeTeamTypeValue) {
         return; // No active imported team, or it resolves free.
     }
+    if (type.shortValue == kLegacyFreeTeamTypeValue) {
+        // 2.6.9: our own pre-fix encoding of a free team. Repair
+        // the enum in place; clearing would throw away a session
+        // whose only defect is the stored type, and the fresh
+        // seed (if any) then refreshes the token below.
+        RepairTeamType(receiptTeam, kLegacyFreeTeamTypeValue);
+        return;
+    }
     ClearImportedKeychainItems();
     DeleteImportedRows(receiptTeam);
     NSString *runId = [receipt[@"runId"] isKindOfClass:NSString.class] ? receipt[@"runId"] : @"";
@@ -913,16 +967,33 @@ void RafiBootHandoverImportIfNeeded(void) {
             return;
         }
 
-        if (live) {
-            RecordSkipped(runId, @"session-exists-live");
+        // 2.6.9: a same-account free seed is a token REFRESH, not
+        // a skip. Device-proven 2026-12-17: the guest row read
+        // "live" under the wrong type value, every fresh seed was
+        // skipped/deleted, and Refresh All kept failing -1 on the
+        // old expired token while the engine renewed 2/2. The
+        // seed's tokenExpires was checked above and the account
+        // matched, so fall through: the writes below replace
+        // session+certificate items update-first and rewrite the
+        // Team/Account rows with the correct free type. Only the
+        // dead-remnant clear is skipped for a live session.
+        NSString *liveReceiptTeam = [receipt[@"team"] isKindOfClass:NSString.class] ? receipt[@"team"] : nil;
+        BOOL refreshingLive = live && [liveReceiptTeam isEqualToString:seedTeamID];
+        if (live && !refreshingLive) {
+            // A live session with no import receipt for this team
+            // is interactive: never clobber it with a seed (2.5.6).
+            RecordSkipped(runId, @"session-exists-live-interactive");
             [NSFileManager.defaultManager removeItemAtPath:path error:nil];
             return;
+        }
+        if (refreshingLive) {
+            HandoverLog(@"seed for the live session's own account: refreshing session token + certificate from seed (rows kept, type rewritten free)");
         }
         if (!store.storeReadable && (sessionItems || certPresent)) {
             HandoverLog(@"store unreadable with a session present; liveness unprovable — import deferred, seed kept, nothing touched");
             return;
         }
-        if (sessionItems || certPresent || store.hasRows) {
+        if (!refreshingLive && (sessionItems || certPresent || store.hasRows)) {
             NSString *receiptTeam = [receipt[@"team"] isKindOfClass:NSString.class] ? receipt[@"team"] : nil;
             NSInteger deletedRows = DeleteDeadSessionRows(seedTeamID, receiptTeam, seedEmail);
             ClearImportedKeychainItems();
@@ -1011,8 +1082,12 @@ void RafiBootHandoverImportIfNeeded(void) {
             // import, so everything planted here is this import's
             // own and is removed wholesale; the guided sign-in
             // then starts from a truly empty guest.
-            ClearImportedKeychainItems();
-            DeleteImportedRows(teamID);
+            if (!refreshingLive) {
+                ClearImportedKeychainItems();
+                DeleteImportedRows(teamID);
+            } else {
+                HandoverLog(@"verify failed after live-session refresh; session items kept (update-first writes), seed consumed");
+            }
             Tombstone(runId, @"verify-failed");
             [NSFileManager.defaultManager removeItemAtPath:path error:nil];
             return;
@@ -1026,7 +1101,7 @@ void RafiBootHandoverImportIfNeeded(void) {
                       forKey:kReceiptKey];
         [defaults synchronize];
         [NSFileManager.defaultManager removeItemAtPath:path error:nil];
-        HandoverLog(@"seed IMPORTED ok: session+certificate keychain written, Team/Account rows verified free+active, receipt recorded, seed deleted");
+        HandoverLog([NSString stringWithFormat:@"seed %@ ok: session+certificate keychain written, Team/Account rows verified free(type=%d)+active, receipt recorded, seed deleted", refreshingLive ? @"REFRESHED live session" : @"IMPORTED", kFreeTeamTypeValue]);
     } @catch (NSException *exception) {
         HandoverLog([NSString stringWithFormat:@"import raised exception=%@; guided sign-in fallback applies", exception.name ?: @"?"]);
     }

@@ -228,7 +228,7 @@ enum RafiSignLedgerExpiry {
             return nil
         }
         guard let teams = count("SELECT COUNT(*) FROM ZTEAM"),
-              let freeActive = count("SELECT COUNT(*) FROM ZTEAM WHERE ZISACTIVETEAM = 1 AND ZTYPE = 1"),
+              let freeActive = count("SELECT COUNT(*) FROM ZTEAM WHERE ZISACTIVETEAM = 1 AND ZTYPE = 3") // ALTTeamType.free = 3 (1 = organization; pre-2.6.9 bug),
               let accounts = count("SELECT COUNT(*) FROM ZACCOUNT"),
               let activeAccounts = count("SELECT COUNT(*) FROM ZACCOUNT WHERE ZISACTIVEACCOUNT = 1")
         else {
