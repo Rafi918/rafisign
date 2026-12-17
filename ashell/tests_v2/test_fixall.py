@@ -67,5 +67,19 @@ class Dispatch(unittest.TestCase):
         self.assertIn("fix-all", main_mod.USAGE)
 
 
+class StrongLog(unittest.TestCase):
+    def test_mask_and_write(self):
+        import tempfile
+        self.assertEqual(fixall._mask("user a.b@example.com ok"),
+                         "user <email> ok")
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "log.txt")
+            out = fixall.write_log(["خطوة أولى", "mail x@y.z"], path=path)
+            self.assertEqual(out, path)
+            text = open(path, encoding="utf-8").read()
+            self.assertIn("خطوة أولى", text)
+            self.assertNotIn("x@y.z", text)
+
+
 if __name__ == "__main__":
     unittest.main()

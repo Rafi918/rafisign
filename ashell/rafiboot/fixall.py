@@ -24,7 +24,9 @@ boundary). Exit 0 when renewal succeeded and the ledger was
 cleaned (or already clean); 1 otherwise.
 """
 
+import os
 import plistlib
+import re
 import time
 
 from siboot import handoff
@@ -38,6 +40,42 @@ SELF_IDS = {"com.kdt.livecontainer", "com.SideStore.SideStore"}
 GUEST_PREFS = "Documents/SideStore/Library/Preferences/com.SideStore.SideStore.plist"
 MARKERS = ("RafiBootHandoverImported.v1", "RafiBootHandoverFailed.v1",
            "RafiBootHandoverSkipped.v1")
+IMPORT_LOG = "Documents/SideStore/Documents/RafiSignImportLog.txt"
+
+# 2.6.6 strong log: every fix-all step, timestamped, appended to
+# a file the user can send (~/Documents/RafiSignFixAllLog.txt in
+# a-Shell), and the guest import log's tail is read back and
+# printed. Emails are masked before anything is written.
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+")
+
+
+def _mask(text):
+    return _EMAIL.sub("<email>", str(text))
+
+
+def log_path():
+    docs = os.path.expanduser("~/Documents")
+    base = docs if os.path.isdir(docs) else os.getcwd()
+    return os.path.join(base, "RafiSignFixAllLog.txt")
+
+
+def write_log(lines, path=None):
+    path = path or log_path()
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    try:
+        if os.path.exists(path) and os.path.getsize(path) > 256 * 1024:
+            with open(path, "rb") as fh:
+                data = fh.read()
+            data = data[len(data) // 2:]
+            nl = data.find(b"\n")
+            with open(path, "wb") as fh:
+                fh.write(data[nl + 1:] if nl >= 0 else data)
+        with open(path, "a", encoding="utf-8") as fh:
+            for line in lines:
+                fh.write("%s %s\n" % (stamp, _mask(line)))
+    except OSError:
+        return None
+    return path
 
 
 def _rafisign_id(apps):
@@ -118,6 +156,9 @@ def _quota(session, say):
         prefs = _read_plist(afc, path)
         entries = prefs.get(LEDGER_KEY)
         entries = entries if isinstance(entries, list) else []
+        say("الحصّة قبل: السجل بيه %d (%s)" % (len(entries),
+            "، ".join((e.get("name") or e.get("bundleID") or "?")
+                       for e in entries if isinstance(e, dict)) or "فارغ"))
         kept, removed, added = reconcile_ledger(entries, apps, bid)
         if added:
             say("الحصّة: رجّعنا للسجل (%s)" % "، ".join(added))
@@ -135,6 +176,34 @@ def _quota(session, say):
 
 
 def _guest_state(session, say):
+    _guest_state_inner(session, say)
+    # 2.6.6: read back the guest import log tail — the seed's
+    # own verdict (imported / rejected + reason / remnant
+    # cleared), printed and logged, never silent.
+    try:
+        apps = services.installed_apps(session)
+        bid = _rafisign_id(apps)
+        if bid is None:
+            return
+        afc, whole = handoff._container(session, bid)
+        try:
+            path = handoff.vended(IMPORT_LOG, whole)
+            raw = afc.read_file(path, 256 << 10) if path else b""
+        finally:
+            afc.close()
+        tail = raw.decode("utf-8", "replace").strip().splitlines()[-10:]
+        if tail:
+            say("لوق زرع الدخول (آخر %d سطر):" % len(tail))
+            for line in tail:
+                say("  " + line)
+        else:
+            say("لوق زرع الدخول: فارغ بعد — افتح رافي ساين مرة حتى ينكتب")
+    except Exception as e:
+        log("fix-all: import log unread (%s)" % e)
+        say("ما كدرنا نقرأ لوق زرع الدخول هالمرة")
+
+
+def _guest_state_inner(session, say):
     apps = services.installed_apps(session)
     bid = _rafisign_id(apps)
     if bid is None:
@@ -164,6 +233,22 @@ def _guest_state(session, say):
 
 
 def fix_all(say, style, red):
+    collected = []
+
+    def say_and_log(text):
+        collected.append(_mask(text))
+        say(text)
+
+    code = _fix_all(say_and_log, style, red)
+    path = write_log(collected)
+    if path:
+        say("اللوق انكتب بملف: %s — تكدر تدزه لرافي" % path)
+    else:
+        say("تنبيه: ما كدرنا نكتب ملف اللوق")
+    return code
+
+
+def _fix_all(say, style, red):
     say("صلّح كلشي — نبدي")
     say("١) الجلسة والبذرة والتجديد:")
     code = renew_mod.renew(say, style, red)
