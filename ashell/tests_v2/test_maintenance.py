@@ -29,6 +29,17 @@ class Maintenance(unittest.TestCase):
         for secret in ("example@test.org", "secret", "abcdef"):
             self.assertNotIn(secret, report)
 
+    def test_signing_network_distinguishes_apple_and_anisette(self):
+        def get(url, **kwargs):
+            code = 503 if "gsa.apple.com" in url else 401 if "developerservices2.apple.com" in url else 200
+            return Mock(status=code, ok=code == 200)
+        lines = []
+        with patch.object(maintenance.http, "Client", return_value=Mock(get=get)):
+            self.assertFalse(maintenance.signing_network(lines.append))
+        self.assertTrue(any("gsa.apple.com" in line and "503" in line for line in lines))
+        self.assertTrue(any("خدمات المطوّرين" in line and "يطلب مصادقة" in line for line in lines))
+        self.assertTrue(any("Anisette" in line and "200" in line for line in lines))
+
     def test_parallel_renewals_are_refused(self):
         other = Mock()
         def renew(say):

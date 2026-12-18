@@ -13,6 +13,7 @@ import plistlib
 import queue
 import threading
 import time
+from urllib.parse import urlsplit
 
 from .. import crypto, http, srp, state
 from ..log import line as log
@@ -21,6 +22,8 @@ from . import anisette
 URL_BAG = "https://gsa.apple.com/grandslam/GsService2/lookup"
 # The anisette server list SideStore and iloader read.
 SERVER_LIST = "https://servers.sidestore.io/servers.json"
+BAG_KEYS = ("gsService", "midStartProvisioning", "midFinishProvisioning",
+            "trustedDeviceSecondaryAuth", "validateCode")
 
 
 def http_client():
@@ -32,6 +35,10 @@ def http_client():
 
 class LoginError(Exception):
     pass
+
+
+class SignInNetworkError(LoginError):
+    """A request failed before Apple returned a usable answer."""
 
 
 class SignInTimeout(LoginError):
@@ -147,18 +154,36 @@ class GrandSlam:
         self.bag = None
 
     def _load_bag(self):
+        urls = self._fetch_bag(self.base_headers(False))
+        if _complete_bag(urls):
+            return urls
+        if anisette.mac_version(self.info["client_info"]) is None:
+            # SideInstaller asks for the complete directory as a Mac.
+            # This lookup sends no credentials, and later requests still
+            # use the identity that actually signs in.
+            headers = self.base_headers(False)
+            headers["X-Mme-Client-Info"] = anisette.CURRENT_MAC_CLIENT_INFO
+            headers["User-Agent"] = anisette.CURRENT_MAC_USER_AGENT
+            urls = self._fetch_bag(headers)
+            if _complete_bag(urls):
+                return urls
+        raise Other("دليل عناوين تسجيل الدخول من Apple ناقص")
+
+    def _fetch_bag(self, headers):
         self.check_attempt()
         try:
-            r = self.http.get(URL_BAG, headers=self.base_headers(False), timeout=12)
-            bag = plistlib.loads(r.read())
-        except http.HttpError as e:
-            raise RuntimeError("gsa.apple.com: %s" % e) from e
-        except Exception as e:
-            raise RuntimeError("URL bag: %s" % e) from e
-        urls = bag.get("urls") if isinstance(bag, dict) else None
-        if not isinstance(urls, dict):
-            raise RuntimeError("URL bag without urls")
-        return urls
+            response = self.http.get(URL_BAG, headers=headers, timeout=12)
+            data = response.read()
+        except http.HttpError as error:
+            raise SignInNetworkError("دليل تسجيل الدخول من gsa.apple.com: %s" % error) from error
+        if response.status == 429:
+            raise Stop("Apple حدّت الطلبات على تسجيل الدخول. انتظر قبل المحاولة مرة ثانية.")
+        if not response.ok:
+            raise SignInNetworkError("دليل تسجيل الدخول من gsa.apple.com أعاد HTTP %d" % response.status)
+        bag = bare_plist(data)
+        if bag is None:
+            raise Other("Apple أرسلت دليل تسجيل دخول غير قابل للقراءة")
+        return bag.get("urls")
 
     def base_headers(self, as_json):
         kind = "application/json" if as_json else "text/x-xml-plist"
@@ -293,6 +318,26 @@ class Account:
         return self.xcode_expiry_ms > time.time() * 1000 + 10 * 60 * 1000
 
 
+def _complete_bag(urls):
+    if not isinstance(urls, dict):
+        return False
+    for key in BAG_KEYS:
+        value = urls.get(key)
+        if not isinstance(value, str):
+            return False
+        try:
+            url = urlsplit(value)
+            host = url.hostname or ""
+        except ValueError:
+            return False
+        if (url.scheme != "https" or url.username is not None
+                or not host.endswith(".apple.com")):
+            return False
+        if key == "gsService" and host != "gsa.apple.com":
+            return False
+    return True
+
+
 def _session_hmac(key, label):
     return hmac.new(key, label.encode(), hashlib.sha256).digest()
 
@@ -328,6 +373,11 @@ def _post(gs, url, body):
     try:
         return gs.plist_post(url, body)
     except RuntimeError as e:
+        if isinstance(e.__cause__, http.HttpError):
+            operation = body.get("Request", {}).get("o")
+            phase = {"init": "بدء تسجيل الدخول", "complete": "التحقق من جلسة الدخول",
+                     "apptokens": "طلب رمز التوقيع"}.get(operation, "تسجيل الدخول")
+            raise SignInNetworkError("%s عند gsa.apple.com: %s" % (phase, e)) from e
         raise _gsa_failure(e) from e
 
 
@@ -459,19 +509,29 @@ def ways_of(reply):
     return Ways(numbers, no_devices)
 
 
+def _auth_status(response):
+    if response.status == 429:
+        raise Stop("Apple حدّت طلبات التحقق. انتظر قبل المحاولة مرة ثانية.")
+    if 500 <= response.status < 600:
+        raise SignInNetworkError("خدمة التحقق gsa.apple.com أعادت HTTP %d" % response.status)
+
+
 def _json(resp):
+    _auth_status(resp)
     try:
-        v = json.loads(resp.read() or b"null")
-        return v if isinstance(v, dict) else {}
-    except (ValueError, http.HttpError):
+        value = json.loads(resp.read() or b"null")
+        return value if isinstance(value, dict) else {}
+    except ValueError:
         return {}
+    except http.HttpError as error:
+        raise SignInNetworkError("قراءة رد التحقق من gsa.apple.com: %s" % error) from error
 
 
 def account_ways(gs, spd):
     try:
         r = gs.http.get("https://gsa.apple.com/auth", headers=_second_factor_headers(gs, spd, True))
     except http.HttpError as e:
-        raise Other(str(e)) from e
+        raise SignInNetworkError("قراءة طرق التحقق من gsa.apple.com: %s" % e) from e
     reply = _json(r)
     ways = ways_of(reply)
     log("gsa: the account's ways (%d): %d trusted number(s), trusted devices %s, type %s" % (
@@ -501,6 +561,7 @@ def send_code(gs, spd, way):
     try:
         if way == DEVICES:
             r = gs.http.get(gs.url("trustedDeviceSecondaryAuth"), headers=_second_factor_headers(gs, spd, False))
+            _auth_status(r)
             r.read()
             log("gsa: code to the trusted devices requested (%d)" % r.status)
             return None, way
@@ -528,7 +589,7 @@ def send_code(gs, spd, way):
             return ("%s %s" % error if error else "HTTP %d" % r.status), way
         return None, way
     except (http.HttpError, RuntimeError) as e:
-        raise Other(str(e)) from e
+        raise SignInNetworkError("طلب رمز التحقق من gsa.apple.com: %s" % e) from e
 
 
 def check_code(gs, spd, way, code):
@@ -537,9 +598,15 @@ def check_code(gs, spd, way, code):
         if way == DEVICES:
             h = _second_factor_headers(gs, spd, False)
             h["security-code"] = code
-            reply = bare_plist(gs.http.get(gs.url("validateCode"), headers=h).read()) or {}
+            r = gs.http.get(gs.url("validateCode"), headers=h)
+            _auth_status(r)
+            reply = bare_plist(r.read())
+            if not reply or not isinstance(reply.get("Status"), dict):
+                raise Other("خدمة التحقق من Apple أرسلت رداً غير صالح")
             try:
                 check(reply)
+                if not r.ok:
+                    raise Other("خدمة التحقق من Apple أعادت HTTP %d" % r.status)
                 return True
             except Other as e:
                 if "-21669" in str(e):
@@ -558,7 +625,7 @@ def check_code(gs, spd, way, code):
             raise Other("Apple refused the code: %s %s" % error)
         return False
     except (http.HttpError, RuntimeError) as e:
-        raise Other(str(e)) from e
+        raise SignInNetworkError("إرسال رمز التحقق إلى gsa.apple.com: %s" % e) from e
 
 
 class CodePrompt:
@@ -700,7 +767,7 @@ def login_on(gs, email, password, ask, status=lambda _: None):
     status("جارٍ طلب رمز التوقيع من Apple")
     try:
         app_token(gs, account)
-    except (ResumeTimeout, SignInTimeout, Stop, Cancelled, ServiceRefused, IdentityRefused):
+    except (ResumeTimeout, SignInTimeout, Stop, Cancelled, ServiceRefused, IdentityRefused, SignInNetworkError):
         raise
     except LoginError as error:
         raise TokenUnavailable("Apple ما أصدرت رمز التوقيع بعد تسجيل الدخول.") from error
@@ -861,7 +928,7 @@ def _login(email, password, ask, status, store_client, guard):
             if "HTTP 429" in str(e):
                 raise Stop("خادم التوقيع يحدّ الطلبات حالياً. انتظر قبل المحاولة مرة ثانية.") from e
             log("gsa: %s" % e)
-            last = Other(str(e))
+            last = SignInNetworkError("فحص خادم Anisette: %s" % e)
             continue
         claims = list(anisette.CLAIMS)
         if route and route[0] == server:
@@ -922,6 +989,7 @@ def _login(email, password, ask, status, store_client, guard):
                 log("gsa: %s as %s: %s" % (host, claim, e))
                 last = e
                 if _is_transport_error(e):
+                    last = SignInNetworkError("الاتصال بخادم التوقيع %s: %s" % (host, e))
                     break
     raise last
 

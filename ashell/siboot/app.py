@@ -850,6 +850,10 @@ class App:
                                     verify=verify_session)
         except gsa.Cancelled:
             raise Cancelled("Sign-in cancelled.")
+        except (gsa.SignInNetworkError, gsa.SignInTimeout) as error:
+            raise Failure(str(error), {"title": "تعذّر الوصول لخدمة تسجيل الدخول", "action": None, "steps": [
+                "افحص الوصول من نفس الآيفون بالأمر rafiboot doctor.",
+                "إذا ما جاوب نطاق Apple، جرّب اتصال واي فاي ثاني قبل إعادة إدخال الحساب."]}) from error
         self.check_cancel()
         try:
             account.save()

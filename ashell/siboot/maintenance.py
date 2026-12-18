@@ -1,9 +1,12 @@
 """Noninteractive commands for Shortcuts. Never prompt or replace a running build."""
 import os
+import queue
+import threading
 import time
+from urllib.parse import urlsplit
 
-from . import VERSION, install, state, update
-from .apple import gsa
+from . import VERSION, http, install, state, update
+from .apple import anisette, gsa
 from .log import redact
 from .pairing import flow
 
@@ -28,7 +31,55 @@ def inspect(say, doctor):
     say("بصمة الحزمة مطابقة لاسمها" if valid else "تعذر تأكيد حزمة المحرك")
     route = session.route()
     say("اتصال الجهاز متاح" if not route else "افحص LocalDevVPN واتصال الجهاز")
-    return 0 if paired and account and valid and not route else 1
+    online = signing_network(say)
+    return 0 if paired and account and valid and not route and online else 1
+
+
+def signing_network(say, *, timeout=8):
+    """Check public endpoints using the phone's route and no account data."""
+    saved = gsa.saved_route()
+    server = anisette.chosen() or (saved[0] if saved else anisette.SERVERS[0])
+    backup = next(address for address in anisette.SERVERS if address != server)
+    targets = (
+        ("دليل الدخول", gsa.URL_BAG),
+        ("خدمات المطوّرين", "https://developerservices2.apple.com/"),
+        ("Anisette الحالي", server + "/v3/client_info"),
+        ("Anisette البديل", backup + "/v3/client_info"),
+    )
+    answers = queue.Queue()
+    headers = {"X-Mme-Client-Info": anisette.CURRENT_MAC_CLIENT_INFO,
+               "User-Agent": anisette.CURRENT_MAC_USER_AGENT}
+    deadline = time.monotonic() + timeout
+
+    def probe(index, url):
+        ready = False
+        try:
+            client = http.Client(timeout=timeout, fresh=True)
+            response = client.get(url, headers=headers if url == gsa.URL_BAG else None, follow=False)
+            auth_required = index == 1 and response.status in (401, 403)
+            ready = response.ok or auth_required
+            detail = "HTTP %d%s" % (response.status, " (وصل للخادم ويطلب مصادقة)" if auth_required else "")
+            response.close(False)
+        except (http.HttpError, OSError, ValueError):
+            detail = "تعذّر الوصول"
+        answers.put((index, ready, detail))
+
+    for index, (_, url) in enumerate(targets):
+        threading.Thread(target=probe, args=(index, url), daemon=True).start()
+
+    results = {}
+    while len(results) < len(targets):
+        try:
+            index, ready, detail = answers.get(timeout=max(0, deadline - time.monotonic()))
+        except queue.Empty:
+            break
+        results[index] = (ready, detail)
+
+    for index, (label, url) in enumerate(targets):
+        ready, detail = results.get(index, (False, "انتهت المهلة"))
+        say("%s · %s · %s" % (label, urlsplit(url).hostname, detail))
+    return (results.get(0, (False, ""))[0] and results.get(1, (False, ""))[0]
+            and any(results.get(index, (False, ""))[0] for index in (2, 3)))
 
 
 def run(command, action, say):

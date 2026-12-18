@@ -489,6 +489,35 @@ class PortalAnisette(unittest.TestCase):
             gsa.GrandSlam(anisette.SERVERS[0], {}, anisette.ADVERTISED)
         client.get.assert_not_called()
 
+    def test_unavailable_bag_identifies_apple_before_signin(self):
+        self.gs.http.get.return_value = Response(503, b"upstream connection failed")
+        with self.assertRaisesRegex(gsa.SignInNetworkError, "gsa.apple.com.*HTTP 503"):
+            self.gs._load_bag()
+        self.gs.http.post.assert_not_called()
+
+    def test_incomplete_bag_is_fetched_with_mac_headers_without_changing_identity(self):
+        from urllib.parse import urlsplit
+        self.gs.info["client_info"] = "<Windows>"
+        incomplete = {"gsService": "https://gsd.apple.com/grandslam/GsService2"}
+        complete = {key: "https://gsa.apple.com/" + key for key in gsa.BAG_KEYS}
+        self.gs.http.get.side_effect = [
+            Response(200, plistlib.dumps({"urls": urls})) for urls in (incomplete, complete)]
+        self.assertEqual(self.gs._load_bag(), complete)
+        calls = self.gs.http.get.call_args_list
+        self.assertEqual(urlsplit(calls[1].args[0]).hostname, "gsa.apple.com")
+        self.assertEqual(calls[1].kwargs["headers"].get("X-Mme-Client-Info"), anisette.CURRENT_MAC_CLIENT_INFO)
+        self.assertEqual(self.gs.info["client_info"], "<Windows>")
+
+    def test_verification_does_not_accept_an_html_error_as_a_valid_code(self):
+        apple = Apple("x")
+        credentials = {"adsid": "000123", "GsIdmsToken": "token"}
+        with patch.object(apple, "get", return_value=Response(503, b"<html>error</html>")):
+            with self.assertRaisesRegex(gsa.SignInNetworkError, "HTTP 503"):
+                gsa.check_code(apple, credentials, gsa.DEVICES, "123456")
+        with patch.object(apple, "get", return_value=Response(200, b"<html>error</html>")):
+            with self.assertRaises(gsa.Other):
+                gsa.check_code(apple, credentials, gsa.DEVICES, "123456")
+
     def test_anisette_timeout_has_a_distinct_error(self):
         client = Mock()
         client.post.side_effect = http.HttpError("it did not answer in time", timeout=True)
