@@ -80,9 +80,9 @@ LC_MIRROR_SHA256 = "bec41bc21d75a0f2e85a0aa589ce5772e24e410deb017486758a3bc0503c
 # update`'s app half compares the installed app's version against
 # this one. Until the 2.5.0 repin, the pin still names the 1.0.0
 # build it points at — the truth about that build.
-RAFISIGN_VERSION = "2.6.9"
-RAFISIGN_URL = "https://github.com/Rafi918/rafisign/releases/download/v2.6.9/RafiSign-2.6.9.ipa"
-RAFISIGN_SHA256 = "024bedaa308ef86a19d32571c39081e545a639fa062ed454d1e01ff264f78ded"
+RAFISIGN_VERSION = "2.6.11"
+RAFISIGN_URL = "https://github.com/Rafi918/rafisign/releases/download/v2.6.11/RafiSign-2.6.11.ipa"
+RAFISIGN_SHA256 = "4ee5f27e1a6fa1afc817c928df5461d3a418e7eec1d31dbce9360a263d7f2aac"
 
 # Madeira's nightly: what its CI uploads for every push to `main`; its
 # releases before 0.2.0 predate the self-refresh.
@@ -343,7 +343,7 @@ def latest(build, channel, ios):
         return Release(version, "https://github.com/%s/releases/download/%s/Madeira-%s.ipa" % (
             MADEIRA_REPO, tag, version), tag)
     if build == LIVECONTAINER and channel == STABLE:
-        return Release(RAFISIGN_VERSION, RAFISIGN_URL, RAFISIGN_SHA256, RAFISIGN_SHA256, date="2026-12-17")
+        return Release(RAFISIGN_VERSION, RAFISIGN_URL, RAFISIGN_SHA256, RAFISIGN_SHA256, date="2026-12-18")
     if build == CUSTOM:
         raise CatalogError("A custom IPA isn't downloaded.")
     repo, asset = REPOS[build], ASSETS[build]
