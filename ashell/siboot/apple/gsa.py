@@ -121,6 +121,7 @@ class GrandSlam:
         if a is None:
             raise RuntimeError("%s cannot sign in as %s" % (server, claim))
         self.anisette = a
+        self.claim = claim
         self.anisette_lock = threading.Lock()
         self.info = a.info
         self.recent = None
@@ -191,9 +192,35 @@ class GrandSlam:
         with self.anisette_lock:
             if self.recent and time.monotonic() - self.recent[0] < 30:
                 return self.recent[1]
-            h = self.anisette.headers(self.http, self)
-            self.recent = (time.monotonic(), h)
-            return h
+            try:
+                headers = self.anisette.headers(self.http, self)
+            except anisette.Unavailable:
+                if anisette.chosen():
+                    raise
+                headers = self._portal_fallback()
+            self.recent = (time.monotonic(), headers)
+            return headers
+
+    def _portal_fallback(self):
+        # Called before any developer portal request is sent, under the
+        # Anisette lock so concurrent signing requests share the new server.
+        previous = self.anisette.server
+        alternatives = [server for server in anisette.SERVERS if server != previous]
+        for server in alternatives[:2]:
+            try:
+                fallback = GrandSlam(server, anisette.advertised(self.http, server), self.claim)
+                headers = fallback.headers()
+            except (RuntimeError, http.HttpError) as error:
+                message = str(error).lower()
+                if "429" in message or "limiting" in message:
+                    raise
+                log("anisette: fallback %s unavailable (%s)" % (server, type(error).__name__))
+                continue
+            self.anisette, self.info = fallback.anisette, fallback.info
+            _save_route(server, self.claim)
+            log("anisette: switched developer requests from %s to %s" % (previous, server))
+            return headers
+        raise anisette.Unavailable("خوادم Anisette ما جاوبت. تأكد من الإنترنت وجرّب مرة ثانية.")
 
     def resync(self, sim):
         with self.anisette_lock:

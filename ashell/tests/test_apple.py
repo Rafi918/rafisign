@@ -15,12 +15,13 @@ import plistlib
 import subprocess
 import sys
 import unittest
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import helpers  # noqa: E402,F401  (a scratch SIBOOT_HOME)
-from siboot import crypto, srp  # noqa: E402
-from siboot.apple import gsa  # noqa: E402
+from siboot import crypto, http, srp  # noqa: E402
+from siboot.apple import anisette, gsa, portal  # noqa: E402
 
 ORACLE = os.environ.get("ORACLE")
 
@@ -217,6 +218,53 @@ class SecondFactor(unittest.TestCase):
     def test_cancel(self):
         with self.assertRaises(gsa.Cancelled):
             self.run_with(Apple("x", numbers=self.NUMBERS), [])
+
+
+class PortalAnisette(unittest.TestCase):
+    def setUp(self):
+        self.gs = gsa.GrandSlam.__new__(gsa.GrandSlam)
+        self.gs.http = Mock()
+        self.gs.anisette = Mock(server=anisette.SERVERS[0])
+        self.gs.claim = anisette.CURRENT_MAC
+        self.gs.anisette_lock = gsa.threading.Lock()
+        self.gs.recent = None
+        self.gs.info = {"client_info": "old", "user_agent": "old"}
+
+    def test_portal_switches_before_sending_the_apple_request(self):
+        self.gs.anisette.headers.side_effect = anisette.Unavailable("timed out")
+        fallback = Mock(info={"client_info": "new", "user_agent": "new"})
+        fallback.anisette.server = anisette.SERVERS[1]
+        fallback.headers.return_value = Headers()
+        self.gs.http.post.return_value = Response(200, plistlib.dumps({"devices": [{"deviceNumber": "same"}]}))
+        account = Mock(xcode_token="token", adsid="user")
+        with patch.object(anisette, "chosen", return_value=None), \
+             patch.object(anisette, "advertised"), patch.object(gsa, "GrandSlam", return_value=fallback), \
+             patch.object(gsa, "_save_route") as save:
+            portal.Portal(self.gs, account).ensure_device("team", "same", "iPhone")
+            self.assertIs(self.gs.portal_headers(), fallback.headers.return_value)
+        self.assertEqual(self.gs.http.post.call_count, 1)
+        self.assertIn("listDevices", self.gs.http.post.call_args.args[0])
+        self.assertEqual(self.gs.http.post.call_args.kwargs["headers"].get("X-Mme-Client-Info"), "new")
+        fallback.headers.assert_called_once()
+        save.assert_called_once_with(anisette.SERVERS[1], self.gs.claim)
+
+    def test_configured_server_and_429_do_not_rotate(self):
+        with patch.object(gsa.GrandSlam, "_portal_fallback") as fallback:
+            self.gs.anisette.headers.side_effect = RuntimeError("HTTP 429")
+            with self.assertRaisesRegex(RuntimeError, "429"):
+                self.gs.portal_headers()
+            self.gs.anisette.headers.side_effect = anisette.Unavailable("timed out")
+            with patch.object(anisette, "chosen", return_value=self.gs.anisette.server):
+                with self.assertRaises(anisette.Unavailable):
+                    self.gs.portal_headers()
+            fallback.assert_not_called()
+
+    def test_anisette_timeout_has_a_distinct_error(self):
+        client = Mock()
+        client.post.side_effect = http.HttpError("it did not answer in time", timeout=True)
+        server = anisette.Anisette(anisette.SERVERS[0], {"client_info": "test"})
+        with self.assertRaises(anisette.Unavailable):
+            server._get_headers(client, {})
 
 
 if __name__ == "__main__":

@@ -268,7 +268,7 @@ SEAM_FILES = {  # package-relative names of the files the seams touch (apply_sea
     # batch251-spec.md W8): web.py joins the seams for exactly two new
     # page actions, cards_on / cards_reset — web.html is already a seam
     # and its Settings buttons are dead letters without their dispatch.
-    "web.py", "log.py", "apple/gsa.py", "install.py",
+    "web.py", "log.py", "apple/gsa.py", "apple/anisette.py", "install.py",
 }
 
 
@@ -302,7 +302,7 @@ class DiffAudit(unittest.TestCase):
         my_tests, up_tests = _tree(os.path.join(here, "tests")), _tree(os.path.join(upstream, "tests"))
         self.assertEqual(set(my_tests), set(up_tests))
         self.assertEqual({k for k in my_tests if my_tests[k] != up_tests[k]},
-                         {"test_install.py", "test_pairing.py", "test_siboot.py"})
+                         {"test_apple.py", "test_install.py", "test_pairing.py", "test_siboot.py"})
 
 
 if __name__ == "__main__":

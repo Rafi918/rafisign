@@ -120,9 +120,13 @@ def sign_failure(e):
     elif "2160" in m:
         guide = {"title": "Verify the Apple ID's email", "action": None, "steps": [
             "Verify your email at account.apple.com.", "Then install again."]}
+    elif "anisette" in m or ".ani." in m or "did not answer in time" in m:
+        guide = {"title": "خادم التوقيع تأخر بالرد", "action": None, "steps": [
+            "تأكد من اتصال الإنترنت وخلي LocalDevVPN شغّال.",
+            "إذا محدد خادم Anisette بالإعدادات، اختار Auto وجرّب التثبيت مرة ثانية."]}
     elif "register this iphone" in m or "8220" in m:
-        guide = {"title": "Apple wouldn't register this iPhone", "action": None, "steps": [
-            "A team can register 100 devices a year.", "Try again later, or use another Apple ID."]}
+        guide = {"title": "تعذّر تسجيل الآيفون للتوقيع", "action": None, "steps": [
+            "راجع سبب الخطأ الظاهر وجرب مرة ثانية بعد ما تتأكد من اتصال الإنترنت."]}
     else:
         guide = None
     return Failure(str(e), guide)

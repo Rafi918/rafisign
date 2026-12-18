@@ -99,6 +99,10 @@ def claim_info(claim, advertised):
     return {"client_info": CURRENT_MAC_CLIENT_INFO, "user_agent": CURRENT_MAC_USER_AGENT}
 
 
+class Unavailable(RuntimeError):
+    """An Anisette endpoint could not supply data because of an outage."""
+
+
 def advertised(client, server):
     """What `server` advertises (/v3/client_info). Servers on Apple's Android
     library are refused: Apple turns down their token (-80046)."""
@@ -214,13 +218,17 @@ class Anisette:
                     log("anisette: %s answered %d; asking again" % (self.server, r.status))
                     time.sleep(1)
                     continue
+                if 500 <= r.status < 600:
+                    r.read()
+                    raise Unavailable("%s: HTTP %d" % (self.server, r.status))
                 if not r.ok:
                     raise http.HttpError("HTTP %d" % r.status)
                 reply = r.json()
                 return reply if isinstance(reply, dict) else {}
             except http.HttpError as e:
+                if e.timeout:
+                    raise Unavailable("%s: %s" % (self.server, e)) from e
                 raise RuntimeError("%s: %s" % (self.server, e)) from e
-        raise RuntimeError("%s: no answer" % self.server)
 
     def _provision(self, gs):
         start, finish = gs.url("midStartProvisioning"), gs.url("midFinishProvisioning")
@@ -229,6 +237,8 @@ class Anisette:
         try:
             ws = http.websocket(ws_url, timeout=30)
         except http.HttpError as e:
+            if e.timeout:
+                raise Unavailable("%s: provisioning socket timed out" % self.server) from e
             raise RuntimeError("anisette provisioning socket: %s" % e) from e
         extra = {"X-Apple-I-MD-LU": self.local_user(), "X-Mme-Device-Id": self.device_id()}
         try:
@@ -236,9 +246,11 @@ class Anisette:
                 try:
                     text = ws.next_text(30)
                 except http.HttpError as e:
+                    if e.timeout:
+                        raise Unavailable("%s: provisioning timed out" % self.server) from e
                     raise RuntimeError("anisette provisioning: %s" % e) from e
                 if text is None:
-                    raise RuntimeError("anisette provisioning socket closed")
+                    raise Unavailable("%s: provisioning socket closed" % self.server)
                 m = json.loads(text)
                 result = m.get("result")
                 if result == "GiveIdentifier":
