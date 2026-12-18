@@ -8,3 +8,8 @@ xcuserdata
 Resources/Frameworks/OpenSSL.framework
 apps_nightly.json
 Dependencies/OpenSSL.xcframework
+__pycache__/
+/boot/rootshell/core/.build/
+/boot/rootshell/core/dist/
+/boot/rootshell/core/vendor/
+/boot/rootshell/core/Cargo.lock

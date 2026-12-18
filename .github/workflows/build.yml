@@ -6,7 +6,29 @@ on:
   workflow_dispatch:
     
 jobs:
+  engine:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Verify installer and run a-Shell regression tests
+        working-directory: ashell
+        run: |
+          python -m pip install cryptography
+          python - <<'PYTHON'
+          import hashlib, pathlib, zipfile, build
+          assert build.check() == build.version()
+          assert 'SHA256=' + hashlib.sha256(pathlib.Path(build.OUT).read_bytes()).hexdigest() in pathlib.Path(build.INSTALL).read_text()
+          with zipfile.ZipFile(build.OUT) as z:
+              assert z.namelist() == [name for name, _ in build.files()]
+              for name, path in build.files():
+                  assert z.read(name) == pathlib.Path(path).read_bytes(), name
+          PYTHON
+          for test in tests_v2/test_*.py tests/test_*.py; do python -I "$test"; done
   build:
+    needs: engine
     name: Build using xcodebuild command
     runs-on: macos-latest
     env:

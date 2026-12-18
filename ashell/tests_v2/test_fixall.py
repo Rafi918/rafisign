@@ -81,8 +81,6 @@ class StrongLog(unittest.TestCase):
             self.assertNotIn("x@y.z", text)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class StrongFixAll(unittest.TestCase):
@@ -91,13 +89,13 @@ class StrongFixAll(unittest.TestCase):
 
     def test_launcher_evicts_rafiboot(self):
         import pathlib
-        src = pathlib.Path(__file__).with_name("..").joinpath(
+        src = pathlib.Path(__file__).resolve().parents[1].joinpath(
             "siboot", "launcher.py").resolve().read_text(encoding="utf-8")
         self.assertIn('("siboot", "rafiboot")', src)
 
     def test_order_engine_app_renew(self):
         import pathlib
-        src = pathlib.Path(__file__).with_name("..").joinpath(
+        src = pathlib.Path(__file__).resolve().parents[1].joinpath(
             "rafiboot", "fixall.py").resolve().read_text(encoding="utf-8")
         body = src[src.index("def _fix_all"):]
         self.assertLess(body.index("_engine_first"), body.index("appupdate.update"))
@@ -110,3 +108,7 @@ class StrongFixAll(unittest.TestCase):
             self.assertEqual(fixall._engine_first(lines.append), fixall.UPDATED)
         with mock.patch("siboot.update.run", return_value=None):
             self.assertIsNone(fixall._engine_first(lambda s: None))
+
+
+if __name__ == "__main__":
+    unittest.main()

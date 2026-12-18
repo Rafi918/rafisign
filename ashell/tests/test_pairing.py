@@ -168,7 +168,7 @@ class Pairing(unittest.TestCase):
         rec = plistlib.loads(self.a.record.to_xml())
         self.assertEqual((rec["identifier"], rec["peer_name"]), (self.a.identity.identifier, "Test device"))
         time.sleep(0.3)
-        self.assertIn(0, self.responder.ttls("siboot"))                            # the goodbye
+        wait(lambda: 0 in self.responder.ttls("siboot"), "withdrawal packet")                            # the goodbye
         self.assertFalse(os.path.exists(os.path.join(self.dir, "live.json")))
         self.assertEqual([s for s, _ in self.states], ["announcing", "connected", "code", "paired"])
 
@@ -199,7 +199,7 @@ class Pairing(unittest.TestCase):
         self.responder.heard.clear()
         b = announcer.Announcer(self.dir, "Other", net_info=LOOP)
         b.sweep()
-        self.assertIn(0, self.responder.ttls("siboot"))
+        wait(lambda: 0 in self.responder.ttls("siboot"), "withdrawal packet")
         self.assertFalse(os.path.exists(os.path.join(self.dir, "live.json")))
 
     def test_no_wifi(self):

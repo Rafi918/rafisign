@@ -184,6 +184,13 @@ def run(progress):
             if got != chosen:
                 last = "the download doesn't match install.sh's SHA-256 (a copy that's not updated yet)"
                 continue
+            candidate = version_in(part)
+            installed = version_in(current())
+            if not candidate or not installed or not all(
+                    re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", v) for v in (candidate, installed)):
+                raise RuntimeError("Invalid engine version")
+            if tuple(map(int, candidate.split("."))) < tuple(map(int, installed.split("."))):
+                raise RuntimeError("نسخة الخادم أقدم، استخدم rollback للرجوع المقصود")
             version = place(part, got)
         finally:
             try:

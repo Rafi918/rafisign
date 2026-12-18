@@ -41,7 +41,7 @@ import time
 
 from siboot import handoff
 from siboot.device import services
-from siboot.log import line as log
+from siboot.log import line as log, redact
 
 from rafiboot import payload, renew as renew_mod
 
@@ -62,7 +62,7 @@ _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+")
 
 
 def _mask(text):
-    return _EMAIL.sub("<email>", str(text))
+    return redact(text)
 
 
 def log_path():
@@ -259,6 +259,9 @@ def _guest_state_inner(session, say, seeded=None):
         say("دخول الضيف: البذرة مزروعة وتنتظر — افتح SideStore مرة وحدة حتى تنستورد")
         say("بعدها افتح SideStore واضغط Refresh All، وثبّت اللعبة بالخانة الفارغة")
     elif isinstance(skipped, dict) and at(skipped, "at") >= at(receipt, "importedAt"):
+        if skipped.get("reason") == "guest-signed-out":
+            say("الربط متوقف بعد تسجيل الخروج. لإعادة الربط سجّل خروج ودخول من RafiBoot")
+            return
         say("تنبيه: بذرة الدخول انرفضت (%s) — أكو بقايا جلسة قديمة"
             % (skipped.get("reason") or "؟"))
         say("افتح رافي ساين واضغط «صلّح كلشي» من الإصلاح، أو سجّل دخول SideStore مرة وحدة")

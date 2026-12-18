@@ -131,14 +131,14 @@ class InstallLine(unittest.TestCase):
         threading.Thread(target=lambda: [lines.append(l.rstrip("\n")) for l in p.stdout], daemon=True).start()
         try:
             for _ in range(200):
-                if any("siboot runs in this window." in l for l in lines):
+                if any("rafiboot runs in this window." in l for l in lines):
                     break
                 time.sleep(0.1)
             else:
                 self.fail("siboot didn't start: %s" % lines)
-            self.assertIn("Next time, just type siboot.", lines)
+            self.assertIn("Next time, just type rafiboot.", lines)
             url = next(l for l in lines if l.startswith("http://127.0.0.1:"))
-            self.assertIn(b"<title>siboot</title>", urllib.request.urlopen(url, timeout=10).read())
+            self.assertIn(b"<title>RAFI</title>", urllib.request.urlopen(url, timeout=10).read())
             port = url.split(":")[2].split("/")[0]
             req = urllib.request.Request(url + "api/action", data=b'{"action":"quit"}', method="POST", headers={
                 "Content-Type": "application/json", "Origin": "http://127.0.0.1:" + port})
@@ -166,17 +166,17 @@ class InstallLine(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("The copy from %s is not the build this install line carries." % self.site.url[7:], out)
         self.assertIn("siboot %s is installed." % build.version(), out)
-        self.assertIn("Next time, just type siboot.", out)
+        self.assertIn("Next time, just type rafiboot.", out)
         docs = os.path.join(home, "Documents")
         self.assertFalse(os.path.exists(os.path.join(docs, ".siboot", "install")))
         app = os.path.join(docs, ".siboot", "app")
         with open(os.path.join(app, "current")) as f:
             self.assertEqual(f.read(), "siboot-%s.zip" % self.sha[:16])
-        command = os.path.join(docs, "bin", "siboot")
+        command = os.path.join(docs, "bin", "rafiboot")
         self.assertTrue(os.access(command, os.X_OK))
         r = subprocess.run([sys.executable, command, "--version"], capture_output=True, text=True,
                            env=self.env(home, self.site.url))
-        self.assertEqual(r.stdout.strip(), "siboot %s" % build.version())
+        self.assertEqual(r.stdout.strip(), "rafiboot %s" % build.version())
 
         # Nothing that matches: nothing installed, and said so.
         empty = tempfile.mkdtemp(prefix="siboot-home-")
@@ -184,12 +184,12 @@ class InstallLine(unittest.TestCase):
         r = self.install(empty, self.site.url + "/bad " + self.site.url + "/none")
         self.assertIn("No answer from %s; trying the next." % self.site.url[7:], r.stdout.decode())
         self.assertIn("Couldn't download siboot.", r.stdout.decode())
-        self.assertFalse(os.path.exists(os.path.join(empty, "Documents", "bin", "siboot")))
+        self.assertFalse(os.path.exists(os.path.join(empty, "Documents", "bin", "rafiboot")))
 
         # `siboot update`: the newest, then a newer build in its place.
         r = subprocess.run([sys.executable, command, "update"], capture_output=True, text=True,
                            env=self.env(home, self.site.url))
-        self.assertIn("siboot %s is the newest." % build.version(), r.stdout)
+        self.assertIn("rafiboot %s is the newest." % build.version(), r.stdout)
         newer, newer_sha = make_build("9.9.9")
         site = Site()
         try:
@@ -199,16 +199,17 @@ class InstallLine(unittest.TestCase):
             self.assertIn("Updated to 9.9.9.", r.stdout, r.stderr)
         finally:
             site.close()
-        self.assertEqual(sorted(os.listdir(app)), ["current", "siboot-%s.zip" % newer_sha[:16]])
+        self.assertCountEqual(os.listdir(app), ["current", "current.sha256", "previous.sha256",
+                              "siboot-%s.zip" % self.sha[:16], "siboot-%s.zip" % newer_sha[:16]])
         r = subprocess.run([sys.executable, command, "--version"], capture_output=True, text=True,
                            env=self.env(home, self.site.url))
-        self.assertEqual(r.stdout.strip(), "siboot 9.9.9")
+        self.assertEqual(r.stdout.strip(), "rafiboot 9.9.9")
 
     def test_siboot_runs_from_the_command(self):
         home = tempfile.mkdtemp(prefix="siboot-home-")
         os.makedirs(os.path.join(home, "Documents"))
         self.assertEqual(self.install(home, self.site.url).returncode, 0)
-        command = os.path.join(home, "Documents", "bin", "siboot")
+        command = os.path.join(home, "Documents", "bin", "rafiboot")
         env = self.env(home, self.site.url)
         env["SIBOOT_DEVICE"] = "127.0.0.1:9"        # no iPhone: nothing is dialled
         p = subprocess.Popen([sys.executable, "-u", command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -230,19 +231,19 @@ class InstallLine(unittest.TestCase):
             self.fail("no %r in %s" % (text, lines))
 
         try:
-            wait_for("Press Return to open siboot.")
+            wait_for("Press Return to open rafiboot.")
             self.assertTrue(all(len(re.sub(r"\x1b\[[0-9;]*m", "", l)) <= 34 for l in lines), lines)
             p.stdin.write("\n")
             p.stdin.flush()
-            wait_for("siboot runs in this window.")
+            wait_for("rafiboot runs in this window.")
             url = next(l for l in lines if l.startswith("http://127.0.0.1:"))
             page = urllib.request.urlopen(url, timeout=10).read()
-            self.assertIn(b"<title>siboot</title>", page)
+            self.assertIn(b"<title>RAFI</title>", page)
             state = json.loads(urllib.request.urlopen(url + "api/state", timeout=10).read())
             self.assertEqual(state["version"], build.version())
             # A second `siboot` (another window) finds it.
             r = subprocess.run([sys.executable, command], capture_output=True, text=True, env=env, timeout=30)
-            self.assertIn("siboot is running already.", r.stdout)
+            self.assertIn("rafiboot is running already.", r.stdout)
             self.assertIn(url, r.stdout)
             p.stdin.write("\n\nlog\n")
             p.stdin.flush()
@@ -250,7 +251,7 @@ class InstallLine(unittest.TestCase):
             p.stdin.write("quit\n")
             p.stdin.flush()
             self.assertEqual(p.wait(20), 0)
-            wait_for("siboot closed. Type siboot to open it again.")
+            wait_for("rafiboot closed. Type rafiboot to open it again.")
         finally:
             if p.poll() is None:
                 p.kill()

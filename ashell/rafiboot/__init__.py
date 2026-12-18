@@ -9,4 +9,4 @@ siboot's own package, its own flow, its own page — see
 RAFI · dev-rafi.me
 """
 
-VERSION = "2.7.3"
+from siboot import BRANCH, REPOSITORY, VERSION

@@ -724,7 +724,11 @@ class Run(unittest.TestCase):
         run = siboot.snapshot()["run"]
         self.assertEqual(run["error"], "")
         self.assertEqual([s["state"] for s in run["steps"]], ["done"] * 8)
-        self.assertEqual(run["done"], {"title": "SideStore is installed", "notes": [], "trust": True,
+        done = dict(run["done"])
+        self.assertEqual(done.pop("version"), "0.6.2")
+        self.assertEqual(done.pop("expires"), 1900000000)
+        self.assertTrue(done.pop("explain")["lines"])
+        self.assertEqual(done, {"title": "SideStore is installed", "notes": [], "trust": True,
                                        "open": "sidestore://", "lc_certificate": None})
         self.assertEqual(self.signed, [(self.ipa, catalog.SIDESTORE)])
         self.assertEqual(self.handed, [(catalog.SIDESTORE, "com.SideStore.SideStore.TEAM123456")])

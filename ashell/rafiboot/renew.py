@@ -160,7 +160,7 @@ def _unregistered(session, ctx, sh, team, registered, report):
         profiles = [bundle.profile_plist(p) for p in services.profiles(session)]
     except Exception as e:
         log("renew: no profiles to check against (%s)" % e)
-        profiles = []
+        return False
     for entry in apps:
         if entry.get("ProfileValidated") is not True:
             continue
@@ -190,15 +190,16 @@ def _seed(app, session, apple, team, sh, results, say):
     rafisign = next((bid for _name, bid, ok, _detail in results
                      if ok is True and (bid == payload.BUNDLE_ID or bid.startswith(payload.BUNDLE_ID + "."))), None)
     if rafisign is None:
-        # 2.7.4: renewal failing must not starve the guest of a
-        # fresh token (2026-12-17: registration timed out on the
-        # anisette server, no seed was planted, guest kept its
-        # expired token and Refresh All said session expired -1).
-        # Find RafiSign on the device and seed it anyway.
+        # With no successful installation this run, require proof
+        # that the installed host uses our team and certificate.
         try:
-            rafisign = next((e.get("CFBundleIdentifier") for e in services.installed_apps(session)
-                             if (e.get("CFBundleIdentifier") or "") == payload.BUNDLE_ID
-                             or (e.get("CFBundleIdentifier") or "").startswith(payload.BUNDLE_ID + ".")), None)
+            profiles = [bundle.profile_plist(p) for p in services.profiles(session)]
+            hosts = [e["CFBundleIdentifier"] for e in services.installed_apps(session)
+                     if (_text(e, "CFBundleIdentifier") == payload.BUNDLE_ID or
+                         _text(e, "CFBundleIdentifier").startswith(payload.BUNDLE_ID + "."))
+                     and _same_certificate(e, profiles, team, sh)]
+            if len(hosts) == 1:
+                rafisign = hosts[0]
         except Exception as e:
             log("renew: RafiSign lookup for seeding failed (%s)" % e)
     if rafisign is None:
@@ -297,9 +298,7 @@ def renew(say, style, red, outcome=None, sync_only=False):
 
         # 1 · The registry, by the engine's own refresh.
         entries = install.installed()
-        if sync_only:
-            pass
-        elif entries:
+        if entries and not sync_only:
             try:
                 app.refresh(report=report)
             except _Dead:
@@ -320,7 +319,7 @@ def renew(say, style, red, outcome=None, sync_only=False):
                 if not results:
                     say(FAILED_LINE % app_mod.words(e))
                     return 1
-        else:
+        elif not sync_only:
             say(EMPTY_REGISTRY_LINE)
 
         # 2 · The rest of the iPhone, and the seed: both need the
@@ -329,7 +328,14 @@ def renew(say, style, red, outcome=None, sync_only=False):
             apple = app.apple()
             team = app.team(apple)
             ctx = app.context(apple, team)
-            sh = install.shared(ctx)
+            if sync_only:
+                cert = ctx.portal.own_certificate(team.id)
+                if cert is None:
+                    say("ما لقينا شهادة التوقيع الحالية، ما غيّرنا أي شهادة")
+                    return 1
+                sh = install.Shared(cert, [])
+            else:
+                sh = install.shared(ctx)
         except _Dead:
             say(DEAD_LINE)
             return 1

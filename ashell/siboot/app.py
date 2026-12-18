@@ -1668,12 +1668,29 @@ class App:
     # ------------------------------------------------------------ Settings
 
     def sign_out(self):
+        if not self.busy_lock.acquire(blocking=False):
+            raise Failure("انتظر انتهاء العملية الحالية قبل تسجيل الخروج")
+        try:
+            self._unlink_account()
+        finally:
+            self.busy_lock.release()
+
+    def _unlink_account(self):
+        saved = gsa.Account.load()
         self.apple_pair = None
         for f in ("account.plist", "team", "anisette-server"):
             try:
                 os.remove(state.path(f))
-            except OSError:
+            except FileNotFoundError:
                 pass
+            except OSError as exc:
+                raise Failure("تعذر إكمال تسجيل الخروج") from exc
+        if saved and self.session is not None:
+            try:
+                from rafiboot.handover import cancel_pending
+                cancel_pending(self.session, saved)
+            except Exception as exc:
+                log("sign-out: pending handover cleanup unavailable (%s)" % type(exc).__name__)
         with self.lock:
             self.i["account"] = {"email": "", "team": "", "team_name": "", "free": None}
             self.i["certs"] = self.i["app_ids"] = None

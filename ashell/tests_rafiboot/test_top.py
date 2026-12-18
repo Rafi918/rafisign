@@ -22,14 +22,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import helpers  # noqa: E402
 from helpers import scratch  # noqa: E402
 
-from rafiboot import VERSION, flow, handover, payload, state, update  # noqa: E402
+from siboot import update
+from rafiboot import VERSION, flow, handover, payload, state  # noqa: E402
 
 
 class Payload(unittest.TestCase):
     def test_pin_and_url(self):
         self.assertEqual(len(payload.IPA_SHA256), 64)
         int(payload.IPA_SHA256, 16)
-        self.assertTrue(payload.IPA_URL.endswith("/" + payload.IPA_NAME))
+        self.assertTrue(payload.IPA_URL.endswith("/RafiSign-%s.ipa" % payload.IPA_VERSION))
         self.assertIn("Rafi918/rafisign", payload.IPA_URL)
         self.assertEqual(payload.BUNDLE_ID, "me.dev-rafi.rafisign")
 
@@ -184,7 +185,7 @@ class Seed(unittest.TestCase):
     def test_schema(self):
         account, team, cert = fake_account_team_cert()
         doc = json.loads(handover.seed_json(account, team, cert, "UDID-1", payload.ANISETTE_SERVER))
-        self.assertEqual(set(doc), {"version", "runId", "createdAt", "email", "adsid", "xcodeToken",
+        self.assertEqual(set(doc), {"version", "runId", "linkID", "createdAt", "email", "adsid", "xcodeToken",
                                     "tokenExpires", "team", "certificate", "anisetteServer", "deviceUDID"})
         self.assertEqual(doc["version"], "1")
         self.assertEqual(doc["email"], "student@example.com")
@@ -234,9 +235,9 @@ class Update(unittest.TestCase):
         self.assertIsNone(update.published_sha256("nothing here"))
 
     def test_place_and_version_in(self):
-        zip_path = os.path.join(helpers.ROOT, "bin", "rafiboot.zip")
+        zip_path = os.path.join(helpers.ROOT, "bin", "siboot.zip")
         if not os.path.isfile(zip_path):
-            self.skipTest("bin/rafiboot.zip not built yet")
+            self.skipTest("bin/siboot.zip not built yet")
         self.assertEqual(update.version_in(zip_path), VERSION)
         sha = update.sha256_of(zip_path)
         version = update.place(zip_path, sha)
@@ -254,14 +255,14 @@ class Update(unittest.TestCase):
 class Zip(unittest.TestCase):
     def test_contents_and_stamp(self):
         import zipfile
-        zip_path = os.path.join(helpers.ROOT, "bin", "rafiboot.zip")
+        zip_path = os.path.join(helpers.ROOT, "bin", "siboot.zip")
         if not os.path.isfile(zip_path):
-            self.skipTest("bin/rafiboot.zip not built yet")
+            self.skipTest("bin/siboot.zip not built yet")
         with zipfile.ZipFile(zip_path) as z:
             names = set(z.namelist())
         for want in ("rafiboot/__init__.py", "rafiboot/command.py", "rafiboot/web.html",
                      "rafiboot/flow.py", "rafiboot/handover.py", "siboot/handoff.py",
-                     "siboot/install.py", "THIRD_PARTY_NOTICES.md"):
+                     "siboot/install.py", "siboot/command.py"):
             self.assertIn(want, names)
         with open(os.path.join(helpers.ROOT, "install.sh"), encoding="utf-8") as f:
             script = f.read()

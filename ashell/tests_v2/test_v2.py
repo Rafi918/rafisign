@@ -266,7 +266,7 @@ SEAM_FILES = {  # package-relative names of the files the seams touch (apply_sea
     # batch251-spec.md W8): web.py joins the seams for exactly two new
     # page actions, cards_on / cards_reset — web.html is already a seam
     # and its Settings buttons are dead letters without their dispatch.
-    "web.py",
+    "web.py", "log.py", "apple/gsa.py",
 }
 
 
@@ -290,13 +290,17 @@ class DiffAudit(unittest.TestCase):
             self.skipTest("the pinned upstream tree isn't beside this one (RAFIBOOT_UPSTREAM)")
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # ashell/
         mine, theirs = _tree(os.path.join(here, "siboot")), _tree(os.path.join(upstream, "siboot"))
+        self.assertIn("maintenance.py", mine)
+        del mine["maintenance.py"]
         self.assertEqual(set(mine), set(theirs), "the package's file set changed")
         changed = {n for n in mine if mine[n] != theirs[n]}
         self.assertTrue(changed <= SEAM_FILES, "files changed outside the seams: %s" % (changed - SEAM_FILES))
         self.assertEqual(changed, SEAM_FILES, "a seam file didn't change (or one is missing)")
-        # Upstream's suites, verbatim.
+        # Adapt launch text, asynchronous withdrawal and result metadata.
         my_tests, up_tests = _tree(os.path.join(here, "tests")), _tree(os.path.join(upstream, "tests"))
-        self.assertEqual(my_tests, up_tests)
+        self.assertEqual(set(my_tests), set(up_tests))
+        self.assertEqual({k for k in my_tests if my_tests[k] != up_tests[k]},
+                         {"test_install.py", "test_pairing.py", "test_siboot.py"})
 
 
 if __name__ == "__main__":

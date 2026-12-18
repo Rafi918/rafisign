@@ -152,7 +152,7 @@ def first_start():
     if os.path.exists(seen):
         return
     for i, line in enumerate(T0_LINES):
-        say(style(BOLD + ";" + CYAN, line) if i == 0 else line)
+        lines(line, BOLD + ";" + CYAN if i == 0 else None)
     say()
     cards = _cards()
     if cards.get("mode") == "on":
@@ -188,7 +188,7 @@ def local_network_first():
     if _cards().get("mode") == "on":
         say(style(BOLD + ";" + CYAN, "إذن الشبكة المحلية"))
         for line in T1_LINES:
-            say(line)
+            lines(line)
         say()
     say(style(BOLD + ";" + CYAN, "Local Network"))
     lines("Pairing needs it: tap Allow, or turn it on in Settings › Privacy & Security › Local Network.")

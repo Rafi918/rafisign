@@ -113,3 +113,23 @@ def place_seed(session, bundle_id, account, team, cert, udid, server):
                 log("handover: the anisette identity is set")
     finally:
         afc.close()
+
+
+def cancel_pending(session, account):
+    """Only cancel an unconsumed handover from this sign-in."""
+    for entry in services.installed_apps(session):
+        bid = entry.get("CFBundleIdentifier") or ""
+        if bid != payload.BUNDLE_ID and not bid.startswith(payload.BUNDLE_ID + "."):
+            continue
+        afc, whole = handoff._container(session, bid)
+        try:
+            path = handoff.vended(SEED_DIR + SEED_NAME, whole)
+            if not path:
+                continue
+            pending = json.loads(afc.read_file(path, 65536))
+            if (pending.get("linkID", "legacy") == account.link_id
+                    and pending.get("adsid") == account.adsid
+                    and pending.get("email") == account.email.lower()):
+                afc.remove(path)
+        finally:
+            afc.close()

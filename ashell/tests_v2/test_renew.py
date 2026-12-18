@@ -68,6 +68,8 @@ class FakePortal:
     def certificate(self, team):
         return self.cert
 
+    own_certificate = certificate
+
     def ensure_device(self, team, udid, name):
         return True
 
@@ -175,6 +177,14 @@ class Renew(unittest.TestCase):
         self.assertEqual(account.xcode_token, "TOKEN-FRESH")
         self.assertEqual(server, payload.ANISETTE_SERVER)
         self.assertTrue(any(renew_mod.SEED_OK_LINE in l for l in self.lines), self.lines)
+
+    def test_sync_only_checks_installed_certificate_without_renewing(self):
+        self.assertEqual(renew_mod.renew(self.say, self.style, "", sync_only=True), 0)
+        self.assertEqual(len(self.seeds), 1)
+        self.assertFalse(self.installed_profiles)
+        self.patch(services, "profiles", lambda s: [profile_blob(RAFISIGN_BID, b"other")])
+        self.assertEqual(renew_mod.renew(self.say, self.style, "", sync_only=True), 1)
+        self.assertEqual(len(self.seeds), 1)
 
     def test_no_second_mint_when_resume_just_minted(self):
         def resume():
