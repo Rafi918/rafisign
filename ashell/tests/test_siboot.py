@@ -677,7 +677,7 @@ class Run(unittest.TestCase):
         self.saved = {}
 
         def patch(owner, name, value):
-            self.saved[(owner, name)] = getattr(owner, name)
+            self.saved.setdefault((owner, name), getattr(owner, name))
             setattr(owner, name, value)
 
         self.patch = patch
@@ -781,6 +781,22 @@ class Run(unittest.TestCase):
         self.assertEqual(fresh.link_id, old.link_id)
         self.assertEqual(fetch.call_count, 1)
         fresh.save.assert_called_once()
+
+    def test_saved_signin_timeout_opens_the_same_account_prompt(self):
+        from unittest.mock import Mock, patch
+        # Test the real method, before the signing step.
+        with_saved_account = self.saved[(app_mod.App, "apple")]
+        app = app_mod.App()
+        app.page_attached = True
+        original = app_mod.gsa.Account("same@example.test", "same-id")
+        def timeout(**kwargs):
+            kwargs["on_wait"](1)
+            raise app_mod.gsa.ResumeTimeout()
+        self.patch(app_mod.gsa, "resume", timeout)
+        app._sign_in = Mock(return_value=("new-session", original))
+        with patch.object(app_mod.gsa.Account, "load", return_value=original):
+            self.assertEqual(with_saved_account(app), ("new-session", original))
+        app._sign_in.assert_called_once_with(original, recovering=True)
 
     def test_reauthentication_keeps_existing_account_when_team_is_missing(self):
         from unittest.mock import Mock

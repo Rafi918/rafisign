@@ -794,9 +794,12 @@ class App:
                 return self.apple_pair
             saved = gsa.Account.load()
             if saved is not None:
-                self.status("Signing in with the saved sign-in")
+                self.status("جارٍ فحص جلسة Apple المحفوظة")
                 try:
-                    self.apple_pair = gsa.resume()
+                    self.apple_pair = gsa.resume(
+                        check_cancel=self.check_cancel,
+                        on_wait=lambda seconds: self.status("استعادة جلسة Apple المحفوظة — باقي %d ثانية" % seconds),
+                    )
                     return self.apple_pair
                 except gsa.Stop:
                     raise
@@ -810,7 +813,7 @@ class App:
         if recovering and (getattr(self, "update_run", False) or not self.page_attached):
             raise portal_mod.SignInRequired()
         title = "جدّد تسجيل الدخول بحساب Apple" if recovering else "Sign in with your Apple ID"
-        message = ("Apple أنهت جلسة التوقيع. ادخل بنفس حسابك حتى نكمّل العملية."
+        message = ("تعذرت استعادة جلسة التوقيع. ادخل بنفس حساب Apple حتى نكمّل العملية."
                    if recovering else A_SIGNIN_TEXT if self._cards_on()
                    else "Your password goes only to Apple and is never saved.")
         answer = self.ask("signin", title, message, email=saved.email if saved else "")

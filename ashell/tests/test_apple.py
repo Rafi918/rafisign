@@ -229,6 +229,7 @@ class PortalAnisette(unittest.TestCase):
         self.gs.claim = anisette.CURRENT_MAC
         self.gs.anisette_lock = gsa.threading.Lock()
         self.gs.recent = None
+        self.gs.check_attempt = lambda: None
         self.gs.info = {"client_info": "old", "user_agent": "old"}
 
     def test_portal_switches_before_sending_the_apple_request(self):
@@ -352,9 +353,8 @@ class PortalAnisette(unittest.TestCase):
 
     def test_resume_mints_on_new_route_even_if_saved_token_has_time_left(self):
         account = gsa.Account(xcode_token="old", xcode_expiry_ms=int(time.time() * 1000) + 3600000)
-        class Endpoint:
-            pass
-        gs = Endpoint()
+        gs = Mock(claim=anisette.CURRENT_MAC)
+        gs.anisette.server = anisette.SERVERS[1]
         def advertised(client, server):
             if server == anisette.SERVERS[0]:
                 raise RuntimeError("server unavailable")
@@ -369,6 +369,43 @@ class PortalAnisette(unittest.TestCase):
             self.assertEqual(gsa.resume(), (gs, account))
         refresh.assert_called_once_with(gs, account)
         save.assert_called_once_with(anisette.SERVERS[1], anisette.CURRENT_MAC)
+
+    def test_slow_saved_signin_times_out_and_cannot_save_late(self):
+        blocked = gsa.threading.Event()
+        finished = gsa.threading.Event()
+        account = gsa.Account(xcode_token="late")
+        gs = Mock()
+
+        def delayed(guard):
+            try:
+                blocked.wait(1)
+                return gs, account, True
+            finally:
+                finished.set()
+
+        with patch.object(gsa, "_resume_saved", side_effect=delayed), \
+             patch.object(account, "save") as save, patch.object(gsa, "_save_route") as route:
+            with self.assertRaises(gsa.ResumeTimeout):
+                gsa.resume(timeout=0.04)
+            blocked.set()
+            self.assertTrue(finished.wait(1))
+        save.assert_not_called()
+        route.assert_not_called()
+        gs.anisette._save.assert_not_called()
+
+    def test_saved_signin_wait_respects_cancellation(self):
+        blocked = gsa.threading.Event()
+        def delayed(guard):
+            blocked.wait(1)
+            guard()
+        with patch.object(gsa, "_resume_saved", side_effect=delayed):
+            try:
+                def cancelled():
+                    raise gsa.Cancelled()
+                with self.assertRaises(gsa.Cancelled):
+                    gsa.resume(check_cancel=cancelled)
+            finally:
+                blocked.set()
 
     def test_anisette_timeout_has_a_distinct_error(self):
         client = Mock()

@@ -107,11 +107,11 @@ def _transport_interrupted(error):
     return error.timeout or isinstance(error.__cause__, ConnectionError)
 
 
-def advertised(client, server):
+def advertised(client, server, *, timeout=8):
     """What `server` advertises (/v3/client_info). Servers on Apple's Android
     library are refused: Apple turns down their token (-80046)."""
     try:
-        r = client.get(server + "/v3/client_info", timeout=30)
+        r = client.get(server + "/v3/client_info", timeout=timeout)
         if not r.ok:
             raise http.HttpError("HTTP %d" % r.status)
         info = r.json()
@@ -146,6 +146,7 @@ class Anisette:
         self.info = info
         self.keychain_id = os.urandom(16)
         self.adi_pb = None
+        self.persist = True
         try:
             with open(self.state_path(), "rb") as f:
                 d = plistlib.load(f)
@@ -175,12 +176,16 @@ class Anisette:
 
     def forget(self):
         self.keychain_id, self.adi_pb = os.urandom(16), None
+        if not self.persist:
+            return
         try:
             os.remove(self.state_path())
         except OSError:
             pass
 
     def _save(self):
+        if not self.persist:
+            return
         d = {"keychain_identifier": self.keychain_id}
         if self.adi_pb:
             d["adi_pb"] = self.adi_pb
@@ -193,13 +198,15 @@ class Anisette:
         """Fresh headers, provisioning first when needed. With `sim`, the
         server first applies the resync data GrandSlam sent with an hsc 434."""
         for _ in range(3):
+            gs.check_attempt()
             if self.adi_pb is None:
                 self._provision(gs)
             body = {"identifier": base64.b64encode(self.keychain_id).decode(),
                     "adi_pb": base64.b64encode(self.adi_pb).decode()}
             if sim is not None:
                 body.update({"sim": sim, "device_id": self.device_id(), "md_lu": self.local_user()})
-            reply = self._get_headers(client, body)
+            reply = self._get_headers(client, body, gs.check_attempt)
+            gs.check_attempt()
             if reply.get("result") == "Headers":
                 return Headers(str(reply.get("X-Apple-I-MD-M") or ""), str(reply.get("X-Apple-I-MD") or ""),
                                str(reply.get("X-Apple-I-MD-RINFO") or "17106176"), self.device_id())
@@ -211,10 +218,11 @@ class Anisette:
             raise RuntimeError("anisette server refused: %s" % message)
         raise RuntimeError("anisette provisioning kept failing")
 
-    def _get_headers(self, client, body):
+    def _get_headers(self, client, body, check_attempt=lambda: None):
         """POST /v3/get_headers; a 5xx is asked again twice (servers have
         answered one request in three with 502 at times)."""
         for asked in range(1, 4):
+            check_attempt()
             try:
                 r = client.post(self.server + "/v3/get_headers", json=body, timeout=20)
                 if r.status >= 500 and asked < 3:
@@ -238,6 +246,7 @@ class Anisette:
         start, finish = gs.url("midStartProvisioning"), gs.url("midFinishProvisioning")
         # https -> wss; a custom server on the local network may be http -> ws.
         ws_url = "ws" + self.server[len("http"):] + "/v3/provisioning_session"
+        gs.check_attempt()
         try:
             ws = http.websocket(ws_url, timeout=30)
         except http.HttpError as e:
@@ -247,12 +256,14 @@ class Anisette:
         extra = {"X-Apple-I-MD-LU": self.local_user(), "X-Mme-Device-Id": self.device_id()}
         try:
             while True:
+                gs.check_attempt()
                 try:
                     text = ws.next_text(30)
                 except http.HttpError as e:
                     if _transport_interrupted(e):
                         raise Unavailable("%s: provisioning: %s" % (self.server, e)) from e
                     raise RuntimeError("anisette provisioning: %s" % e) from e
+                gs.check_attempt()
                 if text is None:
                     raise Unavailable("%s: provisioning socket closed" % self.server)
                 m = json.loads(text)
@@ -272,6 +283,7 @@ class Anisette:
                     return
                 else:
                     raise RuntimeError("anisette provisioning failed: %s %s" % (result, m.get("message") or ""))
+                gs.check_attempt()
                 try:
                     ws.send_text(json.dumps(reply))
                 except (ConnectionError, TimeoutError) as e:

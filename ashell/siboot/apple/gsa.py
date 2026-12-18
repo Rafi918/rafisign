@@ -33,6 +33,10 @@ class LoginError(Exception):
     pass
 
 
+class ResumeTimeout(LoginError):
+    """The saved sign-in did not finish within the allowed time."""
+
+
 class WrongPassword(LoginError):
     """-20101 / -20970 / -22406, with Apple's own words. -22406 can also mean
     Apple is throttling, or did not believe the anisette identity."""
@@ -115,19 +119,22 @@ def bare_plist(data):
 
 
 class GrandSlam:
-    def __init__(self, server, adv, claim):
+    def __init__(self, server, adv, claim, *, check_attempt=None):
         self.http = http_client()
+        self.check_attempt = check_attempt or (lambda: None)
         a = anisette.Anisette.for_claim(server, adv, claim)
         if a is None:
             raise RuntimeError("%s cannot sign in as %s" % (server, claim))
         self.anisette = a
+        self.anisette.persist = check_attempt is None
         self.claim = claim
         self.anisette_lock = threading.Lock()
         self.info = a.info
         self.recent = None
         self.portal_route_changed = False
+        self.check_attempt()
         try:
-            r = self.http.get(URL_BAG, headers=self.base_headers(False))
+            r = self.http.get(URL_BAG, headers=self.base_headers(False), timeout=12)
             bag = plistlib.loads(r.read())
         except http.HttpError as e:
             raise RuntimeError("gsa.apple.com: %s" % e) from e
@@ -159,6 +166,7 @@ class GrandSlam:
         data = plistlib.dumps(body, fmt=plistlib.FMT_XML)
         # A 429 is often momentary (iloader 2.3.4): ask again after 2 s and 5 s.
         for delay in (2, 5, None):
+            self.check_attempt()
             try:
                 r = self.http.post(url, headers=headers, body=data)
                 text = r.read()
@@ -726,6 +734,7 @@ def login(email, password, ask, status, store_client, *, save_route=True):
     refused, no_code, attempts = [], [], 0
     route = saved_route()
     for server in candidate_servers(store_client):
+        status("جارٍ فحص خادم التوقيع %s" % server.removeprefix("https://"))
         try:
             adv = anisette.advertised(http_client(), server)
         except RuntimeError as e:
@@ -774,10 +783,61 @@ def login(email, password, ask, status, store_client, *, save_route=True):
     raise last
 
 
-def resume():
-    """Reuses the saved session: refreshes the Xcode token without a
-    password, through the server and claim that signed in (the token belongs
-    to that anisette identity)."""
+def resume(*, timeout=20, check_cancel=None, on_wait=None):
+    """Bound the saved sign-in and commit only the accepted result."""
+    ready = threading.Event()
+    abandoned = threading.Event()
+    result = {}
+    deadline = time.monotonic() + timeout
+
+    def check_attempt():
+        if abandoned.is_set() or time.monotonic() >= deadline:
+            raise ResumeTimeout("استعادة جلسة Apple المحفوظة تجاوزت المهلة")
+
+    def work():
+        try:
+            result["value"] = _resume_saved(check_attempt)
+        except Exception as error:
+            result["error"] = error
+        finally:
+            ready.set()
+
+    threading.Thread(target=work, name="saved-apple-signin", daemon=True).start()
+    try:
+        remaining_display = None
+        while True:
+            if check_cancel:
+                check_cancel()
+            if ready.is_set():
+                break
+            check_attempt()
+            seconds = max(1, int(deadline - time.monotonic() + 0.999))
+            if on_wait and seconds != remaining_display:
+                on_wait(seconds)
+                remaining_display = seconds
+            ready.wait(min(0.2, max(0, deadline - time.monotonic())))
+        if "error" in result:
+            raise result["error"]
+        check_attempt()
+        gs, account, minted = result["value"]
+    finally:
+        abandoned.set()
+
+    gs.check_attempt = lambda: None
+    gs.anisette.persist = True
+    if gs.anisette.adi_pb:
+        gs.anisette._save()
+    if minted:
+        try:
+            account.save()
+        except OSError:
+            pass
+        else:
+            _save_route(gs.anisette.server, gs.claim)
+    return gs, account
+
+
+def _resume_saved(check_attempt):
     account = Account.load()
     if account is None:
         raise RuntimeError("not signed in")
@@ -793,29 +853,28 @@ def resume():
     servers = [chosen] if chosen else [route[0]] + [s for s in anisette.SERVERS if s != route[0]]
     last = None
     for server in servers[:5]:
+        check_attempt()
         try:
             adv = anisette.advertised(http_client(), server)
-            gs = GrandSlam(server, adv, route[1])
-            if saved != (server, route[1]) or not account.token_fresh() or not account.xcode_token:
+            check_attempt()
+            gs = GrandSlam(server, adv, route[1], check_attempt=check_attempt)
+            check_attempt()
+            minted = saved != (server, route[1]) or not account.token_fresh() or not account.xcode_token
+            if minted:
                 app_token(gs, account)
                 if not account.xcode_token or not account.token_fresh():
                     raise Other("Apple did not issue a valid signing token")
-                try:
-                    account.save()
-                except OSError:
-                    pass
-                else:
-                    _save_route(server, route[1])
+            check_attempt()
             if server != route[0]:
                 log("gsa: resume fell back to %s (saved server %s failed: %s)"
                     % (server, route[0], last))
-            return gs, account
-        except Stop:
+            return gs, account, minted
+        except (Stop, ResumeTimeout):
             raise
         except (LoginError, http.HttpError, RuntimeError) as e:
             text = str(e)
             if "limiting" in text or "HTTP 429" in text:
-                raise RuntimeError(text) from e
+                raise Stop("Apple is limiting sign-ins or the signing server is rate limited. Wait and try again.") from e
             log("gsa: resume via %s failed (%s); trying next anisette server"
                 % (server, text))
             last = e
