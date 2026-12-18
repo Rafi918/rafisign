@@ -7,7 +7,7 @@ trigger_map:
   workflow: rafisign-build
 workflows:
   rafisign-build:
-    description: RafiSign Build (mirrors codemagic.yaml)
+    description: Primary RafiSign build with embedded SideStore verification
     steps:
     - git-clone@8: {}
     - script@1:
@@ -23,6 +23,7 @@ workflows:
             export archive_path="$BITRISE_SOURCE_DIR/archive"
             xcodebuild archive -archivePath "$archive_path" -scheme "$scheme" -project LiveContainer.xcodeproj -sdk iphoneos -arch arm64 -configuration Release
             sh .github/build_github.sh
+            python3 .github/verify_ipa.py "LiveContainer+SideStore.ipa" 2.6.11
             ls -la ./*.ipa
             zip -j RafiSign-IPAs.zip LiveContainer.ipa "LiveContainer+SideStore.ipa"
     - deploy-to-bitrise-io@2:

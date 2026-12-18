@@ -9,13 +9,7 @@ workflows:
       vars:
         scheme: LiveContainer
         archive_path: archive
-    triggering:
-      events:
-        - push
-      branch_patterns:
-        - pattern: main
-          include: true
-          source: true
+    # Manual fallback when the primary Bitrise build is unavailable.
     scripts:
       - name: Initialize git submodules
         script: |
@@ -29,6 +23,7 @@ workflows:
       - name: Create IPA
         script: |
           sh .github/build_github.sh
+          python3 .github/verify_ipa.py "LiveContainer+SideStore.ipa" 2.6.11
     artifacts:
       - LiveContainer.ipa
       - LiveContainer+SideStore.ipa

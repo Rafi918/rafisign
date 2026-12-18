@@ -89,6 +89,7 @@ jobs:
       - name: Create IPA
         run: |
           sh .github/build_github.sh
+          python3 .github/verify_ipa.py "LiveContainer+SideStore.ipa" 2.6.11
 
       - name: Upload a Build Artifact
         uses: actions/upload-artifact@v7
