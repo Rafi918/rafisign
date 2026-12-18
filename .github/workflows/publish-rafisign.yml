@@ -1,0 +1,66 @@
+name: Publish verified RafiSign IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful Xcode build run on main
+        required: true
+        type: string
+      version:
+        description: RafiSign version in the IPA
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD_RUN_ID: ${{ inputs.run_id }}
+      RELEASE_VERSION: ${{ inputs.version }}
+    steps:
+      - name: Verify the source build
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$BUILD_RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          build=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID")
+          head=$(jq -er --arg repository "$GITHUB_REPOSITORY" '
+            select(.path == ".github/workflows/build.yml"
+              and .conclusion == "success" and .head_branch == "main"
+              and .event == "push" and .head_repository.full_name == $repository)
+            | .head_sha' <<< "$build")
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]]
+          printf 'sha=%s\n' "$head" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.run_id }}
+          name: LiveContainer+SideStore.ipa
+          path: artifact
+      - name: Verify and publish the combined IPA
+        shell: bash
+        env:
+          BUILD_COMMIT: ${{ steps.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          file="RafiSign-$RELEASE_VERSION.ipa"
+          mv artifact/LiveContainer+SideStore.ipa "$file"
+          python3 .github/verify_ipa.py "$file" "$RELEASE_VERSION"
+          digest=$(sha256sum "$file")
+          printf 'Includes embedded SideStore.\n\nBuild %s\n\nSHA-256 %s\n' \
+            "$BUILD_COMMIT" "$digest" > release-notes.txt
+          gh release create "v$RELEASE_VERSION" "$file" \
+            --repo "$GITHUB_REPOSITORY" --target "$BUILD_COMMIT" \
+            --title "RafiSign $RELEASE_VERSION" --notes-file release-notes.txt
