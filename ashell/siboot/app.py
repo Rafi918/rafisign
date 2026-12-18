@@ -116,7 +116,7 @@ def sign_failure(e):
             "A free Apple ID gets 10 App IDs a week, one per app.", "Wait for one to expire, or use another Apple ID."]}
     elif "apple code 1100" in m:
         guide = {"title": "جلسة توقيع Apple منتهية", "action": None, "steps": [
-            "اضغط Try again. إذا ظهر تسجيل الدخول، استخدم نفس حساب Apple وأكمل التحقق."]}
+            "إذا ظهر تسجيل الدخول، استخدم نفس حساب Apple وأكمل التحقق. إذا تكرر الرفض بعد تسجيل الدخول، توقف وجرب لاحقاً."]}
     elif "1102" in m:
         guide = {"title": "Apple won't sign for this Apple ID", "action": None, "steps": [
             "Apple's developer services aren't available to this Apple ID.", "Use another Apple ID."]}
@@ -798,36 +798,66 @@ class App:
                 try:
                     self.apple_pair = gsa.resume()
                     return self.apple_pair
-                except Exception as e:
-                    log("apple: the saved sign-in didn't work (%s); asking for the password" % e)
-            answer = self.ask("signin", "Sign in with your Apple ID",
-                              A_SIGNIN_TEXT if self._cards_on() else
-                              "Your password goes only to Apple and is never saved.",
-                              email=saved.email if saved else "")
-            if not isinstance(answer, dict):
-                raise Cancelled("Sign-in cancelled.")
-            email = str(answer.get("email") or "").strip().lower()
-            password = str(answer.get("password") or "")
-            if not email or not password:
-                raise Cancelled("Sign-in cancelled.")
+                except gsa.Stop:
+                    raise
+                except (gsa.LoginError, RuntimeError) as error:
+                    log("apple: saved sign-in unavailable (%s)" % type(error).__name__)
+                    return self._sign_in(saved, recovering=True)
+            return self._sign_in(None)
 
-            def ask_code(prompt):
-                v = self.ask("code", "Verification code", prompt.message,
+    def _sign_in(self, saved, expected_team=None, recovering=False):
+        """Prompt and validate before replacing the saved account."""
+        if recovering and (getattr(self, "update_run", False) or not self.page_attached):
+            raise portal_mod.SignInRequired()
+        title = "جدّد تسجيل الدخول بحساب Apple" if recovering else "Sign in with your Apple ID"
+        message = ("Apple أنهت جلسة التوقيع. ادخل بنفس حسابك حتى نكمّل العملية."
+                   if recovering else A_SIGNIN_TEXT if self._cards_on()
+                   else "Your password goes only to Apple and is never saved.")
+        answer = self.ask("signin", title, message, email=saved.email if saved else "")
+        if not isinstance(answer, dict):
+            raise Cancelled("Sign-in cancelled.")
+        email = str(answer.get("email") or "").strip().lower()
+        password = str(answer.get("password") or "")
+        if not email or not password:
+            raise Cancelled("Sign-in cancelled.")
+        if recovering and email != saved.email.strip().lower():
+            raise Failure("استخدم نفس حساب Apple حتى يبقى التطبيق مربوط بنفس فريق التوقيع.")
+
+        def ask_code(prompt):
+            value = self.ask("code", "Verification code", prompt.message,
                              ["%s\t%s" % (value, label) for value, label in prompt.options])
-                return v if isinstance(v, str) else None
+            return value if isinstance(value, str) else None
 
-            try:
-                gs, account = gsa.login(email, password, ask_code, self.status, sources.client())
-            except gsa.Cancelled:
-                raise Cancelled("Sign-in cancelled.")
-            try:
-                account.save()
-            except OSError as e:
-                raise Failure("Signed in, but the sign-in couldn't be kept: %s" % e)
-            with self.lock:
-                self.i["account"]["email"] = account.email
-            self.apple_pair = (gs, account)
-            return self.apple_pair
+        try:
+            gs, account = gsa.login(email, password, ask_code, self.status, sources.client(),
+                                    save_route=not recovering)
+        except gsa.Cancelled:
+            raise Cancelled("Sign-in cancelled.")
+        if recovering:
+            if account.adsid != saved.adsid:
+                raise Failure("حساب Apple المستلم يختلف عن الحساب المحفوظ.")
+            # A newly issued token must also pass the developer service.
+            # Keep the prior account and route if that verification fails.
+            teams = portal_mod.Portal(gs, account, persist=False).teams()
+            previous = saved_team()
+            team_id = expected_team.id if expected_team else previous[0] if previous else None
+            if not teams or (team_id and not any(team.id == team_id for team in teams)):
+                raise Failure("فريق التوقيع السابق ما ظهر بنفس الحساب. ما كملنا التثبيت.")
+            account.link_id = saved.link_id
+        try:
+            account.save()
+        except OSError as error:
+            raise Failure("Signed in, but the sign-in couldn't be kept: %s" % error) from error
+        if recovering:
+            gsa._save_route(gs.anisette.server, gs.claim)
+        with self.lock:
+            self.i["account"]["email"] = account.email
+        self.apple_pair = gs, account
+        return self.apple_pair
+
+    def _recover_sign_in(self, apple, expected_team=None):
+        with self.apple_lock:
+            return self._sign_in(apple[1], expected_team, recovering=True)
 
     def portal(self, apple):
         return portal_mod.Portal(apple[0], apple[1])
@@ -1095,6 +1125,23 @@ class App:
             "Downloading %s · %d of %d MB" % (name, done // 1000000, total // 1000000), done * 100 // max(total, 1)))
         return path, release
 
+    def _prepare_install(self, apple, team, ipa, build, custom, record):
+        ctx = self.context(apple, team)
+        sh = install.shared(ctx)
+        known = (custom or {}).get("recognized") if build == catalog.CUSTOM else build
+        if build == catalog.CUSTOM:
+            cost = install.app_id_cost(sh, custom["bundle_id"], team)
+            if cost:
+                new, left, nxt = cost
+                self.set_step("sign", WAITING)
+                when = " Another frees up on %s." % day(nxt) if nxt else ""
+                if not self.confirm("Use an App ID?", "%s uses %d of your %d App IDs left this week.%s" % (
+                        custom["name"], new, left, when), "Install",
+                        explain={"lines": list(A_APPID_LINES)} if self._cards_on() else None):
+                    raise Cancelled("Install cancelled.")
+                self.set_step("sign", ACTIVE)
+        return install.sign(ctx, sh, ipa, known, record), sh.cert
+
     def check_install_slot(self, session, team, ipa):
         if not team.free:
             return
@@ -1252,9 +1299,17 @@ class App:
 
         # 4 · Sign in to Apple ID.
         self.set_step("signin", ACTIVE)
-        apple = self.apple()
+        recovered = False
         try:
-            team = self.team(apple)
+            apple = self.apple()
+            try:
+                team = self.team(apple)
+            except portal_mod.SignInRequired:
+                self.set_step("signin", WAITING)
+                apple = self._recover_sign_in(apple)
+                recovered = True
+                self.set_step("signin", ACTIVE)
+                team = self.team(apple)
         except portal_mod.PortalError as error:
             raise sign_failure(error) from error
         self.set_step("signin", DONE)
@@ -1291,27 +1346,18 @@ class App:
         self.explain("sign", name=catalog.SHORT[build])
         self.set_step("sign", ACTIVE)
         record = flow.load_record()
-        ctx = self.context(apple, team)
         try:
-            sh = install.shared(ctx)
-        except (install.InstallError, portal_mod.PortalError) as e:
-            raise sign_failure(e)
-        known = (custom or {}).get("recognized") if build == catalog.CUSTOM else build
-        if build == catalog.CUSTOM:
-            cost = install.app_id_cost(sh, custom["bundle_id"], team)
-            if cost:
-                new, left, nxt = cost
+            try:
+                prepared, certificate = self._prepare_install(apple, team, ipa, build, custom, record)
+            except portal_mod.SignInRequired:
+                if recovered:
+                    raise
                 self.set_step("sign", WAITING)
-                when = " Another frees up on %s." % day(nxt) if nxt else ""
-                if not self.confirm("Use an App ID?", "%s uses %d of your %d App IDs left this week.%s" % (
-                        custom["name"], new, left, when), "Install",
-                        explain={"lines": list(A_APPID_LINES)} if self._cards_on() else None):
-                    raise Cancelled("Install cancelled.")
+                apple = self._recover_sign_in(apple, team)
                 self.set_step("sign", ACTIVE)
-        try:
-            prepared = install.sign(ctx, sh, ipa, known, record)
-        except (install.InstallError, portal_mod.PortalError, bundle.BundleError, p12.P12Error) as e:
-            raise sign_failure(e)
+                prepared, certificate = self._prepare_install(apple, team, ipa, build, custom, record)
+        except (install.InstallError, portal_mod.PortalError, bundle.BundleError, p12.P12Error) as error:
+            raise sign_failure(error) from error
         self.set_step("sign", DONE)
 
         # 7 · Install.
@@ -1344,7 +1390,7 @@ class App:
         self.status("Handing over the pairing")
         notes = []
         if prepared.build and record is not None:
-            sign_in = self.sign_in_handoff(apple, team, sh.cert) if prepared.build in (
+            sign_in = self.sign_in_handoff(apple, team, certificate) if prepared.build in (
                 catalog.SIDESTORE, catalog.LIVECONTAINER, catalog.MADEIRA) else None
             signed = handoff.Signed(prepared.info, prepared.source,
                                     prepared.sidestore_executable or prepared.executable)
@@ -1364,7 +1410,7 @@ class App:
                 gs, account = apple
                 with gs.anisette_lock:
                     seed_server = gs.anisette.server
-                rafi_handover.place_seed(session, prepared.bundle_id, account, team, sh.cert,
+                rafi_handover.place_seed(session, prepared.bundle_id, account, team, certificate,
                                          self.i["device"]["udid"], seed_server)
             except Exception as e:
                 log("install: RafiSign's sign-in seed wasn't written (%s)" % e)
@@ -1376,7 +1422,7 @@ class App:
         if prepared.build == catalog.LIVECONTAINER or prepared.original_id == "com.kdt.livecontainer":
             try:
                 lc_certificate = livecontainer_certificate_url(
-                    p12.pkcs12(sh.cert.der, sh.cert.key, sh.cert.machine_id, "siboot"), sh.cert.machine_id)
+                    p12.pkcs12(certificate.der, certificate.key, certificate.machine_id, "siboot"), certificate.machine_id)
             except Exception as e:
                 log("install: no certificate link for LiveContainer: %s" % e)
         return {"title": "%s is installed" % prepared.name, "notes": notes, "trust": first,

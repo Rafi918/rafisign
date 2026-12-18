@@ -237,16 +237,22 @@ class PortalAnisette(unittest.TestCase):
         fallback.anisette.server = anisette.SERVERS[1]
         fallback.headers.return_value = Headers()
         self.gs.http.post.return_value = Response(200, plistlib.dumps({"devices": [{"deviceNumber": "same"}]}))
-        account = Mock(xcode_token="token", adsid="user")
+        account = gsa.Account(xcode_token="token", adsid="user")
+        def mint(gs, saved):
+            saved.xcode_token = "on-backup"
+            saved.xcode_expiry_ms = int(time.time() * 1000) + 3600000
         with patch.object(anisette, "chosen", return_value=None), \
              patch.object(anisette, "advertised"), patch.object(gsa, "GrandSlam", return_value=fallback), \
-             patch.object(gsa, "_save_route") as save:
+             patch.object(gsa, "_save_route") as save, patch.object(account, "save"), \
+             patch.object(gsa, "app_token", side_effect=mint) as refresh:
             portal.Portal(self.gs, account).ensure_device("team", "same", "iPhone")
             self.assertIs(self.gs.portal_headers(), fallback.headers.return_value)
         self.assertEqual(self.gs.http.post.call_count, 1)
         self.assertIn("listDevices", self.gs.http.post.call_args.args[0])
         self.assertEqual(self.gs.http.post.call_args.kwargs["headers"].get("X-Mme-Client-Info"), "new")
+        self.assertEqual(self.gs.http.post.call_args.kwargs["headers"].get("X-Apple-GS-Token"), "on-backup")
         fallback.headers.assert_called_once()
+        refresh.assert_called_once_with(self.gs, account)
         save.assert_called_once_with(anisette.SERVERS[1], self.gs.claim)
 
     def test_connection_reset_from_live_headers_uses_fallback(self):
@@ -291,7 +297,7 @@ class PortalAnisette(unittest.TestCase):
         with patch.object(gsa, "app_token", side_effect=mint) as refresh, patch.object(account, "save") as save:
             api = portal.Portal(self.gs, account)
             api.ensure_device("team", "same", "iPhone")
-            self.assertEqual(api._renew_rejected_token("rejected"), "renewed")
+            self.assertEqual(api._headers(rejected="rejected").get("X-Apple-GS-Token"), "renewed")
         refresh.assert_called_once_with(self.gs, account)
         save.assert_called_once()
         posts = self.gs.http.post.call_args_list
@@ -325,6 +331,44 @@ class PortalAnisette(unittest.TestCase):
         self.assertEqual(error.exception.code, 2160)
         self.assertEqual(account.xcode_token, "old")
         refresh.assert_not_called()
+
+    def test_expired_session_requests_sign_in_but_throttling_does_not(self):
+        self.gs.anisette.headers.return_value = Headers()
+        expired = Response(200, plistlib.dumps({"resultCode": 1100}))
+        for response, expected in [(gsa.Other("App token refused"), portal.SignInRequired),
+                                   (gsa.Stop("Apple is limiting sign-ins"), portal.PortalError)]:
+            with self.subTest(response=response):
+                self.gs.http.post.return_value = expired
+                account = gsa.Account(xcode_token="old")
+                with patch.object(gsa, "app_token", side_effect=response), patch.object(account, "save"):
+                    with self.assertRaises(expected) as error:
+                        portal.Portal(self.gs, account).teams()
+                self.assertIsInstance(error.exception, portal.PortalError)
+                if expected is portal.PortalError:
+                    self.assertNotIsInstance(error.exception, portal.SignInRequired)
+                    self.assertEqual(account.xcode_token, "old")
+                else:
+                    self.assertEqual(account.xcode_token, "")
+
+    def test_resume_mints_on_new_route_even_if_saved_token_has_time_left(self):
+        account = gsa.Account(xcode_token="old", xcode_expiry_ms=int(time.time() * 1000) + 3600000)
+        class Endpoint:
+            pass
+        gs = Endpoint()
+        def advertised(client, server):
+            if server == anisette.SERVERS[0]:
+                raise RuntimeError("server unavailable")
+            return {}
+        def mint(session, saved):
+            saved.xcode_token = "on-backup"
+        with patch.object(gsa.Account, "load", return_value=account), patch.object(account, "save"), \
+             patch.object(gsa, "GrandSlam", return_value=gs), patch.object(gsa, "_save_route") as save, \
+             patch.object(gsa, "saved_route", return_value=(anisette.SERVERS[0], anisette.CURRENT_MAC)), \
+             patch.object(anisette, "chosen", return_value=None), patch.object(anisette, "advertised", side_effect=advertised), \
+             patch.object(gsa, "app_token", side_effect=mint) as refresh:
+            self.assertEqual(gsa.resume(), (gs, account))
+        refresh.assert_called_once_with(gs, account)
+        save.assert_called_once_with(anisette.SERVERS[1], anisette.CURRENT_MAC)
 
     def test_anisette_timeout_has_a_distinct_error(self):
         client = Mock()

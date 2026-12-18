@@ -125,6 +125,7 @@ class GrandSlam:
         self.anisette_lock = threading.Lock()
         self.info = a.info
         self.recent = None
+        self.portal_route_changed = False
         try:
             r = self.http.get(URL_BAG, headers=self.base_headers(False))
             bag = plistlib.loads(r.read())
@@ -217,7 +218,7 @@ class GrandSlam:
                 log("anisette: fallback %s unavailable (%s)" % (server, type(error).__name__))
                 continue
             self.anisette, self.info = fallback.anisette, fallback.info
-            _save_route(server, self.claim)
+            self.portal_route_changed = True
             log("anisette: switched developer requests from %s to %s" % (previous, server))
             return headers
         raise anisette.Unavailable("خوادم Anisette ما جاوبت. تأكد من الإنترنت وجرّب مرة ثانية.")
@@ -708,7 +709,7 @@ def candidate_servers(client):
     return out
 
 
-def login(email, password, ask, status, store_client):
+def login(email, password, ask, status, store_client, *, save_route=True):
     """Signs in through every server and claim in turn until one works.
 
     * HTTP 503 from Apple, or -80045/-80046/-23782/-22410: Apple refused that
@@ -749,7 +750,8 @@ def login(email, password, ask, status, store_client):
             log("gsa: trying %s as %s (%s)" % (host, claim, gs.info["client_info"]))
             try:
                 account = login_on(gs, email, password, ask)
-                _save_route(server, claim)
+                if save_route:
+                    _save_route(server, claim)
                 return gs, account
             except ServiceRefused as e:
                 log("gsa: %s as %s: %s" % (host, claim, e.args[0]))
@@ -779,30 +781,38 @@ def resume():
     account = Account.load()
     if account is None:
         raise RuntimeError("not signed in")
-    route = saved_route() or (anisette.chosen() or anisette.SERVERS[0], anisette.ADVERTISED)
+    saved = saved_route()
+    chosen = anisette.chosen()
+    route = saved or (chosen or anisette.SERVERS[0], anisette.ADVERTISED)
     # 2.7.4: the saved server can simply not answer (2026-12-17:
     # new.ani.sidestore.io timed out all day, token mint and device
     # registration both died on it, and the guest kept an expired
     # token). Fall back across the known servers on reachability
     # failures and on -22411 token-mint refusals; Apple throttling
     # (429/limiting) still stops at once.
-    servers = [route[0]] + [s for s in anisette.SERVERS if s != route[0]]
+    servers = [chosen] if chosen else [route[0]] + [s for s in anisette.SERVERS if s != route[0]]
     last = None
     for server in servers[:5]:
         try:
             adv = anisette.advertised(http_client(), server)
             gs = GrandSlam(server, adv, route[1])
-            if not account.token_fresh():
+            if saved != (server, route[1]) or not account.token_fresh() or not account.xcode_token:
                 app_token(gs, account)
+                if not account.xcode_token or not account.token_fresh():
+                    raise Other("Apple did not issue a valid signing token")
                 try:
                     account.save()
                 except OSError:
                     pass
+                else:
+                    _save_route(server, route[1])
             if server != route[0]:
                 log("gsa: resume fell back to %s (saved server %s failed: %s)"
                     % (server, route[0], last))
             return gs, account
-        except Exception as e:
+        except Stop:
+            raise
+        except (LoginError, http.HttpError, RuntimeError) as e:
             text = str(e)
             if "limiting" in text or "HTTP 429" in text:
                 raise RuntimeError(text) from e

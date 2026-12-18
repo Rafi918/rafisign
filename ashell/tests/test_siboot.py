@@ -738,6 +738,64 @@ class Run(unittest.TestCase):
                          [("com.SideStore.SideStore.TEAM123456", "sidestore", self.ipa, "SERIAL")])
         self.assertFalse(siboot.busy())
 
+    def test_expired_session_prompts_then_resumes_the_same_install(self):
+        from unittest.mock import Mock
+        old = app_mod.gsa.Account("same@example.test", "same-id", xcode_token="stale")
+        fresh = app_mod.gsa.Account(old.email, old.adsid, xcode_token="fresh")
+        server = Mock(claim="mac")
+        server.anisette.server = "https://anisette.example.test"
+        team = portal.Team("TEAM123456", "Test", "", True)
+        self.patch(app_mod.App, "apple", lambda app: (server, old))
+        self.patch(portal.Portal, "teams", lambda self: [team])
+        def ask_for_verification(email, password, verify, status, client, *, save_route):
+            self.assertFalse(save_route)
+            self.assertEqual(verify(app_mod.gsa.CodePrompt("Apple sent a code", [])), "123456")
+            return server, fresh
+        login = Mock(side_effect=ask_for_verification)
+        self.patch(app_mod.gsa, "login", login)
+        self.patch(app_mod.gsa, "_save_route", Mock())
+        fresh.save = Mock()
+        shared = Mock(side_effect=[portal.SignInRequired(),
+                                   install.Shared(portal.DevCert(b"der", None, "SERIAL", "MID"), [])])
+        self.patch(install, "shared", shared)
+        fetch = Mock(return_value=self.ipa)
+        self.patch(catalog, "download", fetch)
+        app = app_mod.App()
+        app.page_attached = True
+        app._cards_on = lambda: False
+        app.explain = lambda *args, **kwargs: None
+        app.choose_build(catalog.SIDESTORE, catalog.STABLE)
+        app.start_install()
+        self.wait(app, lambda s: s["question"] or not s["run"]["running"], "the sign-in prompt")
+        question = app.snapshot()["question"]
+        self.assertIsNotNone(question, app.snapshot()["run"]["error"])
+        self.assertEqual(question["kind"], "signin")
+        self.assertEqual(question["email"], old.email)
+        app.answer(question["id"], {"email": old.email, "password": "test-only"})
+        self.wait(app, lambda s: s["question"] and s["question"]["kind"] == "code", "Apple's verification code")
+        app.answer(app.snapshot()["question"]["id"], "123456")
+        self.wait(app, lambda s: not s["run"]["running"], "the resumed install")
+        self.assertEqual(app.snapshot()["run"]["error"], "")
+        self.assertEqual(len(self.signed), 1)
+        self.assertEqual(shared.call_count, 2)
+        self.assertEqual(fresh.link_id, old.link_id)
+        self.assertEqual(fetch.call_count, 1)
+        fresh.save.assert_called_once()
+
+    def test_reauthentication_keeps_existing_account_when_team_is_missing(self):
+        from unittest.mock import Mock
+        old = app_mod.gsa.Account("same@example.test", "same-id", xcode_token="stale")
+        fresh = app_mod.gsa.Account(old.email, old.adsid, xcode_token="fresh")
+        fresh.save = Mock()
+        self.patch(app_mod.gsa, "login", Mock(return_value=(Mock(), fresh)))
+        self.patch(portal.Portal, "teams", lambda self: [])
+        app = app_mod.App()
+        app.page_attached = True
+        app.ask = lambda *args, **kwargs: {"email": old.email, "password": "test-only"}
+        with self.assertRaisesRegex(app_mod.Failure, "فريق التوقيع"):
+            app._recover_sign_in((None, old), portal.Team("TEAM123456", "Test", "", True))
+        fresh.save.assert_not_called()
+
     def test_invalid_upload_preserves_selected_ipa(self):
         path = os.path.join(scratch("upload"), "invalid.part")
         with zipfile.ZipFile(path, "w") as archive:

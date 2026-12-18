@@ -99,6 +99,8 @@ def certificate(ctx):
     team = ctx.team.id
     try:
         return ctx.portal.certificate(team)
+    except portal_mod.SignInRequired:
+        raise
     except portal_mod.PortalError as e:
         if e.code != portal_mod.CERTS_FULL:
             raise InstallError(str(e))
@@ -128,6 +130,8 @@ def shared(ctx):
         app_ids = pool.submit(ctx.portal.app_ids, team)
         try:
             device.result()
+        except portal_mod.SignInRequired:
+            raise
         except portal_mod.PortalError as e:
             raise InstallError("Apple wouldn't register this iPhone (%s)." % e)
         return Shared(cert.result(), app_ids.result())
@@ -249,6 +253,8 @@ def sign(ctx, sh, ipa_path, build, record):
         ctx.status("Registering an App ID for %s" % main.name)
         try:
             app_id = ctx.portal.add_app_id(team, main_new, main.name)
+        except portal_mod.SignInRequired:
+            raise
         except portal_mod.PortalError as e:
             if e.code in (9120, 9401) or "maximum" in e.message.lower():
                 raise InstallError("Apple has no App ID left for %s this week (%s). Wait for one to expire."
@@ -263,6 +269,8 @@ def sign(ctx, sh, ipa_path, build, record):
         try:
             ctx.portal.add_capability(team, app_id, INCREASED_MEMORY)
             log("install: Increased Memory Limit on %s" % app_id.identifier)
+        except portal_mod.SignInRequired:
+            raise
         except portal_mod.PortalError as e:
             if memory == REQUIRED:
                 raise InstallError("Apple refused Increased Memory Limit, which %s needs (%s)." % (main.name, e))
@@ -278,11 +286,15 @@ def sign(ctx, sh, ipa_path, build, record):
                 grouped = ctx.portal.assign_group(team, app_id, group_id)
             else:
                 log("install: the team refuses app groups")
+        except portal_mod.SignInRequired:
+            raise
         except portal_mod.PortalError as e:
             log("install: app group %s: %s" % (group, e))
     ctx.status("Getting the profile for %s" % main.name)
     try:
         profile = ctx.portal.profile(team, app_id)
+    except portal_mod.SignInRequired:
+        raise
     except portal_mod.PortalError as e:
         raise InstallError("Apple wouldn't issue a provisioning profile for %s (%s)." % (main.name, e))
     p = bundle.profile_plist(profile)
@@ -431,6 +443,8 @@ def refresh_profile(ctx, session, sh, entry):
         raise RefreshNeedsSigning("معرّف التطبيق غايب من حساب Apple")
     try:
         profile = ctx.portal.profile(ctx.team.id, app_id)
+    except portal_mod.SignInRequired:
+        raise
     except portal_mod.PortalError as e:
         raise InstallError(str(e))
     p = bundle.profile_plist(profile)

@@ -12,7 +12,7 @@ import uuid
 
 from .. import crypto, der, http, state
 from ..log import line as log
-from . import gsa
+from . import anisette, gsa
 
 MACHINE_NAME = "siboot"
 CERTS_FULL = 7460           # submitDevelopmentCSR's code when the team has no room for a certificate
@@ -27,6 +27,11 @@ class PortalError(Exception):
 
     def __str__(self):
         return self.message if self.code == 0 else "%s (Apple code %d)" % (self.message, self.code)
+
+
+class SignInRequired(PortalError):
+    def __init__(self):
+        super().__init__("Apple تحتاج إعادة تسجيل الدخول لنفس حساب التوقيع", SESSION_EXPIRED)
 
 
 class DevCert:
@@ -145,19 +150,49 @@ class CertSummary:
 
 
 class Portal:
-    def __init__(self, gs, account):
+    def __init__(self, gs, account, *, persist=True):
         self.gs, self.account = gs, account
+        self.persist = persist
 
-    def _headers(self, token=None):
-        try:
-            a = self.gs.portal_headers()
-        except Exception as e:
-            raise PortalError(str(e)) from e
-        h = self.gs.base_headers(False)
-        h.update(dict(a.pairs()))
-        h["X-Apple-GS-Token"] = self.account.xcode_token if token is None else token
-        h["X-Apple-I-Identity-Id"] = self.account.adsid
-        return h
+    def _headers(self, rejected=None):
+        # The certificate, device and App ID requests share this lock.
+        # Prepare headers and a token from the same route before posting.
+        with self.account.token_lock:
+            if not self.account.xcode_token:
+                raise SignInRequired()
+            try:
+                identity = self.gs.portal_headers()
+            except (http.HttpError, RuntimeError) as error:
+                raise PortalError(str(error)) from error
+            changed = getattr(self.gs, "portal_route_changed", False) is True
+            if changed or self.account.xcode_token == rejected:
+                try:
+                    gsa.app_token(self.gs, self.account)
+                    if (not self.account.xcode_token or self.account.xcode_token == rejected
+                            or not self.account.token_fresh()):
+                        raise gsa.Other("No fresh token")
+                except gsa.Stop as error:
+                    # Respect throttling and account locks.
+                    raise PortalError(str(error)) from error
+                except (gsa.LoginError, http.HttpError, RuntimeError) as error:
+                    cause = error
+                    while cause is not None:
+                        if isinstance(cause, (anisette.Unavailable, http.HttpError, gsa.ServiceRefused)):
+                            raise PortalError("تعذّر الاتصال بخدمة التوقيع أثناء تجديد الجلسة") from error
+                        cause = cause.__cause__
+                    self._invalidate_token()
+                    log("portal: token renewal needs sign-in (%s)" % type(error).__name__)
+                    raise SignInRequired() from error
+                saved = self._save_account()
+                if changed:
+                    self.gs.portal_route_changed = False
+                    if saved:
+                        gsa._save_route(self.gs.anisette.server, self.gs.claim)
+            headers = self.gs.base_headers(False)
+            headers.update(dict(identity.pairs()))
+            headers["X-Apple-GS-Token"] = self.account.xcode_token
+            headers["X-Apple-I-Identity-Id"] = self.account.adsid
+            return headers
 
     def call(self, endpoint, team=None, body=None):
         platform = "" if endpoint == "listTeams" else "ios/"
@@ -169,56 +204,41 @@ class Portal:
         if team:
             body["teamId"] = team
         data = plistlib.dumps(body, fmt=plistlib.FMT_XML)
-        token = self.account.xcode_token
-        if not token:
-            raise PortalError("جلسة التوقيع تحتاج تسجيل الدخول", SESSION_EXPIRED)
+        headers = self._headers()
         try:
-            return self._post(endpoint, url, data, token)
+            return self._post(endpoint, url, data, headers)
         except PortalError as error:
             if error.code != SESSION_EXPIRED:
                 raise
-        token = self._renew_rejected_token(token)
+        headers = self._headers(rejected=headers.get("X-Apple-GS-Token"))
         try:
-            return self._post(endpoint, url, data, token)
+            return self._post(endpoint, url, data, headers)
         except PortalError as error:
-            if error.code == SESSION_EXPIRED:
-                with self.account.token_lock:
-                    if self.account.xcode_token == token:
-                        self._invalidate_token()
-            raise
+            if error.code != SESSION_EXPIRED:
+                raise
+            with self.account.token_lock:
+                if self.account.xcode_token == headers.get("X-Apple-GS-Token"):
+                    self._invalidate_token()
+            raise SignInRequired() from error
 
     def _save_account(self):
+        if not self.persist:
+            return False
         try:
             self.account.save()
         except OSError as error:
             log("portal: couldn't save signing session (%s)" % type(error).__name__)
+            return False
+        return True
 
     def _invalidate_token(self):
         self.account.xcode_token = ""
         self.account.xcode_expiry_ms = 0
         self._save_account()
 
-    def _renew_rejected_token(self, rejected):
-        # Signing requests run in parallel and share the same account.
-        with self.account.token_lock:
-            if not self.account.xcode_token:
-                raise PortalError("جلسة التوقيع تحتاج تسجيل الدخول", SESSION_EXPIRED)
-            if self.account.xcode_token == rejected:
-                try:
-                    gsa.app_token(self.gs, self.account)
-                    if (not self.account.xcode_token or self.account.xcode_token == rejected
-                            or not self.account.token_fresh()):
-                        raise gsa.Other("Apple did not return a fresh signing token")
-                except (gsa.LoginError, RuntimeError, http.HttpError) as error:
-                    self._invalidate_token()
-                    log("portal: token renewal failed (%s)" % type(error).__name__)
-                    raise PortalError("تعذّر تجديد جلسة التوقيع", SESSION_EXPIRED) from error
-                self._save_account()
-            return self.account.xcode_token
-
-    def _post(self, endpoint, url, data, token):
+    def _post(self, endpoint, url, data, headers):
         try:
-            r = self.gs.http.post(url, headers=self._headers(token), body=data)
+            r = self.gs.http.post(url, headers=headers, body=data)
             text = r.read()
         except http.HttpError as e:
             raise PortalError("developer services: %s" % e) from e

@@ -44,7 +44,7 @@ import shlex
 import time
 
 from siboot import app as app_mod, install
-from siboot.apple import gsa
+from siboot.apple import gsa, portal
 from siboot.device import services, session as session_mod
 from siboot.log import line as log
 from siboot.pairing import flow
@@ -114,7 +114,7 @@ class RenewApp(app_mod.App):
                 pair = gsa.resume()
             except Exception as e:
                 log("renew: the saved sign-in didn't resume (%s)" % e)
-                self._apple_error = _Throttled() if "limiting" in str(e) else _Dead()
+                self._apple_error = _Throttled() if isinstance(e, gsa.Stop) or "limiting" in str(e) else _Dead()
                 raise self._apple_error
             self.minted = pair[1].xcode_expiry_ms != saved.xcode_expiry_ms
             self.apple_pair = pair
@@ -354,7 +354,7 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None):
         if entries and not sync_only:
             try:
                 app.refresh(report=report)
-            except _Dead:
+            except (_Dead, portal.SignInRequired):
                 say(DEAD_LINE)
                 return 1
             except _Throttled:
@@ -389,7 +389,7 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None):
                 sh = install.Shared(cert, [])
             else:
                 sh = install.shared(ctx)
-        except _Dead:
+        except (_Dead, portal.SignInRequired):
             say(DEAD_LINE)
             return 1
         except _Throttled:
