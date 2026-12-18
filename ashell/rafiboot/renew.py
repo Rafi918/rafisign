@@ -60,7 +60,7 @@ NO_SEED_LINE = "تنبيه: ما انزرعت بذرة دخول جديدة ها�
 NOTHING_LINE = "ما لقينا تطبيقات تتجدد على هذا الآيفون"
 EMPTY_REGISTRY_LINE = "ما عندنا تطبيقات مسجلة بسجل rafiboot — نفحص الباقي على الآيفون"
 SCAN_WARNING_LINE = "تحذير: ما كدرنا نفحص بقية التطبيقات على الآيفون هالمرة"
-SEED_OK_LINE = "وحدّثنا تسجيل دخول رافي ساين من الداخل"
+SEED_OK_LINE = "أرسلنا ملف الدخول إلى RafiSign — افتح SideStore للتأكد من استيراده"
 SEED_WARNING_LINE = "تحذير: التجديد نجح، بس ما كدرنا نحدّث تسجيل دخول رافي ساين من الداخل هالمرة"
 SEED_SKIPPED_LINE = "رافي ساين نفسه ما تجدد هالمرة، فما حدّثنا تسجيل دخوله من الداخل"
 
@@ -241,11 +241,55 @@ def _seed(app, session, apple, team, sh, results, say):
     return True
 
 
-def renew(say, style, red, outcome=None, sync_only=False):
+def _repair_id(name, session, ctx, sh, say):
+    """Opt-in only. Never guess a bundle ID or switch signing certificates."""
+    from siboot.apple import portal
+    import time
+    apps = [e for e in services.installed_apps(session)
+            if app_mod.display_name(e).casefold() == name.casefold()]
+    if len(apps) != 1:
+        say("ما لقينا تطبيق واحد بهذا الاسم بالضبط")
+        return 1
+    entry = apps[0]
+    bid = _text(entry, "CFBundleIdentifier")
+    old = [bundle.profile_plist(blob) for blob in services.profiles(session)]
+    if (not bid or "*" in bid or entry.get("ProfileValidated") is not True
+            or not _same_certificate(entry, old, ctx.team, sh)):
+        say("ما تأكدنا من الفريق والشهادة، ما غيّرنا شي")
+        return 1
+    team = ctx.team.id
+    ids = ctx.portal.app_ids(team)
+    app = next((a for a in ids if a.identifier == bid), None)
+    if app is None:
+        if ctx.team.free and len(ids) >= portal.FREE_APP_IDS:
+            say("وصلت حد معرّفات Apple الأسبوعي، انتظر توفر معرّف")
+            return 1
+        try:
+            app = ctx.portal.add_app_id(team, bid, app_mod.display_name(entry))
+        except portal.PortalError as error:
+            say("Apple رفضت تسجيل المعرّف (رمز %s)" % error.code)
+            return 1
+        if app.identifier != bid:
+            say("المعرّف المستلم مختلف، توقفنا")
+            return 1
+        say("سجّلنا نفس معرّف التطبيق عند Apple")
+    raw = ctx.portal.profile(team, app)
+    profile = bundle.profile_plist(raw)
+    expires = install._unix(profile.get("ExpirationDate"))
+    if not _same_certificate(entry, [profile], ctx.team, sh) or expires <= time.time():
+        say("ملف التوقيع الجديد غير مطابق أو منتهي، ما ثبّتناه")
+        return 1
+    services.install_profile(session, raw)
+    say("✓ تجدد %s — صالح لين %s" % (name, install.date(expires)))
+    return 0
+
+
+def renew(say, style, red, outcome=None, sync_only=False, repair=None):
     """`rafiboot renew`: every registered app, every other app signed
     with the same certificate, a fresh seed for RafiSign, one Arabic
     line per app and a summary. The exit code: 0 when everything
     that could renew did, 1 on incomplete renewal or synchronization."""
+    sync_only = sync_only or bool(repair)
     if flow.load_record() is None:
         say(NO_PAIRING_LINE)
         return 1
@@ -355,6 +399,8 @@ def renew(say, style, red, outcome=None, sync_only=False):
             summary()
             return 1
 
+        if repair:
+            return _repair_id(repair, session, ctx, sh, say)
         if sync_only:
             return 0 if _seed(app, session, apple, team, sh, [], say) else 1
         scanned = _unregistered(session, ctx, sh, team, {e.bundle_id for e in entries}, report)

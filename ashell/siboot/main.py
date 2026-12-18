@@ -32,6 +32,7 @@ USAGE = """rafiboot          open rafiboot
 rafiboot update   update rafiboot
 rafiboot renew    renew the apps (no page)
 rafiboot fix-all  repair everything, one command
+rafiboot repair-id NAME  استعادة معرّف تطبيق واحد وتجديد ملفه
 rafiboot status   حالة الحساب والتطبيقات وآخر تجديد
 rafiboot doctor   فحص محلي والاتصال بدون تجديد
 rafiboot sync     إرسال الجلسة إلى SideStore بدون تجديد التطبيقات
@@ -299,7 +300,8 @@ def main(argv, restarted=False, kept=None):
     if command in ("--version", "-V"):
         say("rafiboot %s" % VERSION)
         return 0
-    if command in ("-h", "--help", "help") or (command not in (None, "update", "renew", "fix-all", "log", "sync", "rollback", "status", "doctor")) or len(argv) > 1:
+    repair = command == "repair-id" and len(argv) == 2 and argv[1].strip()
+    if not repair and (command in ("-h", "--help", "help") or (command not in (None, "update", "renew", "fix-all", "log", "sync", "rollback", "status", "doctor")) or len(argv) > 1):
         say(USAGE)
         return 0 if command in ("-h", "--help", "help") else 2
     if command == "log":
@@ -319,7 +321,7 @@ def main(argv, restarted=False, kept=None):
             show_page(there.url())
             return 1
         return maintenance.run(command, fix_all, say)
-    if command in ("renew", "sync", "rollback"):
+    if repair or command in ("renew", "sync", "rollback"):
         if there:
             # The page holds the device and the sign-in; renewing
             # beside it would race both. Close it first (its page is
@@ -329,6 +331,9 @@ def main(argv, restarted=False, kept=None):
             say(style(BOLD, "وبعدين جدّد."))
             show_page(there.url())
             return 1
+        if repair:
+            from rafiboot import renew as engine
+            return maintenance.run(command, lambda report: engine.renew(report, style, RED, repair=repair), say)
         return maintenance.run(command, lambda report: renew(report, command == "sync"), say)
     if command == "update":
         if there:

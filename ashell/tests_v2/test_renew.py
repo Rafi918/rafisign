@@ -186,6 +186,26 @@ class Renew(unittest.TestCase):
         self.assertEqual(renew_mod.renew(self.say, self.style, "", sync_only=True), 1)
         self.assertEqual(len(self.seeds), 1)
 
+    def test_repair_one_missing_id(self):
+        ids = self.fake.app_ids(TEAM)
+        self.fake.app_ids = lambda team: [ids[0]]
+        calls = []
+        def add(team, bid, name):
+            calls.append((team, bid, name))
+            return ids[1]
+        self.fake.add_app_id = add
+        for name in ("Other", "Missing"):
+            self.assertEqual(main_mod.main(["repair-id", name]), 1)
+        self.assertEqual(main_mod.main(["repair-id", "Guest"]), 0, self.lines)
+        self.assertEqual(calls, [(TEAM, GUEST_BID, "Guest")])
+        self.assertEqual(len(self.installed_profiles), 1)
+        self.assertFalse(self.seeds)
+
+    def test_repair_rejects_wrong_profile(self):
+        self.fake.profile = lambda team, app: profile_blob(OTHER_BID, self.cert.der)
+        self.assertEqual(main_mod.main(["repair-id", "Guest"]), 1)
+        self.assertFalse(self.installed_profiles)
+
     def test_no_second_mint_when_resume_just_minted(self):
         def resume():
             self.resume_calls += 1

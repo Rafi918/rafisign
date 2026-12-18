@@ -46,7 +46,7 @@ def run(command, action, say):
             except (OSError, RuntimeError) as exc:
                 say(redact(str(exc)))
                 return 1
-        if command not in ("renew", "sync"):
+        if command not in ("renew", "sync", "repair-id"):
             return action()
         lines = [time.strftime("%Y-%m-%d %H:%M:%S") + " " + command]
 
