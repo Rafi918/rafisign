@@ -55,6 +55,10 @@ class InstallError(Exception):
     pass
 
 
+class RefreshNeedsSigning(InstallError):
+    """The installed app needs a new signature or its App ID restored."""
+
+
 def special_of(main, bundles):
     if main.id == "com.rileytestut.AltStore":
         return ALTSTORE
@@ -421,19 +425,26 @@ def refresh_profile(ctx, session, sh, entry):
     ID, which misagent installs; nothing is signed or uploaded. The profile's
     expiry; InstallError says why it needs signing again."""
     if entry.cert_serial != sh.cert.serial:
-        raise InstallError("it's signed with another certificate")
+        raise RefreshNeedsSigning("it's signed with another certificate")
     app_id = next((a for a in sh.app_ids if a.identifier == entry.bundle_id), None)
     if app_id is None:
-        raise InstallError("its App ID expired")
+        raise RefreshNeedsSigning("معرّف التطبيق غايب من حساب Apple")
     try:
         profile = ctx.portal.profile(ctx.team.id, app_id)
     except portal_mod.PortalError as e:
         raise InstallError(str(e))
     p = bundle.profile_plist(profile)
+    entitlements = p.get("Entitlements")
+    if (not isinstance(entitlements, dict) or
+            entitlements.get("application-identifier") != "%s.%s" % (ctx.team.id, entry.bundle_id)):
+        raise InstallError("ملف التجديد ما يطابق معرّف التطبيق والفريق")
+    expires = _unix(p.get("ExpirationDate"))
+    if expires <= time.time():
+        raise InstallError("ملف التجديد المستلم منتهي")
     if not any(c == sh.cert.der for c in p.get("DeveloperCertificates") or []):
         raise InstallError("the new profile doesn't list its certificate")
     try:
         services.install_profile(session, profile)
     except services.ServiceError as e:
         raise InstallError(str(e))
-    return _unix(p.get("ExpirationDate"))
+    return expires

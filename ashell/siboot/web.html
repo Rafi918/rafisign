@@ -1413,7 +1413,7 @@ function appsBody() {
         h('div', {class: 'meta'}, h('span', {class: e.tone}, e.text), a.by_siboot ? ' · siboot' : '')),
       a.refreshable && secondary('Refresh', () => act('refresh', {bundle_id: a.bundle_id}), {small: true, disabled: busy()}),
       secondary('Delete', () => localPopup({title: 'Delete ' + a.name + '?', ok: 'Delete', danger: true,
-        message: 'Its data is deleted too.', onok: () => act('delete_app', {bundle_id: a.bundle_id})}),
+        message: 'تنحذف بيانات هذا التطبيق من الجهاز وتنفتح خانته. معرّف Apple الأسبوعي يبقى لحد ما تنتهي صلاحيته.', onok: () => act('delete_app', {bundle_id: a.bundle_id})}),
         {small: true, danger: true, disabled: busy()}));
   };
   return [

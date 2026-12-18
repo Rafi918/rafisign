@@ -35,6 +35,7 @@ from helpers import identity, scratch  # noqa: E402
 
 from siboot import app as app_mod, catalog, handoff, install, state  # noqa: E402
 from siboot.apple import gsa, portal  # noqa: E402
+from siboot.device import services
 from siboot.pairing import identity as pairing_identity  # noqa: E402
 from rafiboot import handover, payload  # noqa: E402
 
@@ -190,6 +191,7 @@ class SeedAfterInstall(unittest.TestCase):
         patch(app_mod.session_mod, "route", lambda: None)
         patch(app_mod.flow, "load_record", lambda: self.rec)
         patch(app_mod.App, "device", lambda a: self._open_device(a))
+        patch(services, "installed_apps", lambda session: [])
         patch(app_mod.App, "apple", lambda a: (self.gs, self.account))
         patch(app_mod.App, "team", lambda a, apple: self.team)
         patch(catalog, "download", lambda build, channel, release, dest, progress: self.ipa)
@@ -266,7 +268,7 @@ SEAM_FILES = {  # package-relative names of the files the seams touch (apply_sea
     # batch251-spec.md W8): web.py joins the seams for exactly two new
     # page actions, cards_on / cards_reset — web.html is already a seam
     # and its Settings buttons are dead letters without their dispatch.
-    "web.py", "log.py", "apple/gsa.py",
+    "web.py", "log.py", "apple/gsa.py", "install.py",
 }
 
 

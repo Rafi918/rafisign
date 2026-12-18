@@ -105,7 +105,9 @@ class AutoRepair(unittest.TestCase):
         patch(app_mod, "time", shim)
 
         patch(app_mod.session_mod, "route", lambda: None)
+        from siboot.device import services
         patch(app_mod.App, "device", lambda a: self._device(a))
+        patch(services, "installed_apps", lambda session: [])
         patch(app_mod.App, "pair_now", lambda a: self._pair_now(a))
         patch(app_mod.App, "apple", lambda a: (self.gs, self.account))
         patch(app_mod.App, "team", lambda a, apple: self.team)

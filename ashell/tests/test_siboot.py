@@ -688,6 +688,7 @@ class Run(unittest.TestCase):
         patch(app_mod.session_mod, "route", lambda: None)
         patch(app_mod.flow, "load_record", lambda: self.rec)
         patch(app_mod.App, "device", lambda a: Session())
+        patch(services, "installed_apps", lambda session: [])
         patch(app_mod.App, "apple", lambda a: (None, None))
         patch(app_mod.App, "team", lambda a, apple: portal.Team("TEAM123456", "Test", "", True))
         patch(app_mod.App, "sign_in_handoff", lambda a, apple, team, cert: None)
@@ -736,6 +737,47 @@ class Run(unittest.TestCase):
         self.assertEqual([(e.bundle_id, e.build, e.ipa, e.cert_serial) for e in kept],
                          [("com.SideStore.SideStore.TEAM123456", "sidestore", self.ipa, "SERIAL")])
         self.assertFalse(siboot.busy())
+
+    def test_invalid_upload_preserves_selected_ipa(self):
+        path = os.path.join(scratch("upload"), "invalid.part")
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("not-an-app.txt", "x")
+        app = app_mod.App()
+        before = app.set_custom(self.ipa)
+        with self.assertRaises(bundle.BundleError):
+            app.set_custom(path, self.ipa)
+        self.assertEqual(bundle.peek(self.ipa).id, before["bundle_id"])
+        self.assertEqual(app.snapshot()["custom"], before)
+
+    def test_install_slot_allows_update_and_rejects_new_app(self):
+        team = portal.Team("TEAM123456", "Test", "", True)
+        ids = ["com.SideStore.SideStore.TEAM123456", "com.example.one.TEAM123456",
+               "com.example.two.TEAM123456"]
+        self.patch(services, "installed_apps", lambda session: [
+            {"CFBundleIdentifier": bid, "ProfileValidated": True,
+             "Entitlements": {"get-task-allow": True, "application-identifier": team.id + "." + bid}}
+            for bid in ids])
+        app = app_mod.App()
+        app.check_install_slot(Session(), team, self.ipa)
+        new_ipa = os.path.join(scratch("slot"), "new.ipa")
+        with open(new_ipa, "wb") as file:
+            file.write(ipa_bytes("com.example.new"))
+        with self.assertRaisesRegex(app_mod.Failure, "٣"):
+            app.check_install_slot(Session(), team, new_ipa)
+        ids.pop()
+        app.check_install_slot(Session(), team, new_ipa)
+
+    def test_pairing_handover_failure_keeps_installed_app_in_registry(self):
+        def fail(*args):
+            raise OSError("the device disconnected")
+        self.patch(handoff, "hand_over", fail)
+        app = app_mod.App()
+        app.choose_build(catalog.SIDESTORE, catalog.STABLE)
+        app.start_install()
+        self.wait(app, lambda s: not s["run"]["running"], "the run's end")
+        self.assertEqual(app.snapshot()["run"]["error"], "")
+        self.assertTrue(app.snapshot()["run"]["done"]["notes"])
+        self.assertIn("com.SideStore.SideStore.TEAM123456", [entry.bundle_id for entry in install.installed()])
 
     def test_where_github_is_blocked_the_ipa_comes_first(self):
         routes = iter([app_mod.session_mod.NO_VPN, None])
@@ -910,6 +952,49 @@ class Tools(unittest.TestCase):
         self.assertEqual(sorted(apps), ["com.example.quick.TEAM123456", "com.example.slow.TEAM123456"])
         self.assertEqual(apps["com.example.quick.TEAM123456"]["expires"], 1893553445)
         self.assertTrue(apps["com.example.quick.TEAM123456"]["by_siboot"])
+
+    def test_device_listing_failure_preserves_registry_and_never_reinstalls(self):
+        def fail(session):
+            raise services.ServiceError("offline")
+        self.patch(services, "installed_apps", fail)
+        before = [entry.bundle_id for entry in install.installed()]
+        with self.assertRaises(app_mod.Failure):
+            app_mod.App().refresh()
+        self.assertEqual([entry.bundle_id for entry in install.installed()], before)
+        self.assertFalse(self.signed)
+
+    def test_deleted_apps_are_pruned_before_sign_in(self):
+        self.on_device.clear()
+        def fail(app):
+            self.fail("refresh prompted for sign-in with no apps to refresh")
+        self.patch(app_mod.App, "apple", fail)
+        app_mod.App().refresh()
+        self.assertEqual(install.installed(), [])
+        self.assertFalse(self.signed)
+
+    def test_delete_only_removes_selected_app_and_retains_source_ipa(self):
+        slow = install.installed()[1]
+        def uninstall(session, bid):
+            self.on_device.remove(bid)
+        self.patch(services, "uninstall", uninstall)
+        app = app_mod.App()
+        app.delete_app(slow.bundle_id)
+        self.assertNotIn(slow.bundle_id, [entry.bundle_id for entry in install.installed()])
+        self.assertTrue(os.path.isfile(slow.ipa))
+        self.assertEqual(len(app.snapshot()["apps"]), 1)
+        with self.assertRaises(app_mod.Failure):
+            app.delete_app("me.dev-rafi.rafisign.TEAM123456")
+        with self.assertRaises(app_mod.Failure):
+            app.delete_app("com.apple.store")
+
+    def test_transient_profile_install_error_does_not_reinstall(self):
+        def fail(*args):
+            raise services.ServiceError("tunnel disconnected")
+        self.patch(services, "install_profile", fail)
+        app = app_mod.App()
+        t = self.task(app, "apps", lambda a: a.refresh("com.example.quick.TEAM123456"))
+        self.assertIn("tunnel disconnected", t["error"])
+        self.assertFalse(self.signed)
 
     def test_one_app_without_its_ipa(self):
         os.remove(install.installed()[1].ipa)

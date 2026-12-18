@@ -295,12 +295,13 @@ class Handler(BaseHTTPRequestHandler):
         if failure:
             os.remove(part)
             return {"ok": False, "message": failure}
-        os.replace(part, dest)
         try:
-            return {"ok": True, "custom": app.set_custom(dest)}
+            return {"ok": True, "custom": app.set_custom(part, dest)}
         except Exception as e:
-            os.remove(dest)
             return {"ok": False, "message": str(e)}
+        finally:
+            if os.path.isfile(part):
+                os.remove(part)
 
 
 class Web:

@@ -346,7 +346,7 @@ def main(argv, restarted=False, kept=None):
         say(style(BOLD, "rafiboot is running already."))
         show_page(there.url())
         return 0
-    return serve(running, restarted, {} if kept is None else kept)
+    return maintenance.run("serve", lambda: serve(running, restarted, {} if kept is None else kept), say)
 
 
 def update():

@@ -40,6 +40,9 @@ ask is declined and reported instead. And a-Shell must be in front
 while it runs, as with everything: iOS stops it in the background.
 """
 
+import shlex
+import time
+
 from siboot import app as app_mod, install
 from siboot.apple import gsa
 from siboot.device import services, session as session_mod
@@ -176,6 +179,8 @@ def _unregistered(session, ctx, sh, team, registered, report):
         synthetic = install.Installed(bundle_id=bid, name=name, team=team.id, cert_serial=sh.cert.serial)
         try:
             report(name, bid, True, install.refresh_profile(ctx, session, sh, synthetic))
+        except install.RefreshNeedsSigning as error:
+            report(name, bid, False, "%s. جرّب rafiboot repair-id %s" % (error, shlex.quote(name)))
         except Exception as e:
             report(name, bid, False, str(e))
     return True
@@ -244,7 +249,6 @@ def _seed(app, session, apple, team, sh, results, say):
 def _repair_id(name, session, ctx, sh, say):
     """Opt-in only. Never guess a bundle ID or switch signing certificates."""
     from siboot.apple import portal
-    import time
     apps = [e for e in services.installed_apps(session)
             if app_mod.display_name(e).casefold() == name.casefold()]
     if len(apps) != 1:
@@ -296,7 +300,6 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None):
     why = session_mod.route()
     if why:
         # Only retry the local route while the Shortcut VPN comes up.
-        import time
         time.sleep(2)
         why = session_mod.route()
     if why == session_mod.NO_VPN:
@@ -334,7 +337,13 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None):
 
     try:
         try:
-            session = app.device()
+            try:
+                session = app.device()
+            except session_mod.NoRoute:
+                # The Shortcut can start before the tunnel accepts requests.
+                time.sleep(2)
+                app.drop_session()
+                session = app.device()
         except Exception as e:
             log("renew: no device session (%s)" % app_mod.words(e))
             say(NO_ROUTE_LINE)

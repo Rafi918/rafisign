@@ -920,7 +920,7 @@ class App:
 
         threading.Thread(target=load, daemon=True, name="versions").start()
 
-    def set_custom(self, path):
+    def set_custom(self, path, destination=None):
         """Keeps an IPA the page sent (downloads/Custom.ipa) as Custom."""
         peek = bundle.peek(path)
         names = bundle.names(path)
@@ -929,6 +929,9 @@ class App:
         custom = {"path": path, "name": peek.name, "bundle_id": peek.id, "version": peek.version,
                   "size": os.path.getsize(path), "recognized": catalog.recognize(peek.id, sidestore_inside)}
         with self.lock:
+            if destination is not None:
+                os.replace(path, destination)
+                custom["path"] = destination
             self.i["custom"] = custom
             self.i["choice"] = {"build": catalog.CUSTOM, "channel": catalog.STABLE, "version": None}
         return custom
@@ -948,8 +951,11 @@ class App:
         if not catalog.is_zip(part):
             os.remove(part)
             raise Failure("That link isn't an IPA.")
-        os.replace(part, dest)
-        return self.set_custom(dest)
+        try:
+            return self.set_custom(part, dest)
+        finally:
+            if os.path.isfile(part):
+                os.remove(part)
 
     def custom_from_link(self, url):
         if not url.startswith(("https://", "http://")):
@@ -975,8 +981,11 @@ class App:
             with self.lock:
                 if self.i["custom"] and self.i["custom"]["path"] == src:
                     self.i["custom"]["path"] = dest
-        catalog.keep_info(dest, {"build": catalog.CUSTOM, "channel": catalog.STABLE, "version": prepared.version,
-                                 "key": "", "size": os.path.getsize(dest), "sha256": "", "name": prepared.name})
+        try:
+            catalog.keep_info(dest, {"build": catalog.CUSTOM, "channel": catalog.STABLE, "version": prepared.version,
+                                     "key": "", "size": os.path.getsize(dest), "sha256": "", "name": prepared.name})
+        except OSError as error:
+            log("install: could not save IPA metadata (%s)" % type(error).__name__)
         return dest
 
     def set_step(self, key, st):
@@ -1078,6 +1087,30 @@ class App:
         path = catalog.download(build, c["channel"], release, dest, lambda done, total: self.progress(
             "Downloading %s · %d of %d MB" % (name, done // 1000000, total // 1000000), done * 100 // max(total, 1)))
         return path, release
+
+    def check_install_slot(self, session, team, ipa):
+        if not team.free:
+            return
+        try:
+            apps = services.installed_apps(session)
+        except (OSError, services.ServiceError) as error:
+            log("install: skip slot preflight (%s)" % type(error).__name__)
+            return
+        ids = {_text(app, "CFBundleIdentifier") for app in apps}
+        signed = set()
+        for app in apps:
+            bid = _text(app, "CFBundleIdentifier")
+            entitlements = app.get("Entitlements")
+            if (bid and app.get("ProfileValidated") is True and isinstance(entitlements, dict)
+                    and entitlements.get("get-task-allow") is True
+                    and entitlements.get("application-identifier") == "%s.%s" % (team.id, bid)):
+                signed.add(bid)
+        if len(signed) >= 3:
+            target = install.new_identifier(bundle.peek(ipa).id, team.id)
+            if target in ids:
+                return  # An in-place update does not need another slot.
+            raise Failure("الحساب المجاني عنده ٣ تطبيقات مثبتة. من Tools › Sideloaded apps "
+                          "احذف التطبيق اللي تريد تستبدله، وبعدها جرّب التثبيت من جديد.")
 
     def install_run(self, c, custom):
         build = c["build"]
@@ -1238,6 +1271,12 @@ class App:
             ipa, release = self.get_build(build, c, ios)
         self.set_step("download", DONE)
 
+        # Check the device before asking Apple for another App ID.
+        try:
+            self.check_install_slot(session, team, ipa)
+        except bundle.BundleError as error:
+            raise sign_failure(error)
+
         # 6 · Sign the app.
         self.explain("sign", name=catalog.SHORT[build])
         self.set_step("sign", ACTIVE)
@@ -1276,6 +1315,19 @@ class App:
             raise Failure(str(e))
         self.set_step("install", DONE)
 
+        if build == catalog.CUSTOM:
+            try:
+                ipa = self.keep_custom(prepared) or ipa
+            except OSError as error:
+                log("install: could not save IPA metadata (%s)" % type(error).__name__)
+        first = all(e.team != team.id for e in install.installed())
+        install.remember(install.Installed(
+            bundle_id=prepared.bundle_id, original_id=prepared.original_id, name=prepared.name,
+            version=prepared.version, build=prepared.build or "", channel=c["channel"], ipa=ipa, team=team.id,
+            cert_serial=prepared.cert_serial, expires=prepared.expires, installed_at=install.now()))
+        with self.lock:
+            self.i["apps"] = self.i["targets"] = self.i["jit_apps"] = None
+
         # 8 · Finish setup.
         self.explain("finish", name=catalog.SHORT[build])
         self.set_step("finish", ACTIVE)
@@ -1290,20 +1342,8 @@ class App:
                 notes += handoff.hand_over(session, prepared.build, prepared.bundle_id, record, signed,
                                            sign_in).notes
             except Exception as e:
-                if prepared.build in (catalog.SIDESTORE, catalog.LIVECONTAINER) and not getattr(
-                        self, "update_run", False):
-                    raise Failure("%s is installed, but couldn't be given the pairing file (%s). Write it from "
-                                  "Tools › Pairing." % (prepared.name, e))
-                # RafiBoot 2.5, on an update run (rafiboot.appupdate sets
-                # update_run): the app IS installed — an update run's
-                # container already holds the pairing and the seed, and
-                # install-over preserves both — so a handover miss here
-                # is a note, never the run reported as failed over a
-                # success. The page's own runs keep the Failure above.
-                if prepared.build in (catalog.SIDESTORE, catalog.LIVECONTAINER):
-                    log("install: update run: %s is installed; the pairing handover didn't complete (%s)"
-                        % (prepared.name, e))
-                notes.append("Couldn't give %s the pairing file (%s)." % (prepared.name, e))
+                log("install: pairing handover failed after installation (%s)" % type(e).__name__)
+                notes.append("%s is installed. To retry the pairing handover, open Tools › Pairing." % prepared.name)
         # RafiBoot 2.0's one addition to this step: RafiSign's single-sign-in
         # seed (rafiboot.handover, format v1), written with the install it
         # belongs to. A miss doesn't fail the install: RafiSign then asks
@@ -1319,15 +1359,6 @@ class App:
             except Exception as e:
                 log("install: RafiSign's sign-in seed wasn't written (%s)" % e)
                 notes.append("RafiSign is installed. Sign in once when you first open it.")
-        if build == catalog.CUSTOM:
-            ipa = self.keep_custom(prepared)
-        first = all(e.team != team.id for e in install.installed())
-        install.remember(install.Installed(
-            bundle_id=prepared.bundle_id, original_id=prepared.original_id, name=prepared.name,
-            version=prepared.version, build=prepared.build or "", channel=c["channel"], ipa=ipa, team=team.id,
-            cert_serial=prepared.cert_serial, expires=prepared.expires, installed_at=install.now()))
-        with self.lock:
-            self.i["apps"] = self.i["targets"] = self.i["jit_apps"] = None
         self.set_step("finish", DONE)
         if release is not None:
             log("install: %s %s installed as %s" % (catalog.NAMES[build], release.version, prepared.bundle_id))
@@ -1398,32 +1429,42 @@ class App:
         if not entries:
             raise Failure("siboot didn't install this app, so it has no IPA to sign it again from.")
         session = self.device_for_tool()
+        try:
+            on_device = {_text(a, "CFBundleIdentifier") for a in services.installed_apps(session)}
+        except Exception as error:
+            raise Failure("تعذر قراءة قائمة التطبيقات. سجلات التثبيت محفوظة، جرّب بعد ما يتصل LocalDevVPN.") from error
+        gone = [entry for entry in entries if entry.bundle_id not in on_device]
+        if gone:
+            gone_ids = {entry.bundle_id for entry in gone}
+            install.save([entry for entry in install.installed() if entry.bundle_id not in gone_ids])
+            for entry in gone:
+                if report is not None:
+                    report(entry.name, entry.bundle_id, None, "gone")
+        entries = [entry for entry in entries if entry.bundle_id in on_device]
+        if not entries:
+            self.load_apps()
+            return "Refreshed nothing."
         apple = self.apple()
         team = self.team(apple)
         ctx = self.context(apple, team)
         sh = install.shared(ctx)
-        try:
-            on_device = [_text(a, "CFBundleIdentifier") for a in services.installed_apps(session)]
-        except Exception:
-            on_device = []
         done, failed = [], []
         record = flow.load_record()
         for entry in entries:
-            if on_device and entry.bundle_id not in on_device:
-                log("refresh: %s is gone from the iPhone; forgetting it" % entry.bundle_id)
-                install.save([e for e in install.installed() if e.bundle_id != entry.bundle_id])
-                if report is not None:
-                    report(entry.name, entry.bundle_id, None, "gone")
-                continue
             self.status("Refreshing %s" % entry.name)
             try:
+                if entry.team and entry.team != team.id:
+                    raise Failure("التطبيق مرتبط بفريق توقيع ثاني.")
                 try:
                     expires = install.refresh_profile(ctx, session, sh, entry)
-                except install.InstallError as why:
+                except install.RefreshNeedsSigning as why:
                     log("refresh: %s needs signing again: %s" % (entry.name, why))
                     if not os.path.isfile(entry.ipa):
                         raise Failure("%s: its IPA is gone; install it again from the Install tab" % entry.name)
                     prepared = install.sign(ctx, sh, entry.ipa, catalog.from_key(entry.build), record)
+                    if prepared.bundle_id != entry.bundle_id:
+                        os.remove(prepared.ipa)
+                        raise Failure("معرّف التوقيع تغيّر، توقف التجديد حتى ما ينثبت تطبيق ثاني.")
                     install.install(session, prepared, lambda stage, pct: self.progress("%s %d%%" % (stage, pct), pct))
                     entry.cert_serial = prepared.cert_serial
                     expires = prepared.expires
@@ -1449,13 +1490,26 @@ class App:
         raise Failure("Refreshed %d of %d. %s" % (len(done), len(done) + len(failed), " ".join(failed)))
 
     def delete_app(self, bundle_id):
+        protected = ("me.dev-rafi.rafisign", "com.kdt.livecontainer")
+        if any(bundle_id == root or bundle_id.startswith(root + ".") for root in protected):
+            raise Failure("حذف RafiSign يشيل بيانات التطبيقات اللي بداخله. إذا تقصد حذفه، استخدم إعدادات iOS.")
         s = self.device_for_tool()
-        self.status("Deleting the app")
-        services.uninstall(s, bundle_id)
+        target = next((a for a in services.installed_apps(s)
+                       if bundle_id and _text(a, "CFBundleIdentifier") == bundle_id), None)
+        if target is not None:
+            if (target.get("ProfileValidated") is not True or
+                    _text(target, "SignerIdentity") == "Apple iPhone OS Application Signing"):
+                raise Failure("الحذف من هالقائمة مخصص للتطبيقات المثبتة بالتوقيع الجانبي.")
+            self.status("Deleting the app")
+            services.uninstall(s, bundle_id)
         install.save([e for e in install.installed() if e.bundle_id != bundle_id])
         with self.lock:
-            self.i["apps"] = None
-        return "Deleted."
+            self.i["apps"] = self.i["targets"] = self.i["jit_apps"] = None
+        try:
+            self.load_apps()
+        except Exception as error:
+            log("apps: refresh after deletion failed (%s)" % type(error).__name__)
+        return "انحذف التطبيق وتحدّث سجله." if target is not None else "التطبيق ممسوح أصلاً. نظّفنا سجله."
 
     def load_certs(self):
         """Tools › Certificates."""
