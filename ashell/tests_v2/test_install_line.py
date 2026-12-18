@@ -200,10 +200,16 @@ class InstallLine(unittest.TestCase):
             self.assertIn("Updated to 9.9.9.", r.stdout, r.stderr)
         finally:
             site.close()
-        self.assertEqual(sorted(os.listdir(app)), ["current", "siboot-%s.zip" % newer_sha[:16]])
+        self.assertCountEqual(os.listdir(app), ["current", "current.sha256", "previous.sha256",
+                              "siboot-%s.zip" % self.sha[:16], "siboot-%s.zip" % newer_sha[:16]])
         r = subprocess.run([sys.executable, command, "--version"], capture_output=True, text=True,
                            env=self.env(home, self.site.url))
         self.assertEqual(r.stdout.strip(), "rafiboot 9.9.9")
+        for arg in ("rollback", "--version"):
+            r = subprocess.run([sys.executable, command, arg], capture_output=True, text=True,
+                               env=self.env(home, self.site.url))
+            self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "rafiboot " + build.version())
 
     def test_rafiboot_runs_from_the_command(self):
         home = tempfile.mkdtemp(prefix="rafiboot-home-")

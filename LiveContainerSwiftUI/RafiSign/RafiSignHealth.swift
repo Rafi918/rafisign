@@ -272,28 +272,6 @@ enum RafiSignHealth {
         return "none"
     }
 
-    /// 2.5.8 (audit-258 F3): the stale-seed guard. An engine update
-    /// (rafiboot update) re-plants `RafiBootHandover.json` — the
-    /// engine's STORED session — into the guest's Documents, and the
-    /// guest's import hook consumes any seed present at its next
-    /// launch, replacing the live keychain session wholesale. That
-    /// is the 2.5.6 incident: a healthy interactive session was
-    /// clobbered by the reimport, the account resolved to
-    /// "Organization", and provisioning broke. The rule: reimport
-    /// only when the existing session is missing or broken. When a
-    /// live session demonstrably exists, the seed has nothing
-    /// legitimate to do, so the host removes it before any guest can
-    /// launch. A fresh install is never touched — no live session
-    /// exists there yet, so the legitimate seed survives to its one
-    /// import. Runs synchronously at launch, ahead of every guest.
-    /// 2.6.8: the service the embedded SideStore ACTUALLY reads.
-    /// SideStoreHooks swizzles appbundleIdentifier to
-    /// com.kdt.livecontainer, and AltStore's KeychainAccess uses
-    /// that as its service — so a session that exists only under
-    /// com.SideStore.SideStore is live for the host and invisible
-    /// to the guest ("You are not signed in", device-proven
-    /// 2026-12-17: 2.6.7's dual-write never ran because this
-    /// guard deleted the seed before any guest launch).
     static let guestKeychainService = "com.kdt.livecontainer"
     static let sessionKeychainKeys = ["appleIDEmailAddress", "appleIDAdsid",
                                       "appleIDXcodeToken", "signingCertificate",
@@ -314,113 +292,13 @@ enum RafiSignHealth {
         return data
     }
 
-    /// Copies every session/certificate item that exists under
-    /// any known service into the guest's own service (and back
-    /// into com.SideStore.SideStore), update-first so a working
-    /// value is never destroyed. Runs on every host launch:
-    /// opening RafiSign alone heals a guest that cannot see its
-    /// session, seed or no seed. Returns true when the guest
-    /// service now holds email + token + certificate.
-    @discardableResult
-    static func migrateSessionToGuestService() -> Bool {
-        let services = ["com.SideStore.SideStore", guestKeychainService]
-            + (Bundle.main.bundleIdentifier.map { [$0] } ?? [])
-        for key in sessionKeychainKeys {
-            var found: (service: String, data: Data)?
-            for service in services {
-                if let data = keychainData(account: key, service: service) {
-                    found = (service, data)
-                    break
-                }
-            }
-            guard let found else {
-                RafiSignLog.line("session-migrate \(key): absent under every service")
-                continue
-            }
-            for service in services where keychainData(account: key, service: service) == nil {
-                let query: [String: Any] = [
-                    kSecClass as String: kSecClassGenericPassword,
-                    kSecAttrService as String: service,
-                    kSecAttrAccount as String: key,
-                    kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
-                ]
-                let changes: [String: Any] = [
-                    kSecValueData as String: found.data,
-                    kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
-                ]
-                var status = SecItemUpdate(query as CFDictionary, changes as CFDictionary)
-                if status == errSecItemNotFound {
-                    var attrs = query
-                    attrs[kSecValueData as String] = found.data
-                    attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-                    attrs[kSecAttrSynchronizable as String] = true
-                    status = SecItemAdd(attrs as CFDictionary, nil)
-                }
-                RafiSignLog.line("session-migrate \(key): \(found.service) -> \(service) status=\(status)")
-            }
-        }
-        let visible = ["appleIDEmailAddress", "appleIDXcodeToken", "signingCertificate"]
-            .allSatisfy { keychainData(account: $0, service: guestKeychainService) != nil }
-        RafiSignLog.line("session-migrate: guestVisible=\(visible) service=\(guestKeychainService)")
-        return visible
-    }
-
-    static func removeStaleHandoverSeedIfNeeded() {
-        // 2.6.8: migrate FIRST, then judge. The seed is removed
-        // ONLY when the session is fully live AND visible to the
-        // guest itself (items under com.kdt.livecontainer).
-        // A host-only-live session keeps the seed: it is the
-        // guest's road back, and deleting it was the exact
-        // 2026-12-17 failure (seed deleted 10:34 + 11:12, guest
-        // still "not signed in", import never ran).
-        let guestVisible = migrateSessionToGuestService()
-        let seedURL = LCPath.docPath.appendingPathComponent("SideStore/Documents/RafiBootHandover.json")
-        guard FileManager.default.fileExists(atPath: seedURL.path) else { return }
-        let live = liveSessionPresent()
-        let removable = live && guestVisible
-        RafiSignLog.line("stale-seed guard: seed present, liveSession=\(live) guestVisible=\(guestVisible) -> \(removable ? "seed removed" : "seed KEPT for guest import")")
-        guard removable else { return }
-        do {
-            try FileManager.default.removeItem(at: seedURL)
-            RafiSignHistory.record(kind: "handover", outcome: "seed-removed-stale",
-                                   detail: "fully live session (items+cert+free team+account); re-planted seed removed before any guest launch (2.6.6)")
-        } catch {
-            RafiSignHistory.record(kind: "handover", outcome: "seed-remove-failed",
-                                   detail: "live session present but the stale seed could not be removed: \(error.localizedDescription)")
-        }
-    }
-
-    /// 2.6.6: THE live-session definition, host side — identical
-    /// to Gate A's in RafiBootHandoverImport.m: session items and
-    /// the signing certificate present in the keychain, an active
-    /// free Team row and an active Account row in the guest
-    /// store. Cached briefly: evaluate() asks on every screen.
     private static var liveCache: (at: Date, value: Bool)?
     static func liveSessionPresent() -> Bool {
         if let liveCache, Date().timeIntervalSince(liveCache.at) < 20 { return liveCache.value }
-        func itemPresent(_ account: String) -> Bool {
-            // 2.6.7: try both services (the guest reads under
-            // com.kdt.livecontainer via the appbundleIdentifier
-            // hook; older imports wrote com.SideStore.SideStore).
-            for service in ["com.SideStore.SideStore", "com.kdt.livecontainer"] {
-            let query: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: service,
-                kSecAttrAccount as String: account,
-                kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
-                kSecReturnData as String: true,
-                kSecMatchLimit as String: kSecMatchLimitOne,
-            ]
-            var result: CFTypeRef?
-            if SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-               let data = result as? Data, !data.isEmpty {
-                RafiSignLog.line("live-session item \(account) hit service=\(service)")
-                return true
-            }
-            }
-            return false
+        // A legacy alias cannot prove that SideStore sees this account.
+        let items = sessionKeychainKeys.allSatisfy {
+            keychainData(account: $0, service: guestKeychainService) != nil
         }
-        let items = itemPresent("appleIDEmailAddress") && itemPresent("appleIDXcodeToken")
         let cert = RafiSignGuestCert.keychainCertificatePresent()
         let store = RafiSignLedgerExpiry.sessionState()
         let live = items && cert && (store?.activeFreeTeam ?? false) && (store?.activeAccount ?? false)

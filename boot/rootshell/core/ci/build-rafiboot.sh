@@ -788,6 +788,12 @@ io_surgery() { # io_surgery <label> <graph-dir> <manifest> <path-style>
     echo "ERROR: no Cargo.lock in $_dir after cargo fetch." >&2
     exit 5
   }
+  # The socket2 and transport patches are for hyper-util 0.1.21.
+  # Resolve before copying sources, including when upstream ships a lock.
+  if ! lock_versions "$_dir/Cargo.lock" hyper-util | grep -qx '0[.]1[.]21'; then
+    ( cd "$_dir" && cargo update -p hyper-util --precise 0.1.21 &&
+      cargo fetch --locked --target wasm32-wasip1 )
+  fi
   # Stage 9: a pre-existing [patch.crates-io] NOT written by this
   # step is no longer refused (build #7 stopped there: siboot's
   # core-crate manifest ships its own upstream section). It is put

@@ -8,7 +8,7 @@
 (b) a dead saved session stops with the one-sign-in line, exit 1,
     the session resumed exactly once and no token minted; Apple's
     limiting (429) stops the same way with its own line;
-(c) a seed that can't be planted warns and the renewal still exits 0;
+(c) a seed that can't be planted warns and the shortcut exits 1;
 (d) one app failing makes the exit 1 while the rest still renew;
 (e) payload pins the engine's current Mac, _assert_phase8 replaces
     the old 10.12.6 identity with it and never overwrites an
@@ -213,11 +213,11 @@ class Renew(unittest.TestCase):
         self.assertIn(renew_mod.THROTTLED_LINE, self.lines)
         self.assertEqual(self.resume_calls, 1)
 
-    def test_a_seed_that_cant_be_planted_only_warns(self):
+    def test_failed_sync_reports_partial_failure(self):
         def refuse(*args):
             raise RuntimeError("house_arrest refused")
         self.patch(handover, "place_seed", refuse)
-        self.assertEqual(self.run_renew(), 0, self.lines)
+        self.assertEqual(self.run_renew(), 1, self.lines)
         self.assertIn(renew_mod.SEED_WARNING_LINE, self.lines)
         self.assertTrue(any("خلص التجديد: نجح 2 من 2" in l for l in self.lines), self.lines)
 
@@ -299,8 +299,9 @@ class Dispatch(unittest.TestCase):
         try:
             patch(main_mod, "say", lines.append)
             patch(main_mod.Running, "load", classmethod(lambda cls: None))
-            patch(renew_mod, "renew", lambda say, style, red: 7)
+            patch(renew_mod, "renew", lambda say, style, red, sync_only: 7 if not sync_only else 8)
             self.assertEqual(main_mod.main(["renew"]), 7)
+            self.assertEqual(main_mod.main(["sync"]), 8)
             self.assertEqual(main_mod.main(["--help"]), 0)
             self.assertTrue(any("rafiboot renew" in l for l in lines), lines)
             self.assertEqual(main_mod.main(["bogus"]), 2)

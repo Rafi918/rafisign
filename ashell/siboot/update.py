@@ -72,8 +72,11 @@ def command_path():
 
 def place(zip_path, sha256):
     """A checked build put in place: kept as app/siboot-<SHA-256>.zip, the
-    command written from it, `current` naming it, older builds removed. Its
+    command written from it, `current` naming it, one verified predecessor retained. Its
     version."""
+    if sha256_of(zip_path) != sha256:
+        raise RuntimeError("build checksum mismatch")
+    previous = current()
     version = version_in(zip_path)
     if not version:
         raise RuntimeError("the download holds no siboot")
@@ -92,13 +95,29 @@ def place(zip_path, sha256):
     os.chmod(tmp, 0o755)
     os.replace(tmp, command_path())
     state.write_private(os.path.join(app_dir(), "current"), name)
+    if previous and previous != target and os.path.isfile(previous):
+        digest = state.read_text("app/current.sha256").strip() or sha256_of(previous)
+        if os.path.basename(previous) == "siboot-%s.zip" % digest[:16] and sha256_of(previous) == digest:
+            state.write_private(os.path.join(app_dir(), "previous.sha256"), digest)
+    state.write_private(os.path.join(app_dir(), "current.sha256"), sha256)
+    keep = "siboot-%s.zip" % state.read_text("app/previous.sha256").strip()[:16]
     for other in os.listdir(app_dir()):
-        if other.startswith("siboot-") and other.endswith(".zip") and other != name:
+        if re.fullmatch(r"siboot-[a-f0-9]{16}\.zip", other) and other not in (name, keep):
             try:
                 os.remove(os.path.join(app_dir(), other))
             except OSError:
                 pass
     return version
+
+
+def rollback():
+    digest = state.read_text("app/previous.sha256").strip()
+    if not re.fullmatch("[a-f0-9]{64}", digest):
+        raise RuntimeError("ماكو نسخة سابقة محفوظة")
+    path = os.path.join(app_dir(), "siboot-%s.zip" % digest[:16])
+    if not os.path.isfile(path) or sha256_of(path) != digest:
+        raise RuntimeError("النسخة السابقة ناقصة أو تالفة")
+    return place(path, digest)
 
 
 def run(progress):

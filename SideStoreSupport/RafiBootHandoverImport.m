@@ -62,7 +62,7 @@ static NSString *const kSkippedKey = @"RafiBootHandoverSkipped.v1";
 /// service that answers is logged.
 static NSArray<NSString *> *KeychainServices(void) {
     NSMutableArray<NSString *> *services = [NSMutableArray arrayWithObjects:
-        @"com.SideStore.SideStore", @"com.kdt.livecontainer", nil];
+        @"com.kdt.livecontainer", @"com.SideStore.SideStore", nil];
     NSString *host = NSBundle.mainBundle.bundleIdentifier;
     if (host.length && ![services containsObject:host]) {
         [services addObject:host];
@@ -802,46 +802,9 @@ static void HealPoisonedImportIfNeeded(void) {
 }
 
 
-/// 2.6.8: migrate the session into the service the guest
-/// ACTUALLY reads (com.kdt.livecontainer via the
-/// appbundleIdentifier hook) on EVERY guest launch, seed or
-/// no seed. Device-proven 2026-12-17: items lived only under
-/// com.SideStore.SideStore, the host guard deleted the seed
-/// before import could dual-write, and the guest stayed
-/// "not signed in" while the host saw a live session.
-/// Copy-only, update-first: a working value is never removed.
-static void MigrateSessionToGuestService(void) {
-    for (NSString *key in @[@"appleIDEmailAddress", @"appleIDAdsid",
-                            @"appleIDXcodeToken", @"signingCertificate",
-                            @"signingCertificatePassword"]) {
-        NSData *found = nil;
-        NSString *foundService = nil;
-        for (NSString *service in KeychainServices()) {
-            NSData *data = KeychainGetDataForService(service, key, NULL);
-            if (data.length) { found = data; foundService = service; break; }
-        }
-        if (!found) {
-            HandoverLog([NSString stringWithFormat:@"session-migrate %@: absent under every service", key]);
-            continue;
-        }
-        for (NSString *service in KeychainServices()) {
-            if (!KeychainGetDataForService(service, key, NULL).length) {
-                OSStatus status = KeychainSetItemForService(service, key, found);
-                HandoverLog([NSString stringWithFormat:@"session-migrate %@: %@ -> %@ status=%ld",
-                             key, foundService, service, (long)status]);
-            }
-        }
-    }
-    BOOL visible = KeychainGetDataForService(@"com.kdt.livecontainer", @"appleIDEmailAddress", NULL).length > 0
-        && KeychainGetDataForService(@"com.kdt.livecontainer", @"appleIDXcodeToken", NULL).length > 0
-        && KeychainGetDataForService(@"com.kdt.livecontainer", @"signingCertificate", NULL).length > 0;
-    HandoverLog([NSString stringWithFormat:@"session-migrate: guestVisible=%d service=com.kdt.livecontainer", visible]);
-}
-
 void RafiBootHandoverImportIfNeeded(void) {
     @try {
-        // 2.6.8: heal guest visibility first, seed or no seed.
-        MigrateSessionToGuestService();
+        // Never reconstruct credentials field by field from stale aliases.
         // 2.6.3: the self-heal runs on EVERY load, seed or not — a
         // poisoned import's seed is already gone, so this is the
         // only chance to clear it. It is receipt-gated and cannot
@@ -868,6 +831,19 @@ void RafiBootHandoverImportIfNeeded(void) {
 
         NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
         NSDictionary *receipt = [defaults dictionaryForKey:kReceiptKey];
+        NSString *linkID = SeedString(seed, @"linkID") ?: @"legacy";
+        // A previously verified guest whose credentials were removed
+        // must not be silently reconnected by a nightly renewal.
+        if ([receipt[@"linkID"] isEqual:linkID]) {
+            OSStatus emailStatus, tokenStatus;
+            KeychainGetDataForService(@"com.kdt.livecontainer", @"appleIDEmailAddress", &emailStatus);
+            KeychainGetDataForService(@"com.kdt.livecontainer", @"appleIDXcodeToken", &tokenStatus);
+            if (emailStatus == errSecItemNotFound && tokenStatus == errSecItemNotFound) {
+                RecordSkipped(runId, @"guest-signed-out");
+                [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+                return;
+            }
+        }
         if ([receipt[@"runId"] isEqualToString:runId]) {
             [NSFileManager.defaultManager removeItemAtPath:path error:nil];
             return;
@@ -882,13 +858,13 @@ void RafiBootHandoverImportIfNeeded(void) {
         // field is malformed — treat it as expired, never as eternal.
         NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
         NSTimeInterval createdAt = [seed[@"createdAt"] doubleValue];
-        if (createdAt <= 0 || now - createdAt > kSeedTTL) {
+        if (createdAt <= 0 || createdAt > now + 300 || now - createdAt > kSeedTTL) {
             Tombstone(runId, @"expired");
             [NSFileManager.defaultManager removeItemAtPath:path error:nil];
             return;
         }
         NSTimeInterval tokenExpires = [seed[@"tokenExpires"] doubleValue];
-        if (tokenExpires <= 0 || tokenExpires < now) {
+        if (tokenExpires <= 0 || tokenExpires <= now) {
             Tombstone(runId, @"token-expired");
             [NSFileManager.defaultManager removeItemAtPath:path error:nil];
             return;
@@ -927,6 +903,48 @@ void RafiBootHandoverImportIfNeeded(void) {
         // (seed kept): liveness unprovable means hands off.
         NSString *seedEmail = [SeedString(seed, @"email") lowercaseString];
         NSString *seedTeamID = SeedString(seedTeam, @"identifier");
+        // 1. Session into the keychain (no password — by design).
+        NSString *adsid = SeedString(seed, @"adsid");
+        NSString *xcodeToken = SeedString(seed, @"xcodeToken");
+        if (!runId.length || !seedTeamID.length || !seedEmail.length || !adsid.length || !xcodeToken.length) {
+            Tombstone(runId, @"seed-incomplete");
+            [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+            return;
+        }
+        // 2. Certificate into the keychain.
+        NSDictionary *cert = [seed[@"certificate"] isKindOfClass:NSDictionary.class] ? seed[@"certificate"] : nil;
+        NSData *p12 = [[NSData alloc] initWithBase64EncodedString:SeedString(cert, @"p12Base64") ?: @"" options:0];
+        NSString *p12Password = SeedString(cert, @"p12Password") ?: @"";
+        if (!p12.length || !p12Password.length) {
+            Tombstone(runId, @"bad-certificate");
+            [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+            return;
+        }
+
+        // Check all aliases before any cleanup. A locked or unavailable
+        // keychain is not evidence that an account has signed out.
+        for (NSString *service in KeychainServices()) {
+            for (NSString *key in @[@"appleIDEmailAddress", @"appleIDAdsid"]) {
+                OSStatus status = errSecSuccess;
+                NSData *value = KeychainGetDataForService(service, key, &status);
+                if (status != errSecSuccess && status != errSecItemNotFound) return;
+                if (!value.length) continue;
+                NSString *saved = [[NSString alloc] initWithData:value encoding:NSUTF8StringEncoding];
+                BOOL matches = [key isEqualToString:@"appleIDAdsid"]
+                    ? [saved isEqualToString:adsid] : [saved.lowercaseString isEqualToString:seedEmail];
+                if (!matches) {
+                    Tombstone(runId, @"account-mismatch");
+                    [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+                    return;
+                }
+            }
+        }
+        if ([receipt[@"team"] isEqual:seedTeamID] &&
+            [receipt[@"createdAt"] doubleValue] > createdAt) {
+            RecordSkipped(runId, @"older-than-import");
+            [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+            return;
+        }
         BOOL keychainLocked = NO;
         BOOL sessionItems = NO;
         for (NSString *itemKey in @[@"appleIDEmailAddress", @"appleIDAdsid", @"appleIDXcodeToken"]) {
@@ -1002,14 +1020,6 @@ void RafiBootHandoverImportIfNeeded(void) {
                 (long)deletedRows]);
         }
 
-        // 1. Session into the keychain (no password — by design).
-        NSString *adsid = SeedString(seed, @"adsid");
-        NSString *xcodeToken = SeedString(seed, @"xcodeToken");
-        if (!seedEmail.length || !adsid.length || !xcodeToken.length) {
-            Tombstone(runId, @"seed-incomplete");
-            [NSFileManager.defaultManager removeItemAtPath:path error:nil];
-            return;
-        }
         OSStatus s1 = KeychainSetItem(@"appleIDEmailAddress", [seedEmail dataUsingEncoding:NSUTF8StringEncoding]);
         OSStatus s2 = KeychainSetItem(@"appleIDAdsid", [adsid dataUsingEncoding:NSUTF8StringEncoding]);
         OSStatus s3 = KeychainSetItem(@"appleIDXcodeToken", [xcodeToken dataUsingEncoding:NSUTF8StringEncoding]);
@@ -1025,15 +1035,6 @@ void RafiBootHandoverImportIfNeeded(void) {
             return;
         }
 
-        // 2. Certificate into the keychain.
-        NSDictionary *cert = [seed[@"certificate"] isKindOfClass:NSDictionary.class] ? seed[@"certificate"] : nil;
-        NSData *p12 = [[NSData alloc] initWithBase64EncodedString:SeedString(cert, @"p12Base64") ?: @"" options:0];
-        NSString *p12Password = SeedString(cert, @"p12Password") ?: @"";
-        if (!p12.length) {
-            Tombstone(runId, @"bad-certificate");
-            [NSFileManager.defaultManager removeItemAtPath:path error:nil];
-            return;
-        }
         OSStatus s4 = KeychainSetItem(@"signingCertificate", p12);
         OSStatus s5 = KeychainSetItem(@"signingCertificatePassword", [p12Password dataUsingEncoding:NSUTF8StringEncoding]);
         if (s4 == errSecInteractionNotAllowed || s5 == errSecInteractionNotAllowed) {
@@ -1068,8 +1069,11 @@ void RafiBootHandoverImportIfNeeded(void) {
         // makes Apple refuse the transplanted token. Deleting only
         // adiPb forces clean re-provisioning under the pinned
         // identity on next anisette fetch.
-        KeychainDeleteItem(@"adiPb");
-        HandoverLog(@"anisette adiPb reset on seed import (identifier kept)");
+        if (![receipt[@"linkID"] isEqual:linkID] ||
+            ![receipt[@"server"] isEqual:anisetteServer]) {
+            KeychainDeleteItem(@"adiPb");
+            HandoverLog(@"anisette identity changed, resetting adiPb once");
+        }
 
         // 5. Verify against the stores just written (SS3.2 step 5):
         // M3 — check EVERYTHING the receipt claims: the session reads
@@ -1077,9 +1081,16 @@ void RafiBootHandoverImportIfNeeded(void) {
         // Account rows read back committed in a fresh context.
         NSDictionary *teamDict = [seed[@"team"] isKindOfClass:NSDictionary.class] ? seed[@"team"] : nil;
         NSString *teamID = SeedString(teamDict, @"identifier") ?: @"";
-        BOOL sessionOK = [KeychainGetString(@"appleIDEmailAddress") isEqualToString:seedEmail]
-            && KeychainGetString(@"appleIDXcodeToken").length > 0;
-        BOOL certOK = KeychainGetData(@"signingCertificate", NULL).length > 0;
+        NSString *guest = @"com.kdt.livecontainer";
+        BOOL sessionOK = [KeychainGetDataForService(guest, @"appleIDEmailAddress", NULL)
+                          isEqualToData:[seedEmail dataUsingEncoding:NSUTF8StringEncoding]]
+            && [KeychainGetDataForService(guest, @"appleIDAdsid", NULL)
+                isEqualToData:[adsid dataUsingEncoding:NSUTF8StringEncoding]]
+            && [KeychainGetDataForService(guest, @"appleIDXcodeToken", NULL)
+                isEqualToData:[xcodeToken dataUsingEncoding:NSUTF8StringEncoding]];
+        BOOL certOK = [KeychainGetDataForService(guest, @"signingCertificate", NULL) isEqualToData:p12]
+            && [KeychainGetDataForService(guest, @"signingCertificatePassword", NULL)
+                isEqualToData:[p12Password dataUsingEncoding:NSUTF8StringEncoding]];
         // 2.6.3: the row read-back is type-checked too — Gate B
         // admitted only a free seed, so the committed Team.type
         // must be exactly the free value the import writes.
@@ -1107,6 +1118,9 @@ void RafiBootHandoverImportIfNeeded(void) {
         // guest defaults: {runId, importedAt, team}.
         [defaults setObject:@{@"runId": runId,
                               @"importedAt": @([[NSDate date] timeIntervalSince1970]),
+                              @"createdAt": @(createdAt),
+                              @"linkID": linkID,
+                              @"server": anisetteServer ?: @"",
                               @"team": teamID}
                       forKey:kReceiptKey];
         [defaults synchronize];

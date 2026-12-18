@@ -228,7 +228,7 @@ class SeedAfterInstall(unittest.TestCase):
         seed_path = "/Documents/SideStore/Documents/RafiBootHandover.json"
         self.assertIn(seed_path, self.afc.files)
         doc = json.loads(self.afc.files[seed_path])
-        self.assertEqual(set(doc), {"version", "runId", "createdAt", "email", "adsid", "xcodeToken",
+        self.assertEqual(set(doc), {"version", "runId", "linkID", "createdAt", "email", "adsid", "xcodeToken",
                                     "tokenExpires", "team", "certificate", "anisetteServer", "deviceUDID"})
         self.assertEqual(doc["version"], "1")
         self.assertEqual(doc["email"], "student@example.com")

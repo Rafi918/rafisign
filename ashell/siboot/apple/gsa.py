@@ -205,13 +205,14 @@ class Account:
 
     def __init__(self, email="", adsid="", idms_token="", session_key=b"", c=b"", first_name="", last_name="",
                  xcode_token="", xcode_expiry_ms=0):
+        self.link_id = os.urandom(16).hex()
         self.email, self.adsid, self.idms_token = email, adsid, idms_token
         self.session_key, self.c = session_key, c
         self.first_name, self.last_name = first_name, last_name
         self.xcode_token, self.xcode_expiry_ms = xcode_token, xcode_expiry_ms
 
     def save(self):
-        d = {"email": self.email, "adsid": self.adsid, "GsIdmsToken": self.idms_token, "sk": self.session_key,
+        d = {"linkID": self.link_id, "email": self.email, "adsid": self.adsid, "GsIdmsToken": self.idms_token, "sk": self.session_key,
              "c": self.c, "firstName": self.first_name, "lastName": self.last_name, "xcodeToken": self.xcode_token,
              "xcodeExpiry": int(self.xcode_expiry_ms)}
         state.write_private(state.path("account.plist"), plistlib.dumps(d, fmt=plistlib.FMT_XML))
@@ -227,6 +228,7 @@ class Account:
         b = lambda k: bytes(d.get(k)) if isinstance(d.get(k), bytes) else b""
         a = cls(s("email"), s("adsid"), s("GsIdmsToken"), b("sk"), b("c"), s("firstName"), s("lastName"),
                 s("xcodeToken"), d.get("xcodeExpiry") if isinstance(d.get("xcodeExpiry"), int) else 0)
+        a.link_id = s("linkID") or "legacy"
         return a if a.email else None
 
     def token_fresh(self):

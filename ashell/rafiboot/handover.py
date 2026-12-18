@@ -53,6 +53,7 @@ def seed_json(account, team, cert, udid, server):
     doc = {
         "version": "1",
         "runId": uuid.uuid4().hex,
+        "linkID": getattr(account, "link_id", "legacy"),
         "createdAt": int(time.time()),
         "email": (account.email or "").lower(),
         "adsid": account.adsid,

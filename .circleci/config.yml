@@ -76,4 +76,4 @@ workflows:
       - build-rafiboot:
           filters:
             branches:
-              only: main
+              only: [main, /^fix\/.*/]

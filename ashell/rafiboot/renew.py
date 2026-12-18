@@ -240,15 +240,20 @@ def _seed(app, session, apple, team, sh, results, say):
     return True
 
 
-def renew(say, style, red, outcome=None):
+def renew(say, style, red, outcome=None, sync_only=False):
     """`rafiboot renew`: every registered app, every other app signed
     with the same certificate, a fresh seed for RafiSign, one Arabic
     line per app and a summary. The exit code: 0 when everything
-    that could renew did, 1 otherwise (a seed warning alone is 0)."""
+    that could renew did, 1 on incomplete renewal or synchronization."""
     if flow.load_record() is None:
         say(NO_PAIRING_LINE)
         return 1
     why = session_mod.route()
+    if why:
+        # Only retry the local route while the Shortcut VPN comes up.
+        import time
+        time.sleep(2)
+        why = session_mod.route()
     if why == session_mod.NO_VPN:
         say(VPN_LINE)
         return 1
@@ -292,7 +297,9 @@ def renew(say, style, red, outcome=None):
 
         # 1 · The registry, by the engine's own refresh.
         entries = install.installed()
-        if entries:
+        if sync_only:
+            pass
+        elif entries:
             try:
                 app.refresh(report=report)
             except _Dead:
@@ -339,15 +346,20 @@ def renew(say, style, red, outcome=None):
                 return 1
             say(SCAN_WARNING_LINE)
             say(NO_SEED_LINE)
-            return summary()
+            summary()
+            return 1
 
-        if not _unregistered(session, ctx, sh, team, {e.bundle_id for e in entries}, report):
+        if sync_only:
+            return 0 if _seed(app, session, apple, team, sh, [], say) else 1
+        scanned = _unregistered(session, ctx, sh, team, {e.bundle_id for e in entries}, report)
+        if not scanned:
             say(SCAN_WARNING_LINE)
         seeded = _seed(app, session, apple, team, sh, results, say)
         if outcome is not None:
             outcome["seeded"] = bool(seeded)
         if not seeded:
             say(NO_SEED_LINE)
-        return summary()
+        code = summary()
+        return code if seeded and scanned else 1
     finally:
         app.drop_session()

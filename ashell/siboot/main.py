@@ -32,7 +32,11 @@ USAGE = """rafiboot          open rafiboot
 rafiboot update   update rafiboot
 rafiboot renew    renew the apps (no page)
 rafiboot fix-all  repair everything, one command
-rafiboot log      print the log
+rafiboot status   حالة الحساب والتطبيقات وآخر تجديد
+rafiboot doctor   فحص محلي والاتصال بدون تجديد
+rafiboot sync     إرسال الجلسة إلى SideStore بدون تجديد التطبيقات
+rafiboot rollback استرجاع المحرك السابق
+rafiboot log      عرض السجل
 rafiboot --version"""
 
 BOLD, DIM, GREEN, RED, CYAN = "1", "2", "32", "31", "36"
@@ -295,13 +299,17 @@ def main(argv, restarted=False, kept=None):
     if command in ("--version", "-V"):
         say("rafiboot %s" % VERSION)
         return 0
-    if command in ("-h", "--help", "help") or (command not in (None, "update", "renew", "fix-all", "log")) or len(argv) > 1:
+    if command in ("-h", "--help", "help") or (command not in (None, "update", "renew", "fix-all", "log", "sync", "rollback", "status", "doctor")) or len(argv) > 1:
         say(USAGE)
         return 0 if command in ("-h", "--help", "help") else 2
     if command == "log":
         text = state.read_text("siboot.log").rstrip()
-        say(text or "siboot hasn't run yet.")
+        from .log import redact
+        say(redact(text) or "siboot hasn't run yet.")
         return 0
+    from . import maintenance
+    if command in ("status", "doctor"):
+        return maintenance.inspect(say, command == "doctor")
     running = Running.load()
     there = running if running and running.answers() else None
     if command == "fix-all":
@@ -310,8 +318,8 @@ def main(argv, restarted=False, kept=None):
             say(style(BOLD, "وبعدين صلّح."))
             show_page(there.url())
             return 1
-        return fix_all()
-    if command == "renew":
+        return maintenance.run(command, fix_all, say)
+    if command in ("renew", "sync", "rollback"):
         if there:
             # The page holds the device and the sign-in; renewing
             # beside it would race both. Close it first (its page is
@@ -321,14 +329,14 @@ def main(argv, restarted=False, kept=None):
             say(style(BOLD, "وبعدين جدّد."))
             show_page(there.url())
             return 1
-        return renew()
+        return maintenance.run(command, lambda report: renew(report, command == "sync"), say)
     if command == "update":
         if there:
             say(style(BOLD, "rafiboot is running: update it"))
             say(style(BOLD, "from About › Check for updates."))
             show_page(there.url())
             return 0
-        return update()
+        return maintenance.run(command, update, say)
     if there and not restarted:
         say(style(BOLD, "rafiboot is running already."))
         show_page(there.url())
@@ -387,7 +395,7 @@ def update():
     return 0
 
 
-def renew():
+def renew(report=say, sync=False):
     # RafiBoot 2.6.4: `rafiboot renew` renews every app from the
     # saved sign-in, without the page (rafiboot.renew) — the command
     # a Shortcut runs. An engine-only build carries no rafiboot
@@ -402,21 +410,8 @@ def renew():
             raise
         say(style(RED, "! rafiboot renew isn't in this build."))
         return 1
-    # 2.7.4: the nightly Shortcut runs `rafiboot renew` alone, so
-    # renew updates the engine itself first (like fix-all) and
-    # restarts into it — otherwise the nightly would run last
-    # month's engine forever and never pick up renewal fixes.
-    from . import update as engine_update
-    try:
-        version = engine_update.run(lambda step: log("renew: engine: %s" % step))
-    except RuntimeError as e:
-        if "not from its install" not in str(e):
-            say("تحديث المثبّت ما كمل (%s) — نكمل التجديد بالنسخة الحالية" % e)
-        version = None
-    if version is not None:
-        say("تحدّث المثبّت إلى %s — نعيد التشغيل بيه ونكمل التجديد" % version)
-        return UPDATED
-    return renew_mod.renew(say, style, RED)
+    # Keep Shortcuts on the installed build until an explicit update.
+    return renew_mod.renew(report, style, RED, sync_only=sync)
 
 
 def fix_all():

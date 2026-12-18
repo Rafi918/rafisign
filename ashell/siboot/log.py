@@ -4,6 +4,7 @@ page and `siboot log`."""
 
 import collections
 import os
+import re
 import sys
 import threading
 import time
@@ -44,11 +45,17 @@ def stamp():
     return time.strftime("%H:%M:%S", time.gmtime(now)) + ".%03dZ" % int(now % 1 * 1000)
 
 
+def redact(text):
+    text = re.sub(r"[\w.+-]+@[\w.-]+", "<email>", str(text))
+    text = re.sub(r"(?i)(bearer\s+)[^\s,]+", r"\1***", text)
+    return re.sub(r"""(?i)(['"]?(?:\w*token|password|adsid|p12Base64|p12Password|sessionKey|authorization|cookie)['"]?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,}]+)""", r"\1***", text)
+
+
 def line(text):
     """One line, written whole (two threads' lines never run into each
     other)."""
     global _file, _written
-    entry = "%s %s" % (stamp(), text)
+    entry = "%s %s" % (stamp(), redact(text))
     if os.environ.get("SIBOOT_ECHO"):
         print(entry, file=sys.stderr, flush=True)
     with _lock:
