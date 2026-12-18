@@ -114,6 +114,9 @@ def sign_failure(e):
     if "app id" in m and ("all 10" in m or "no app id left" in m):
         guide = {"title": "Out of App IDs", "action": None, "steps": [
             "A free Apple ID gets 10 App IDs a week, one per app.", "Wait for one to expire, or use another Apple ID."]}
+    elif "apple code 1100" in m:
+        guide = {"title": "جلسة توقيع Apple منتهية", "action": None, "steps": [
+            "اضغط Try again. إذا ظهر تسجيل الدخول، استخدم نفس حساب Apple وأكمل التحقق."]}
     elif "1102" in m:
         guide = {"title": "Apple won't sign for this Apple ID", "action": None, "steps": [
             "Apple's developer services aren't available to this Apple ID.", "Use another Apple ID."]}
@@ -1250,7 +1253,10 @@ class App:
         # 4 · Sign in to Apple ID.
         self.set_step("signin", ACTIVE)
         apple = self.apple()
-        team = self.team(apple)
+        try:
+            team = self.team(apple)
+        except portal_mod.PortalError as error:
+            raise sign_failure(error) from error
         self.set_step("signin", DONE)
 
         # 5 · Download (done already when it came before LocalDevVPN). The

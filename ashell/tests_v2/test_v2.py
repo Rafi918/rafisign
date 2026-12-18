@@ -268,7 +268,7 @@ SEAM_FILES = {  # package-relative names of the files the seams touch (apply_sea
     # batch251-spec.md W8): web.py joins the seams for exactly two new
     # page actions, cards_on / cards_reset — web.html is already a seam
     # and its Settings buttons are dead letters without their dispatch.
-    "web.py", "log.py", "apple/gsa.py", "apple/anisette.py", "install.py",
+    "web.py", "log.py", "apple/gsa.py", "apple/anisette.py", "apple/portal.py", "install.py",
 }
 
 

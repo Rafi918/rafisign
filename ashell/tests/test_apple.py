@@ -14,6 +14,7 @@ import os
 import plistlib
 import subprocess
 import sys
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -276,6 +277,54 @@ class PortalAnisette(unittest.TestCase):
                 with self.assertRaises(anisette.Unavailable):
                     self.gs.portal_headers()
             fallback.assert_not_called()
+
+    def test_apple_1100_refreshes_the_token_and_retries_once(self):
+        expired = Response(200, plistlib.dumps({"resultCode": 1100, "userString": "Session expired"}))
+        registered = Response(200, plistlib.dumps({"devices": [{"deviceNumber": "same"}]}))
+        self.gs.http.post.side_effect = [expired, registered]
+        self.gs.anisette.headers.return_value = Headers()
+        account = gsa.Account("rafi@example.test", "user", xcode_token="rejected",
+                              xcode_expiry_ms=int(time.time() * 1000) + 3600000)
+        def mint(gs, saved):
+            self.assertEqual(saved.link_id, account.link_id)
+            saved.xcode_token = "renewed"
+        with patch.object(gsa, "app_token", side_effect=mint) as refresh, patch.object(account, "save") as save:
+            api = portal.Portal(self.gs, account)
+            api.ensure_device("team", "same", "iPhone")
+            self.assertEqual(api._renew_rejected_token("rejected"), "renewed")
+        refresh.assert_called_once_with(self.gs, account)
+        save.assert_called_once()
+        posts = self.gs.http.post.call_args_list
+        self.assertEqual([call.kwargs["headers"].get("X-Apple-GS-Token") for call in posts], ["rejected", "renewed"])
+        self.assertEqual(posts[0].kwargs["body"], posts[1].kwargs["body"])
+
+    def test_repeated_1100_invalidates_the_session_without_looping(self):
+        expired = Response(200, plistlib.dumps({"resultCode": 1100}))
+        self.gs.http.post.side_effect = [expired, expired]
+        self.gs.anisette.headers.return_value = Headers()
+        account = gsa.Account("rafi@example.test", "user", xcode_token="old",
+                              xcode_expiry_ms=int(time.time() * 1000) + 3600000)
+        def mint(gs, saved):
+            saved.xcode_token = "new"
+        with patch.object(gsa, "app_token", side_effect=mint) as refresh, patch.object(account, "save"):
+            with self.assertRaises(portal.PortalError) as error:
+                portal.Portal(self.gs, account).teams()
+        self.assertEqual(error.exception.code, 1100)
+        self.assertEqual(account.xcode_token, "")
+        self.assertFalse(account.token_fresh())
+        self.assertEqual(self.gs.http.post.call_count, 2)
+        refresh.assert_called_once()
+
+    def test_other_apple_error_leaves_session_alone(self):
+        self.gs.http.post.return_value = Response(200, plistlib.dumps({"resultCode": 2160}))
+        self.gs.anisette.headers.return_value = Headers()
+        account = gsa.Account(xcode_token="old")
+        with patch.object(gsa, "app_token") as refresh:
+            with self.assertRaises(portal.PortalError) as error:
+                portal.Portal(self.gs, account).teams()
+        self.assertEqual(error.exception.code, 2160)
+        self.assertEqual(account.xcode_token, "old")
+        refresh.assert_not_called()
 
     def test_anisette_timeout_has_a_distinct_error(self):
         client = Mock()

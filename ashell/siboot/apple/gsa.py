@@ -232,6 +232,7 @@ class Account:
 
     def __init__(self, email="", adsid="", idms_token="", session_key=b"", c=b"", first_name="", last_name="",
                  xcode_token="", xcode_expiry_ms=0):
+        self.token_lock = threading.Lock()
         self.link_id = os.urandom(16).hex()
         self.email, self.adsid, self.idms_token = email, adsid, idms_token
         self.session_key, self.c = session_key, c
