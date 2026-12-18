@@ -103,6 +103,10 @@ class Unavailable(RuntimeError):
     """An Anisette endpoint could not supply data because of an outage."""
 
 
+def _transport_interrupted(error):
+    return error.timeout or isinstance(error.__cause__, ConnectionError)
+
+
 def advertised(client, server):
     """What `server` advertises (/v3/client_info). Servers on Apple's Android
     library are refused: Apple turns down their token (-80046)."""
@@ -226,7 +230,7 @@ class Anisette:
                 reply = r.json()
                 return reply if isinstance(reply, dict) else {}
             except http.HttpError as e:
-                if e.timeout:
+                if _transport_interrupted(e):
                     raise Unavailable("%s: %s" % (self.server, e)) from e
                 raise RuntimeError("%s: %s" % (self.server, e)) from e
 
@@ -237,8 +241,8 @@ class Anisette:
         try:
             ws = http.websocket(ws_url, timeout=30)
         except http.HttpError as e:
-            if e.timeout:
-                raise Unavailable("%s: provisioning socket timed out" % self.server) from e
+            if _transport_interrupted(e):
+                raise Unavailable("%s: provisioning socket: %s" % (self.server, e)) from e
             raise RuntimeError("anisette provisioning socket: %s" % e) from e
         extra = {"X-Apple-I-MD-LU": self.local_user(), "X-Mme-Device-Id": self.device_id()}
         try:
@@ -246,8 +250,8 @@ class Anisette:
                 try:
                     text = ws.next_text(30)
                 except http.HttpError as e:
-                    if e.timeout:
-                        raise Unavailable("%s: provisioning timed out" % self.server) from e
+                    if _transport_interrupted(e):
+                        raise Unavailable("%s: provisioning: %s" % (self.server, e)) from e
                     raise RuntimeError("anisette provisioning: %s" % e) from e
                 if text is None:
                     raise Unavailable("%s: provisioning socket closed" % self.server)
@@ -268,6 +272,9 @@ class Anisette:
                     return
                 else:
                     raise RuntimeError("anisette provisioning failed: %s %s" % (result, m.get("message") or ""))
-                ws.send_text(json.dumps(reply))
+                try:
+                    ws.send_text(json.dumps(reply))
+                except (ConnectionError, TimeoutError) as e:
+                    raise Unavailable("%s: provisioning: %s" % (self.server, e)) from e
         finally:
             ws.close()

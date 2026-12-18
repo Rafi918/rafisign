@@ -248,6 +248,24 @@ class PortalAnisette(unittest.TestCase):
         fallback.headers.assert_called_once()
         save.assert_called_once_with(anisette.SERVERS[1], self.gs.claim)
 
+    def test_connection_reset_from_live_headers_uses_fallback(self):
+        server = anisette.Anisette(anisette.SERVERS[0], self.gs.info)
+        server.adi_pb = b"already provisioned"
+        self.gs.anisette = server
+
+        def reset(*args, **kwargs):
+            try:
+                raise ConnectionResetError()
+            except ConnectionResetError as error:
+                raise http.HttpError(http.cause(error)) from error
+
+        self.gs.http.post.side_effect = reset
+        headers = Headers()
+        with patch.object(anisette, "chosen", return_value=None), \
+             patch.object(gsa.GrandSlam, "_portal_fallback", return_value=headers) as fallback:
+            self.assertIs(self.gs.portal_headers(), headers)
+            fallback.assert_called_once()
+
     def test_configured_server_and_429_do_not_rotate(self):
         with patch.object(gsa.GrandSlam, "_portal_fallback") as fallback:
             self.gs.anisette.headers.side_effect = RuntimeError("HTTP 429")
