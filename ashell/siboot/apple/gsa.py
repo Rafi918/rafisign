@@ -10,6 +10,7 @@ import hmac
 import json
 import os
 import plistlib
+import queue
 import threading
 import time
 
@@ -33,8 +34,16 @@ class LoginError(Exception):
     pass
 
 
+class SignInTimeout(LoginError):
+    """A network phase of the sign-in exceeded its time budget."""
+
+
 class ResumeTimeout(LoginError):
     """The saved sign-in did not finish within the allowed time."""
+
+
+class TokenUnavailable(LoginError):
+    """The account authenticated but its signing token could not be obtained."""
 
 
 class WrongPassword(LoginError):
@@ -121,17 +130,23 @@ def bare_plist(data):
 class GrandSlam:
     def __init__(self, server, adv, claim, *, check_attempt=None):
         self.http = http_client()
+        self.provisional = check_attempt is not None
         self.check_attempt = check_attempt or (lambda: None)
+        if self.provisional:
+            self.http.timeout = 15
         a = anisette.Anisette.for_claim(server, adv, claim)
         if a is None:
             raise RuntimeError("%s cannot sign in as %s" % (server, claim))
         self.anisette = a
-        self.anisette.persist = check_attempt is None
+        self.anisette.persist = not self.provisional
         self.claim = claim
         self.anisette_lock = threading.Lock()
         self.info = a.info
         self.recent = None
         self.portal_route_changed = False
+        self.bag = None
+
+    def _load_bag(self):
         self.check_attempt()
         try:
             r = self.http.get(URL_BAG, headers=self.base_headers(False), timeout=12)
@@ -143,7 +158,7 @@ class GrandSlam:
         urls = bag.get("urls") if isinstance(bag, dict) else None
         if not isinstance(urls, dict):
             raise RuntimeError("URL bag without urls")
-        self.bag = urls
+        return urls
 
     def base_headers(self, as_json):
         kind = "application/json" if as_json else "text/x-xml-plist"
@@ -154,6 +169,9 @@ class GrandSlam:
                              ("X-Apple-App-Info", "com.apple.gs.xcode.auth")])
 
     def url(self, key):
+        self.check_attempt()
+        if self.bag is None:
+            self.bag = self._load_bag()
         v = self.bag.get(key)
         if not isinstance(v, str):
             raise RuntimeError("Apple's URL bag has no %s" % key)
@@ -172,7 +190,7 @@ class GrandSlam:
                 text = r.read()
             except http.HttpError as e:
                 raise RuntimeError(str(e)) from e
-            if r.status == 429 and delay is not None:
+            if r.status == 429 and delay is not None and not self.provisional:
                 log("gsa: 429 from Apple; asking again in %d s" % delay)
                 time.sleep(delay)
                 continue
@@ -216,8 +234,11 @@ class GrandSlam:
         previous = self.anisette.server
         alternatives = [server for server in anisette.SERVERS if server != previous]
         for server in alternatives[:2]:
+            self.check_attempt()
             try:
-                fallback = GrandSlam(server, anisette.advertised(self.http, server), self.claim)
+                adv = anisette.advertised(self.http, server)
+                guard = self.check_attempt if getattr(self, "provisional", False) else None
+                fallback = GrandSlam(server, adv, self.claim, check_attempt=guard)
                 headers = fallback.headers()
             except (RuntimeError, http.HttpError) as error:
                 message = str(error).lower()
@@ -658,12 +679,13 @@ def app_token(gs, account):
     account.xcode_expiry_ms = entry.get("expiry") if isinstance(entry.get("expiry"), int) else 0
 
 
-def login_on(gs, email, password, ask):
+def login_on(gs, email, password, ask, status=lambda _: None):
     """Full sign-in on one anisette server."""
     stage = srp_login(gs, email, password)
     for _ in range(2):
         if stage[0] == "logged_in":
             break
+        status("جارٍ طلب التحقق من Apple")
         if stage[0] == "devices":
             second_factor(gs, stage[1], False, stage[2], ask)
         else:
@@ -675,7 +697,13 @@ def login_on(gs, email, password, ask):
     s = lambda k: spd.get(k) if isinstance(spd.get(k), str) else ""
     b = lambda k: bytes(spd.get(k)) if isinstance(spd.get(k), bytes) else b""
     account = Account(email, s("adsid"), s("GsIdmsToken"), b("sk"), b("c"), s("fn"), s("ln"))
-    app_token(gs, account)
+    status("جارٍ طلب رمز التوقيع من Apple")
+    try:
+        app_token(gs, account)
+    except (ResumeTimeout, SignInTimeout, Stop, Cancelled, ServiceRefused, IdentityRefused):
+        raise
+    except LoginError as error:
+        raise TokenUnavailable("Apple ما أصدرت رمز التوقيع بعد تسجيل الدخول.") from error
     return account
 
 
@@ -717,8 +745,99 @@ def candidate_servers(client):
     return out
 
 
-def login(email, password, ask, status, store_client, *, save_route=True):
-    """Signs in through every server and claim in turn until one works.
+def login(email, password, ask, status, store_client, *, save_route=True,
+          check_cancel=None, verify=None, timeout=60):
+    """Run network work with a shared budget, pausing it for user input."""
+    events = queue.Queue()
+    abandoned = threading.Event()
+    deadline = time.monotonic() + timeout
+
+    def guard():
+        if abandoned.is_set():
+            raise Cancelled()
+        if time.monotonic() >= deadline:
+            raise SignInTimeout("انتهت مهلة الاتصال أثناء تسجيل دخول Apple.")
+
+    def report(message):
+        guard()
+        events.put(("progress", message))
+
+    def request_code(prompt):
+        guard()
+        reply = queue.Queue(maxsize=1)
+        events.put(("code", (prompt, reply)))
+        while not abandoned.is_set():
+            try:
+                return reply.get(timeout=0.25)
+            except queue.Empty:
+                continue
+        raise Cancelled()
+
+    def work():
+        try:
+            value = _login(email, password, request_code, report, store_client, guard)
+            if verify:
+                report("جارٍ التحقق من جلسة التوقيع وفريق Apple")
+                verify(*value)
+            guard()
+        except Exception as error:
+            events.put(("error", error))
+        else:
+            events.put(("done", value))
+
+    threading.Thread(target=work, daemon=True, name="apple-full-signin").start()
+    stage = "جارٍ فتح اتصال تسجيل الدخول"
+    previous_status = None
+    try:
+        while True:
+            if check_cancel:
+                check_cancel()
+            guard()
+            seconds = max(1, int(deadline - time.monotonic() + 0.999))
+            line = "%s · باقي %d ثانية" % (stage, seconds)
+            if previous_status != line:
+                status(line)
+                previous_status = line
+            try:
+                event, value = events.get(timeout=min(0.25, max(0, deadline - time.monotonic())))
+            except queue.Empty:
+                continue
+            if event == "progress":
+                stage = value
+            elif event == "code":
+                prompt, reply = value
+                start = time.monotonic()
+                answer = ask(prompt)
+                deadline += time.monotonic() - start
+                reply.put(answer)
+            elif event == "error":
+                raise value
+            else:
+                if check_cancel:
+                    check_cancel()
+                gs, account = value
+                break
+    except SignInTimeout as error:
+        raise SignInTimeout("%s آخر خطوة: %s" % (error, stage)) from error
+    finally:
+        abandoned.set()
+
+    _accept_attempt(gs)
+    if save_route:
+        _save_route(gs.anisette.server, gs.claim)
+    return gs, account
+
+
+def _is_transport_error(error):
+    while error is not None:
+        if isinstance(error, (http.HttpError, anisette.Unavailable)):
+            return True
+        error = error.__cause__
+    return False
+
+
+def _login(email, password, ask, status, store_client, guard):
+    """Try a bounded number of compatible routes.
 
     * HTTP 503 from Apple, or -80045/-80046/-23782/-22410: Apple refused that
       client or identity before looking at the password; the next claim or
@@ -734,10 +853,13 @@ def login(email, password, ask, status, store_client, *, save_route=True):
     refused, no_code, attempts = [], [], 0
     route = saved_route()
     for server in candidate_servers(store_client):
+        guard()
         status("جارٍ فحص خادم التوقيع %s" % server.removeprefix("https://"))
         try:
             adv = anisette.advertised(http_client(), server)
         except RuntimeError as e:
+            if "HTTP 429" in str(e):
+                raise Stop("خادم التوقيع يحدّ الطلبات حالياً. انتظر قبل المحاولة مرة ثانية.") from e
             log("gsa: %s" % e)
             last = Other(str(e))
             continue
@@ -746,31 +868,48 @@ def login(email, password, ask, status, store_client, *, save_route=True):
             claims.remove(route[1])
             claims.insert(0, route[1])
         for claim in claims:
+            guard()
+            if attempts >= 3:
+                raise last
             if refused.count(claim) >= 2 or claim in no_code:
                 continue
             try:
-                gs = GrandSlam(server, adv, claim)
+                gs = GrandSlam(server, adv, claim, check_attempt=guard)
             except RuntimeError as e:
                 log("gsa: %s" % e)
                 continue
             host = server.removeprefix("https://")
             attempts += 1
-            status("Signing in to Apple" if attempts == 1 else "Signing in to Apple (attempt %d)" % attempts)
+            status("الاتصال بـ Apple عبر %s · محاولة %d من 3" % (host, attempts))
             log("gsa: trying %s as %s (%s)" % (host, claim, gs.info["client_info"]))
+            asked = False
+
+            def verify_code(prompt):
+                nonlocal asked
+                asked = True
+                return ask(prompt)
+
             try:
-                account = login_on(gs, email, password, ask)
-                if save_route:
-                    _save_route(server, claim)
+                account = login_on(gs, email, password, verify_code, status)
+                guard()
+                if not account.xcode_token or not account.token_fresh():
+                    raise Other("Apple ما أصدرت رمز توقيع صالح")
                 return gs, account
             except ServiceRefused as e:
+                if asked:
+                    raise
                 log("gsa: %s as %s: %s" % (host, claim, e.args[0]))
                 refused.append(claim)
                 last = e
             except NoCode as e:
+                if asked:
+                    raise
                 log("gsa: %s as %s: Apple sent no code (%s)" % (host, claim, e.args[0]))
                 no_code.append(claim)
                 last = e
             except IdentityRefused as e:
+                if asked:
+                    raise
                 log("gsa: %s as %s: identity refused (%s)" % (host, claim, e.args[0]))
                 with gs.anisette_lock:
                     gs.anisette.forget()
@@ -778,8 +917,12 @@ def login(email, password, ask, status, store_client, *, save_route=True):
             except (WrongPassword, Stop, Cancelled):
                 raise
             except Other as e:
+                if asked:
+                    raise
                 log("gsa: %s as %s: %s" % (host, claim, e))
                 last = e
+                if _is_transport_error(e):
+                    break
     raise last
 
 
@@ -823,10 +966,7 @@ def resume(*, timeout=20, check_cancel=None, on_wait=None):
     finally:
         abandoned.set()
 
-    gs.check_attempt = lambda: None
-    gs.anisette.persist = True
-    if gs.anisette.adi_pb:
-        gs.anisette._save()
+    _accept_attempt(gs)
     if minted:
         try:
             account.save()
@@ -835,6 +975,15 @@ def resume(*, timeout=20, check_cancel=None, on_wait=None):
         else:
             _save_route(gs.anisette.server, gs.claim)
     return gs, account
+
+
+def _accept_attempt(gs):
+    gs.provisional = False
+    gs.check_attempt = lambda: None
+    gs.http.timeout = 60
+    gs.anisette.persist = True
+    if gs.anisette.adi_pb:
+        gs.anisette._save()
 
 
 def _resume_saved(check_attempt):

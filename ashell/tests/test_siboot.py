@@ -747,12 +747,11 @@ class Run(unittest.TestCase):
         team = portal.Team("TEAM123456", "Test", "", True)
         self.patch(app_mod.App, "apple", lambda app: (server, old))
         self.patch(portal.Portal, "teams", lambda self: [team])
-        def ask_for_verification(email, password, verify, status, client, *, save_route):
-            self.assertFalse(save_route)
-            self.assertEqual(verify(app_mod.gsa.CodePrompt("Apple sent a code", [])), "123456")
+        def ask_for_verification(email, password, ask, status, client, guard):
+            self.assertEqual(ask(app_mod.gsa.CodePrompt("Apple sent a code", [])), "123456")
+            guard()
             return server, fresh
-        login = Mock(side_effect=ask_for_verification)
-        self.patch(app_mod.gsa, "login", login)
+        self.patch(app_mod.gsa, "_login", ask_for_verification)
         self.patch(app_mod.gsa, "_save_route", Mock())
         fresh.save = Mock()
         shared = Mock(side_effect=[portal.SignInRequired(),
@@ -803,8 +802,10 @@ class Run(unittest.TestCase):
         old = app_mod.gsa.Account("same@example.test", "same-id", xcode_token="stale")
         fresh = app_mod.gsa.Account(old.email, old.adsid, xcode_token="fresh")
         fresh.save = Mock()
-        self.patch(app_mod.gsa, "login", Mock(return_value=(Mock(), fresh)))
-        self.patch(portal.Portal, "teams", lambda self: [])
+        def validate(*args, **kwargs):
+            kwargs["verify"](Mock(), fresh)
+        self.patch(app_mod.gsa, "login", Mock(side_effect=validate))
+        self.patch(portal.Portal, "teams", lambda self: [portal.Team("OTHER", "", "", True)])
         app = app_mod.App()
         app.page_attached = True
         app.ask = lambda *args, **kwargs: {"email": old.email, "password": "test-only"}

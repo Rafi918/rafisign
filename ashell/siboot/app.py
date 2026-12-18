@@ -831,22 +831,26 @@ class App:
                              ["%s\t%s" % (value, label) for value, label in prompt.options])
             return value if isinstance(value, str) else None
 
+        def verify_session(gs, account):
+            if recovering and account.adsid != saved.adsid:
+                raise Failure("حساب Apple المستلم يختلف عن الحساب المحفوظ.")
+            teams = portal_mod.Portal(gs, account, persist=False).teams()
+            previous = saved_team() if recovering else None
+            team_id = expected_team.id if expected_team else previous[0] if previous else None
+            if not teams:
+                raise Failure("Apple ما رجّعت أي فريق توقيع لهذا الحساب.")
+            if team_id and not any(team.id == team_id for team in teams):
+                raise Failure("فريق التوقيع السابق ما ظهر بنفس الحساب. ما كملنا التثبيت.")
+            if recovering:
+                account.link_id = saved.link_id
+
         try:
             gs, account = gsa.login(email, password, ask_code, self.status, sources.client(),
-                                    save_route=not recovering)
+                                    save_route=not recovering, check_cancel=self.check_cancel,
+                                    verify=verify_session)
         except gsa.Cancelled:
             raise Cancelled("Sign-in cancelled.")
-        if recovering:
-            if account.adsid != saved.adsid:
-                raise Failure("حساب Apple المستلم يختلف عن الحساب المحفوظ.")
-            # A newly issued token must also pass the developer service.
-            # Keep the prior account and route if that verification fails.
-            teams = portal_mod.Portal(gs, account, persist=False).teams()
-            previous = saved_team()
-            team_id = expected_team.id if expected_team else previous[0] if previous else None
-            if not teams or (team_id and not any(team.id == team_id for team in teams)):
-                raise Failure("فريق التوقيع السابق ما ظهر بنفس الحساب. ما كملنا التثبيت.")
-            account.link_id = saved.link_id
+        self.check_cancel()
         try:
             account.save()
         except OSError as error:

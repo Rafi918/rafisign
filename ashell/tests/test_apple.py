@@ -407,6 +407,88 @@ class PortalAnisette(unittest.TestCase):
             finally:
                 blocked.set()
 
+    def test_full_signin_pauses_budget_for_verification_code(self):
+        order = []
+        caller = gsa.threading.get_ident()
+        gs = Mock()
+        account = gsa.Account(xcode_token="new")
+
+        def network(email, password, ask, status, client, guard):
+            self.assertEqual(ask(gsa.CodePrompt("code", [])), "123456")
+            guard()
+            return gs, account
+
+        def answer(prompt):
+            self.assertEqual(gsa.threading.get_ident(), caller)
+            time.sleep(0.3)
+            order.append("code")
+            return "123456"
+
+        def verify(session, candidate):
+            self.assertIs(candidate, account)
+            order.append("verify")
+
+        with patch.object(gsa, "_login", side_effect=network), \
+             patch.object(gsa, "_save_route", side_effect=lambda *_: order.append("save")):
+            self.assertEqual(gsa.login("same@example.test", "test-only", answer, lambda _: None, None,
+                                      timeout=0.2, verify=verify), (gs, account))
+        self.assertEqual(order, ["code", "verify", "save"])
+
+    def test_full_signin_timeout_keeps_previous_session(self):
+        release = gsa.threading.Event()
+        validation_done = gsa.threading.Event()
+        gs = Mock()
+        account = gsa.Account(xcode_token="late")
+
+        def verify(*args):
+            release.wait(1)
+            validation_done.set()
+
+        with patch.object(gsa, "_login", return_value=(gs, account)), \
+             patch.object(gsa, "_save_route") as save, patch.object(gsa, "_accept_attempt") as accept:
+            with self.assertRaisesRegex(gsa.SignInTimeout, "فريق Apple"):
+                gsa.login("same@example.test", "test-only", lambda _: None, lambda _: None, None,
+                          timeout=0.2, verify=verify)
+            release.set()
+            self.assertTrue(validation_done.wait(1))
+        save.assert_not_called()
+        accept.assert_not_called()
+
+    def test_server_rotation_stops_after_the_user_gets_a_code(self):
+        gs = Mock(info={"client_info": "test"})
+
+        def rejected(session, email, password, ask, status):
+            self.assertEqual(ask(gsa.CodePrompt("code", [])), "123456")
+            raise gsa.Other("Apple did not accept the session")
+
+        with patch.object(gsa, "candidate_servers", return_value=anisette.SERVERS[:2]), \
+             patch.object(gsa, "saved_route", return_value=None), \
+             patch.object(anisette, "advertised", return_value={}), \
+             patch.object(gsa, "GrandSlam", return_value=gs), \
+             patch.object(gsa, "login_on", side_effect=rejected) as attempt:
+            with self.assertRaisesRegex(gsa.Other, "did not accept"):
+                gsa.login("same@example.test", "test-only", lambda _: "123456", lambda _: None, None)
+        attempt.assert_called_once()
+
+    def test_full_signin_caps_authentication_attempts(self):
+        gs = Mock(info={"client_info": "test"})
+        with patch.object(gsa, "candidate_servers", return_value=anisette.SERVERS[:3]), \
+             patch.object(gsa, "saved_route", return_value=None), \
+             patch.object(anisette, "advertised", return_value={}), \
+             patch.object(gsa, "GrandSlam", return_value=gs), \
+             patch.object(gsa, "login_on", side_effect=gsa.Other("server refused")) as attempt:
+            with self.assertRaisesRegex(gsa.Other, "server refused"):
+                gsa.login("same@example.test", "test-only", lambda _: None, lambda _: None, None)
+        self.assertEqual(attempt.call_count, 3)
+
+    def test_saved_token_does_not_fetch_url_bag_before_it_is_needed(self):
+        client = Mock()
+        server = Mock(info={"client_info": "test", "user_agent": "test"})
+        with patch.object(gsa, "http_client", return_value=client), \
+             patch.object(anisette.Anisette, "for_claim", return_value=server):
+            gsa.GrandSlam(anisette.SERVERS[0], {}, anisette.ADVERTISED)
+        client.get.assert_not_called()
+
     def test_anisette_timeout_has_a_distinct_error(self):
         client = Mock()
         client.post.side_effect = http.HttpError("it did not answer in time", timeout=True)
