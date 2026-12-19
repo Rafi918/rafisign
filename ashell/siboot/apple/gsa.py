@@ -601,10 +601,12 @@ def check_code(gs, spd, way, code):
             r = gs.http.get(gs.url("validateCode"), headers=h)
             _auth_status(r)
             reply = bare_plist(r.read())
-            if not reply or not isinstance(reply.get("Status"), dict):
-                raise Other("خدمة التحقق من Apple أرسلت رداً غير صالح")
+            # Apple can send ec/em at the top level or under Status.
+            status = reply.get("Status", reply) if reply is not None else None
+            if not isinstance(status, dict) or type(status.get("ec")) is not int:
+                raise Other("رد رمز التحقق من Apple غير صالح (HTTP %d)" % r.status)
             try:
-                check(reply)
+                check({"Status": status})
                 if not r.ok:
                     raise Other("خدمة التحقق من Apple أعادت HTTP %d" % r.status)
                 return True

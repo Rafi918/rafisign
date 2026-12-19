@@ -508,6 +508,17 @@ class PortalAnisette(unittest.TestCase):
         self.assertEqual(calls[1].kwargs["headers"].get("X-Mme-Client-Info"), anisette.CURRENT_MAC_CLIENT_INFO)
         self.assertEqual(self.gs.info["client_info"], "<Windows>")
 
+    def test_verification_reads_flat_apple_status_codes(self):
+        apple = Apple("x")
+        credentials = {"adsid": "000123", "GsIdmsToken": "token"}
+        for code, accepted in ((0, True), (-21669, False)):
+            with self.subTest(code=code):
+                with patch.object(apple, "get", return_value=Response(200, plistlib.dumps({"ec": code}))):
+                    self.assertEqual(gsa.check_code(apple, credentials, gsa.DEVICES, "123456"), accepted)
+        with patch.object(apple, "get", return_value=Response(403, plistlib.dumps({"ec": 0}))):
+            with self.assertRaises(gsa.Other):
+                gsa.check_code(apple, credentials, gsa.DEVICES, "123456")
+
     def test_verification_does_not_accept_an_html_error_as_a_valid_code(self):
         apple = Apple("x")
         credentials = {"adsid": "000123", "GsIdmsToken": "token"}
