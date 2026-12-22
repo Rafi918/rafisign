@@ -1,4 +1,5 @@
 """Side-by-side RafiBoot. Never update the stable launcher from this entry point."""
+import http.client as wire
 import queue
 import threading
 import time
@@ -18,10 +19,32 @@ def reason(exc):
         if isinstance(exc, gsa.ResumeTimeout):
             return "انتهت مهلة استعادة الجلسة"
         if isinstance(exc, http.HttpError):
-            phase = str(exc).split(":", 1)[0]
+            phase = exc.phase or str(exc).split(":", 1)[0]
             if phase not in ("TCP", "DNS", "TLS", "proxy/TLS", "HTTP send", "HTTP response", "HTTP body"):
                 phase = "HTTP"
-            return phase + (" · انتهت مهلة الاتصال" if exc.timeout else " · الاتصال أو الرد غير مكتمل")
+            labels = [exc.service] if exc.service else []
+            operation = getattr(exc, "operation", None)
+            if operation in ("init", "complete", "apptokens"):
+                labels.append(operation)
+            labels.append(phase)
+            cause = exc.__cause__
+            if exc.timeout:
+                labels.append("timeout")
+            elif isinstance(cause, wire.RemoteDisconnected):
+                labels.append("closed without reply")
+            elif isinstance(cause, ConnectionResetError):
+                labels.append("connection reset")
+            elif isinstance(cause, BrokenPipeError):
+                labels.append("broken pipe")
+            elif isinstance(cause, wire.IncompleteRead):
+                labels.append("incomplete body")
+            else:
+                labels.append("الاتصال أو الرد غير مكتمل")
+            if exc.network:
+                labels.append(exc.network)
+            if exc.elapsed is not None:
+                labels.append("%.1fs" % exc.elapsed)
+            return " · ".join(labels)
         exc = exc.__cause__
     return "تعذّر التحقق"
 
@@ -80,9 +103,16 @@ def wifi(say, timeout=10):
 def check_session(say):
     """One explicit saved-session check with no account, route or team commits."""
     from .app import saved_team
-    if gsa.Account.load() is None:
+    saved = gsa.Account.load()
+    if saved is None:
         say("ماكو جلسة محفوظة. افتح rafiboot3 وسجّل دخولك من الإعدادات.")
         return 1
+    route = gsa.saved_route()
+    selected = anisette.chosen()
+    if route and selected and route[0] != selected:
+        say("الخادم المحدد يختلف عن مسار الجلسة المحفوظة")
+    if not saved.xcode_token or not saved.token_fresh():
+        say("رمز التوقيع مفقود أو منتهي أو باقي عليه أقل من 10 دقايق")
     team = saved_team()
     stage = "استعادة جلسة Apple"
     start = time.monotonic()
@@ -94,7 +124,7 @@ def check_session(say):
         say("2/2 · " + stage)
         teams = portal.Portal(gs, account, persist=False).teams()
     except Exception as error:
-        say("✗ %s · %s · %.1fs" % (stage, reason(error), time.monotonic() - start))
+        say("✗ %s · %s · المجموع %.1fs" % (stage, reason(error), time.monotonic() - start))
         return 1
     if not team or not any(t.id == team[0] for t in teams):
         say("تعذّر تأكيد الفريق المحفوظ. ما غيّرنا الفريق.")

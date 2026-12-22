@@ -217,7 +217,8 @@ class GrandSlam:
                 r = self.http.post(url, headers=headers, body=data)
                 text = r.read()
             except http.HttpError as e:
-                if initial and attempt == 0 and isinstance(e.__cause__, (ConnectionResetError, BrokenPipeError)):
+                if (initial and attempt == 0 and e.before_send
+                        and isinstance(e.__cause__, (ConnectionResetError, BrokenPipeError))):
                     log("gsa: initial connection interrupted, retrying once")
                     time.sleep(1)
                     continue
@@ -381,6 +382,8 @@ def _post(gs, url, body):
             operation = body.get("Request", {}).get("o")
             phase = {"init": "بدء تسجيل الدخول", "complete": "التحقق من جلسة الدخول",
                      "apptokens": "طلب رمز التوقيع"}.get(operation, "تسجيل الدخول")
+            if operation in ("init", "complete", "apptokens"):
+                e.__cause__.operation = operation
             if operation == "init" and isinstance(e.__cause__.__cause__, (ConnectionResetError, BrokenPipeError)):
                 raise SignInNetworkError("انقطع الاتصال بـ gsa.apple.com عند بدء الدخول (%s)" % e) from e
             raise SignInNetworkError("%s عند gsa.apple.com: %s" % (phase, e)) from e

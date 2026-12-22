@@ -25,10 +25,26 @@ import zlib
 IDLE = 45.0          # an idle kept connection older than this is dropped
 
 
+def _service(url):
+    """Classify locally. URLs, identifiers and request fields never reach the report."""
+    target = urllib.parse.urlsplit(url)
+    if target.hostname == "gsa.apple.com":
+        return "Apple lookup" if target.path.endswith("/lookup") else "Apple GSA"
+    if target.hostname == "developerservices2.apple.com":
+        return "Apple Developer"
+    if target.path.endswith("/v3/client_info"):
+        return "Anisette client_info"
+    if target.path.endswith("/v3/get_headers"):
+        return "Anisette get_headers"
+    return "HTTPS"
+
+
 class HttpError(Exception):
     def __init__(self, message, timeout=False):
         super().__init__(message)
         self.timeout = timeout
+        self.service = self.phase = self.network = self.elapsed = None
+        self.before_send = False
 
 
 def _tls_context():
@@ -135,6 +151,14 @@ class Response:
             return None
 
     def chunk(self, size=1 << 20):
+        try:
+            return self._chunk(size)
+        except HttpError as error:
+            error.service = _service(self.url)
+            error.phase = "HTTP body"
+            raise
+
+    def _chunk(self, size):
         """The next piece of the body as the server meant it (b"" at its
         end)."""
         while not self._done:
@@ -300,6 +324,7 @@ class Client:
             started = time.monotonic()
             family = None
             phase = "TCP"
+            before_send = True
             try:
                 # Connect explicitly so resets before the request are
                 # distinguishable from a lost reply after sending it.
@@ -312,6 +337,7 @@ class Client:
                     conn.putheader(k, v)
                 if body is not None or method in ("POST", "PUT", "PATCH"):
                     conn.putheader("Content-Length", str(len(body or b"")))
+                before_send = False
                 conn.endheaders(body)
                 started = time.monotonic()
                 phase = "HTTP response"
@@ -330,10 +356,15 @@ class Client:
                         e, (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError)):
                     continue
                 detail = cause(e) if isinstance(e, OSError) else type(e).__name__
+                elapsed = time.monotonic() - started
+                network = {socket.AF_INET: "IPv4", socket.AF_INET6: "IPv6"}.get(family)
                 if self.same_origin and phase == "HTTP response":
-                    network = {socket.AF_INET: "IPv4", socket.AF_INET6: "IPv6"}.get(family, "IP")
-                    detail += " [%s %.1fs]" % (network, time.monotonic() - started)
-                raise HttpError("%s: %s" % (phase, detail), isinstance(e, (socket.timeout, TimeoutError))) from e
+                    detail += " [%s %.1fs]" % (network or "IP", elapsed)
+                error = HttpError("%s: %s" % (phase, detail), isinstance(e, (socket.timeout, TimeoutError)))
+                error.service, error.phase = _service(url), phase
+                error.network, error.elapsed = network, elapsed
+                error.before_send = before_send
+                raise error from e
             return Response(raw, conn, url, self._release_to(key))
         raise HttpError("no answer")
 

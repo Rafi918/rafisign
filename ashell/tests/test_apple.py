@@ -264,6 +264,8 @@ class PortalAnisette(unittest.TestCase):
             with self.assertRaisesRegex(gsa.SignInNetworkError, "HTTP response"):
                 gsa._post(self.gs, "https://gsa.apple.com/", gsa.request_body({"o": "init"}))
 
+        conn.endheaders.assert_called_once()
+
     def test_limit_never_replays_request_or_logs_body(self):
         self.gs.http.post.return_value = Response(429, b"secret")
         with self.assertRaises(gsa.Stop) as error:
@@ -303,6 +305,7 @@ class PortalAnisette(unittest.TestCase):
 
     def test_initial_reset_retried_once_without_replaying_other_requests(self):
         error = gsa.http.HttpError("connection reset")
+        error.before_send = True
         error.__cause__ = ConnectionResetError()
         url = "https://gsa.apple.com/grandslam/GsService2"
         with patch.object(gsa.time, "sleep"):
@@ -317,6 +320,7 @@ class PortalAnisette(unittest.TestCase):
 
     def test_initial_reset_respects_cancellation(self):
         error = gsa.http.HttpError("connection reset")
+        error.before_send = True
         error.__cause__ = ConnectionResetError()
         self.gs.http.post.side_effect = error
         self.gs.check_attempt = Mock(side_effect=[None, gsa.Cancelled()])

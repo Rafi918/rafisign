@@ -83,6 +83,40 @@ class Preview(unittest.TestCase):
             connection.endheaders.assert_called_once()
             connection.close.assert_called_once()
 
+    def test_session_transport_error_is_attributed_without_replay(self):
+        import socket
+        gs = gsa.GrandSlam.__new__(gsa.GrandSlam)
+        gs.http = gsa.http_client()
+        gs.check_attempt = Mock()
+        gs.info = {"client_info": "client", "user_agent": "test"}
+        conn = Mock()
+        conn.sock.family = socket.AF_INET
+        conn.getresponse.side_effect = ConnectionResetError("private@example.org")
+        with patch.object(gs.http, "_take", return_value=(conn, False)):
+            try:
+                gsa._post(gs, "https://gsa.apple.com/private", gsa.request_body({"o": "apptokens"}))
+            except gsa.SignInNetworkError as exc:
+                report = v3.reason(exc)
+            else:
+                self.fail("a reset is not a successful response")
+        self.assertIn("Apple GSA · apptokens · HTTP response · connection reset · IPv4", report)
+        self.assertNotIn("private", report)
+        conn.endheaders.assert_called_once()
+
+    def test_anisette_close_and_timeout_are_distinct(self):
+        from http.client import RemoteDisconnected
+        for exc, expected in [(RemoteDisconnected(), "closed without reply"), (TimeoutError(), "timeout")]:
+            conn = Mock()
+            conn.getresponse.side_effect = exc
+            client = gsa.http_client()
+            with patch.object(client, "_take", return_value=(conn, False)):
+                with self.assertRaises(http.HttpError) as error:
+                    client.post("https://host.invalid/v3/get_headers?private", body=b"secret")
+            report = v3.reason(error.exception)
+            self.assertIn("Anisette get_headers · HTTP response · " + expected, report)
+            self.assertNotIn("private", report)
+            self.assertNotIn("secret", report)
+
     def test_redact_failure(self):
         msg = v3.reason(http.HttpError("HTTP response: user@secret 123456", timeout=True))
         self.assertIn("HTTP response", msg)
