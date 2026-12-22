@@ -166,18 +166,24 @@ class Portal:
                 raise PortalError(str(error)) from error
             changed = getattr(self.gs, "portal_route_changed", False) is True
             if changed or self.account.xcode_token == rejected:
+                previous = self.account.xcode_token, self.account.xcode_expiry_ms
                 try:
                     gsa.app_token(self.gs, self.account)
                     if (not self.account.xcode_token or self.account.xcode_token == rejected
                             or not self.account.token_fresh()):
                         raise gsa.Other("No fresh token")
                 except gsa.Stop as error:
+                    self.account.xcode_token, self.account.xcode_expiry_ms = previous
                     # Respect throttling and account locks.
                     raise PortalError(str(error)) from error
                 except (gsa.LoginError, http.HttpError, RuntimeError) as error:
+                    self.account.xcode_token, self.account.xcode_expiry_ms = previous
+                    if rejected is None:
+                        # A route change isn't evidence that Apple rejected the prior session.
+                        raise PortalError("تعذّر تحديث رمز التوقيع على الخادم البديل") from error
                     cause = error
                     while cause is not None:
-                        if isinstance(cause, (anisette.Unavailable, http.HttpError, gsa.ServiceRefused)):
+                        if isinstance(cause, (anisette.Unavailable, http.HttpError, gsa.ServiceRefused, gsa.SignInNetworkError)):
                             raise PortalError("تعذّر الاتصال بخدمة التوقيع أثناء تجديد الجلسة") from error
                         cause = cause.__cause__
                     self._invalidate_token()
@@ -242,17 +248,22 @@ class Portal:
             text = r.read()
         except http.HttpError as e:
             raise PortalError("developer services: %s" % e) from e
+        if r.status == 429 or r.status >= 500:
+            raise PortalError("developer services answered HTTP %d" % r.status)
         try:
             reply = plistlib.loads(text)
             if not isinstance(reply, dict):
                 raise ValueError
         except Exception:
-            raise PortalError("developer services answered HTTP %d: %s" % (r.status, text[:160].decode(
-                "utf-8", "replace")))
+            raise PortalError("developer services: invalid plist (HTTP %d)" % r.status) from None
         code = reply.get("resultCode", 0)
-        if isinstance(code, int) and code != 0:
+        if isinstance(code, str) and code.removeprefix("-").isdigit() and code.isascii() and len(code) <= 10:
+            code = int(code)
+        if type(code) is not int or (not code and not 200 <= r.status < 300):
+            raise PortalError("developer services: invalid result (HTTP %d)" % r.status)
+        if code != 0:
             message = _s(reply, "userString") or _s(reply, "resultString") or "refused"
-            log("portal: %s -> %d %s" % (endpoint, code, message))
+            log("portal: %s -> %d" % (endpoint, code))
             raise PortalError(message, code)
         return reply
 

@@ -144,12 +144,23 @@ class Response:
                 self.close(False)
                 raise HttpError("the answer broke off: %s" % cause(e), isinstance(e, socket.timeout)) from e
             if not data:
+                # read1 can report EOF without raising IncompleteRead.
+                if getattr(self.raw, "length", None) or (self._inflate and not self._inflate.eof
+                                                        and self.status not in (204, 304)
+                                                        and self.raw.getheader("Content-Length") != "0"
+                                                        and getattr(self.raw, "_method", None) != "HEAD"):
+                    self.close(False)
+                    raise HttpError("HTTP body: incomplete response")
                 self._done = True
                 tail = self._inflate.flush() if self._inflate is not None else b""
                 self.close(not self.raw.will_close)
                 return tail
             if self._inflate is not None:
-                data = self._inflate.decompress(data)
+                try:
+                    data = self._inflate.decompress(data)
+                except zlib.error as error:
+                    self.close(False)
+                    raise HttpError("HTTP body: invalid compression") from error
                 if not data:
                     continue
             return data
@@ -191,10 +202,11 @@ def _proxy_for(scheme, host):
 class Client:
     """`fresh`: a new connection for every request. Thread-safe."""
 
-    def __init__(self, timeout=30.0, user_agent=None, fresh=False):
+    def __init__(self, timeout=30.0, user_agent=None, fresh=False, same_origin=False):
         self.timeout = timeout
         self.user_agent = user_agent
         self.fresh = fresh
+        self.same_origin = same_origin
         self._idle = {}
         self._lock = threading.Lock()
 
@@ -262,6 +274,15 @@ class Client:
             resp = self._send(key, method, target, headers, body, timeout, url)
             if follow and resp.status in (301, 302, 303, 307, 308) and resp.headers.get("Location"):
                 location = urllib.parse.urljoin(url, resp.headers.get("Location"))
+                if self.same_origin:
+                    try:
+                        dest = urllib.parse.urlsplit(location)
+                        origin = (dest.scheme, dest.hostname, dest.port or (443 if dest.scheme == "https" else 80))
+                        if origin != key or dest.username is not None:
+                            raise ValueError()
+                    except ValueError:
+                        resp.close()
+                        raise HttpError("blocked redirect outside authentication origin") from None
                 resp.read()
                 if resp.status == 303 or (resp.status in (301, 302) and method == "POST"):
                     method, body = "GET", None
@@ -273,22 +294,36 @@ class Client:
     def _send(self, key, method, target, headers, body, timeout, url):
         for attempt in range(2):
             conn, kept = self._take(key, timeout)
+            phase = "TCP"
             try:
+                # Connect explicitly so resets before the request are
+                # distinguishable from a lost reply after sending it.
+                if conn.sock is None:
+                    conn.connect()
+                phase = "HTTP send"
                 conn.putrequest(method, target, skip_accept_encoding=True)
                 for k, v in headers.pairs:
                     conn.putheader(k, v)
                 if body is not None or method in ("POST", "PUT", "PATCH"):
                     conn.putheader("Content-Length", str(len(body or b"")))
                 conn.endheaders(body)
+                phase = "HTTP response"
                 raw = conn.getresponse()
-            except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError) as e:
-                conn.close()
-                if kept and attempt == 0:
-                    continue        # a kept connection the server closed: once more on a new one
-                raise HttpError(cause(e)) from e
             except Exception as e:
+                if isinstance(e, socket.gaierror):
+                    phase = "DNS"
+                elif isinstance(e, ssl.SSLError):
+                    phase = "TLS"
+                elif phase == "TCP" and conn.sock is not None:
+                    # HTTPConnection assigns sock after TCP, before CONNECT
+                    # and before HTTPSConnection wraps it in TLS.
+                    phase = "proxy/TLS" if getattr(conn, "_tunnel_host", None) else "TLS"
                 conn.close()
-                raise HttpError(cause(e), isinstance(e, (socket.timeout, TimeoutError))) from e
+                if kept and attempt == 0 and method in ("GET", "HEAD") and isinstance(
+                        e, (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError)):
+                    continue
+                detail = cause(e) if isinstance(e, OSError) else type(e).__name__
+                raise HttpError("%s: %s" % (phase, detail), isinstance(e, (socket.timeout, TimeoutError))) from e
             return Response(raw, conn, url, self._release_to(key))
         raise HttpError("no answer")
 

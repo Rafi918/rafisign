@@ -30,7 +30,7 @@ def http_client():
     """GrandSlam's client: HTTP/1.1 with its fields as written (title
     case), a fresh connection per request (GSA has answered reused ones with
     5xx: SideSign 35993d7, isideload f6a4d5d)."""
-    return http.Client(timeout=60, fresh=True)
+    return http.Client(timeout=60, fresh=True, same_origin=True)
 
 
 class LoginError(Exception):
@@ -104,7 +104,9 @@ def check(response):
     if code == 0:
         return
     what = "%d %s" % (code, status.get("em") or "")
-    log("gsa: Apple answered %s" % what)
+    log("gsa: Apple answered %d" % code)
+    if code == -29004:
+        raise Stop("Apple -29004: بيانات بيئة الدخول غير متطابقة. توقّف وجرب لاحقاً.")
     if code in (-20101, -20970, -22406):
         raise WrongPassword(what)
     if code in (-80045, -80046, -23782, -22410):   # -22410: an identity provisioned under another client info
@@ -210,22 +212,19 @@ class GrandSlam:
         # Retry only the initial challenge on a dropped transport. Never
         # replay a password proof, verification code, or token request.
         initial = body.get("Request", {}).get("o") == "init"
-        # A 429 is often momentary (iloader 2.3.4): ask again after 2 s and 5 s.
-        for delay in (2, 5, None):
+        for attempt in range(2):
             self.check_attempt()
             try:
                 r = self.http.post(url, headers=headers, body=data)
                 text = r.read()
             except http.HttpError as e:
-                if initial and delay == 2 and isinstance(e.__cause__, (ConnectionResetError, BrokenPipeError)):
+                if initial and attempt == 0 and isinstance(e.__cause__, (ConnectionResetError, BrokenPipeError)):
                     log("gsa: initial connection interrupted, retrying once")
                     time.sleep(1)
                     continue
                 raise RuntimeError(str(e)) from e
-            if r.status == 429 and delay is not None and not self.provisional:
-                log("gsa: 429 from Apple; asking again in %d s" % delay)
-                time.sleep(delay)
-                continue
+            if r.status == 429:
+                raise Stop("Apple is limiting sign-ins (HTTP 429). Wait before trying again.")
             break
         if not r.ok:
             # GrandSlam explains some refusals (401) in a plist with a Status.
@@ -233,11 +232,10 @@ class GrandSlam:
             if d and isinstance(d.get("Response"), dict) and "Status" in d["Response"]:
                 log("gsa: HTTP %d with a Status" % r.status)
                 return d["Response"]
-            raise RuntimeError("HTTP %d from Apple: %s" % (r.status, text[:200].decode("utf-8", "replace")))
+            raise RuntimeError("HTTP %d from Apple" % r.status)
         d = bare_plist(text)
         if d is None:
-            raise RuntimeError("Apple answered with something that is not a plist: %s"
-                               % text[:200].decode("utf-8", "replace"))
+            raise RuntimeError("Apple answered with something that is not a plist")
         return d["Response"] if isinstance(d.get("Response"), dict) else d
 
     def headers(self):
@@ -351,7 +349,7 @@ def _session_hmac(key, label):
 
 def _gsa_failure(e):
     """HTTP failures from gsa.apple.com: a 503 is Apple refusing the request
-    before it reads the anisette data, and a 429 left after the retries is
+    before it reads the anisette data, and a 429 is
     throttling, so no other server would do better."""
     text = str(e)
     if "HTTP 503" in text:
@@ -385,7 +383,7 @@ def _post(gs, url, body):
             phase = {"init": "بدء تسجيل الدخول", "complete": "التحقق من جلسة الدخول",
                      "apptokens": "طلب رمز التوقيع"}.get(operation, "تسجيل الدخول")
             if operation == "init" and isinstance(e.__cause__.__cause__, (ConnectionResetError, BrokenPipeError)):
-                raise SignInNetworkError("انقطع الاتصال بـ gsa.apple.com عند بدء الدخول. جرّب تحديث جلسة Apple من الإعدادات على شبكة ثانية.") from e
+                raise SignInNetworkError("انقطع الاتصال بـ gsa.apple.com عند بدء الدخول (%s)" % e) from e
             raise SignInNetworkError("%s عند gsa.apple.com: %s" % (phase, e)) from e
         raise _gsa_failure(e) from e
 
@@ -555,7 +553,10 @@ def service_error(reply):
         return None
     e = errors[0]
     text = lambda k: e.get(k) if isinstance(e.get(k), str) else ""
-    return text("code"), ": ".join(t for t in (text("title"), text("message")) if t)
+    return str(e["code"]) if type(e.get("code")) is int else text("code"), ": ".join(t for t in (text("title"), text("message")) if t)
+
+
+RECENT_CODE = object()
 
 
 def send_code(gs, spd, way):
@@ -584,7 +585,9 @@ def send_code(gs, spd, way):
             log("gsa: code by %s to number %d requested (%d)%s" % (mode, number, r.status,
                                                                   ": %s %s" % error if error else ""))
             way = ("phone", number, call)
-            if 200 <= r.status < 300:
+            if error and error[0] in ("-22979", "-22981"):
+                return RECENT_CODE, way
+            if 200 <= r.status < 300 and not error:
                 return None, way
             if r.status == 412:
                 listed = ways_of(reply).numbers
@@ -592,8 +595,6 @@ def send_code(gs, spd, way):
                 if theirs is not None and theirs != number and not retried:
                     number = theirs
                     continue
-                return None, way
-            if error and error[0] in ("-22979", "-22981"):
                 return None, way
             return ("%s %s" % error if error else "HTTP %d" % r.status), way
         return None, way
@@ -692,7 +693,7 @@ def answer_of(text):
         return ("way", DEVICES)
     if text == "again":
         return ("again",)
-    return ("code", "".join(ch for ch in text if ch.isascii() and ch.isdigit()))
+    return ("code", "".join(str(int(ch)) for ch in text if ch.isdecimal()))
 
 
 def second_factor(gs, spd, by_phone, sent, ask):
@@ -701,8 +702,8 @@ def second_factor(gs, spd, by_phone, sent, ask):
     the same again), as SideStore and siboot offer them. Apple refusing to
     send the code the way it asked for, or an account with nowhere to send
     one (no trusted number or device: an Apple ID made without a phone), is
-    NoCode at once, so the other client is tried: Apple may not ask that one
-    for a code."""
+    NoCode at once. Do not change route during verification."""
+    gs.verification_started = True
     ways = account_ways(gs, spd)
     if not ways.numbers and ways.no_devices:
         raise NoCode("this Apple ID has no trusted phone number or Apple device")
@@ -713,19 +714,27 @@ def second_factor(gs, spd, by_phone, sent, ask):
     else:
         way = DEVICES
     send, chosen, hint = not sent, False, None
+    limited = False
     for _ in range(8):
         if send:
             why, way = send_code(gs, spd, way)
-            if why is not None:
+            if why is RECENT_CODE:
+                limited = True
+            elif why is not None:
                 if not chosen:
                     raise NoCode(why)
                 hint = "Apple did not send it that way (%s): choose another." % why
             send = False
-        answer = ask(prompt(way, ways, hint))
+        if limited:
+            answer = ask(CodePrompt("Apple ما أرسلت رمز جديد بسبب كثرة الطلبات. أدخل آخر رمز وصلك أو انتظر.", []))
+        else:
+            answer = ask(prompt(way, ways, hint))
         hint = None
         if answer is None:
             raise Cancelled()
         a = answer_of(answer)
+        if limited and a[0] != "code":
+            raise Stop("Apple حدّت طلبات التحقق. انتظر قبل طلب رمز جديد.")
         if a[0] == "way":
             way, send, chosen = a[1], True, True
         elif a[0] == "again":
@@ -761,7 +770,7 @@ def app_token(gs, account):
     if token is None:
         raise Other("the app token is not a plist")
     if token.get("status-code") != 200:
-        raise Other("app token refused: %r" % token)
+        raise Other("app token refused")
     entry = (token.get("t") or {}).get(app) if isinstance(token.get("t"), dict) else None
     if not isinstance(entry, dict):
         raise Other("no xcode token")
@@ -972,6 +981,7 @@ def _login(email, password, ask, status, store_client, guard):
             attempts += 1
             status("الاتصال بـ Apple عبر %s · محاولة %d من 3" % (host, attempts))
             log("gsa: trying %s as %s (%s)" % (host, claim, gs.info["client_info"]))
+            gs.verification_started = False
             asked = False
 
             def verify_code(prompt):
@@ -986,19 +996,19 @@ def _login(email, password, ask, status, store_client, guard):
                     raise Other("Apple ما أصدرت رمز توقيع صالح")
                 return gs, account
             except ServiceRefused as e:
-                if asked:
+                if asked or gs.verification_started:
                     raise
                 log("gsa: %s as %s: %s" % (host, claim, e.args[0]))
                 refused.append(claim)
                 last = e
             except NoCode as e:
-                if asked:
+                if asked or gs.verification_started:
                     raise
                 log("gsa: %s as %s: Apple sent no code (%s)" % (host, claim, e.args[0]))
                 no_code.append(claim)
                 last = e
             except IdentityRefused as e:
-                if asked:
+                if asked or gs.verification_started:
                     raise
                 log("gsa: %s as %s: identity refused (%s)" % (host, claim, e.args[0]))
                 with gs.anisette_lock:
@@ -1007,8 +1017,10 @@ def _login(email, password, ask, status, store_client, guard):
             except (WrongPassword, Stop, Cancelled):
                 raise
             except Other as e:
-                if asked:
+                if asked or gs.verification_started:
                     raise
+                if "HTTP 429" in str(e):
+                    raise Stop("Anisette HTTP 429. Wait before trying again.") from e
                 log("gsa: %s as %s: %s" % (host, claim, e))
                 last = e
                 if _is_transport_error(e):
@@ -1133,7 +1145,7 @@ def _resume_saved(check_attempt):
                 log("gsa: resume fell back to %s (saved server %s failed: %s)"
                     % (server, route[0], last))
             return gs, account, minted
-        except (Stop, ResumeTimeout):
+        except (Stop, ResumeTimeout, SignInNetworkError, Cancelled):
             raise
         except (LoginError, http.HttpError, RuntimeError) as e:
             text = str(e)

@@ -208,14 +208,18 @@ class Anisette:
             reply = self._get_headers(client, body, gs.check_attempt)
             gs.check_attempt()
             if reply.get("result") == "Headers":
-                return Headers(str(reply.get("X-Apple-I-MD-M") or ""), str(reply.get("X-Apple-I-MD") or ""),
+                machine, otp = reply.get("X-Apple-I-MD-M"), reply.get("X-Apple-I-MD")
+                if not all(isinstance(v, str) and v.isascii() and v.isprintable() and v.strip()
+                           for v in (machine, otp)):
+                    raise Unavailable("%s: incomplete Anisette V3 headers" % self.server)
+                return Headers(machine, otp,
                                str(reply.get("X-Apple-I-MD-RINFO") or "17106176"), self.device_id())
             message = str(reply.get("message") or json.dumps(reply))
-            log("anisette: %s get_headers: %s" % (self.server, message))
+            log("anisette: %s get_headers refused" % self.server)
             if "-45061" in message:
                 self.forget()
                 continue
-            raise RuntimeError("anisette server refused: %s" % message)
+            raise RuntimeError("anisette server refused get_headers")
         raise RuntimeError("anisette provisioning kept failing")
 
     def _get_headers(self, client, body, check_attempt=lambda: None):

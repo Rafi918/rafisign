@@ -232,6 +232,75 @@ class PortalAnisette(unittest.TestCase):
         self.gs.check_attempt = lambda: None
         self.gs.info = {"client_info": "old", "user_agent": "old"}
 
+    def test_limited_phone_does_not_request_a_second_code(self):
+        self.gs.http.put.return_value = Response(412, b'{"serviceErrors":[{"code":-22979}]}')
+        with patch.object(gsa, "account_ways", return_value=gsa.Ways([], False)), \
+             patch.object(gsa, "_second_factor_headers", return_value={}), self.assertRaises(gsa.Stop):
+            gsa.second_factor(self.gs, {}, True, False, lambda _: "again")
+        self.gs.http.put.assert_called_once()
+
+    def test_environment_mismatch_stops_login(self):
+        with self.assertRaisesRegex(gsa.Stop, "-29004"):
+            gsa.check({"Status": {"ec": -29004}})
+
+    def test_decimal_code_normalization(self):
+        self.assertEqual(gsa.answer_of("١۲ ٣-۴56"), ("code", "123456"))
+
+    def test_auth_redirect_does_not_relay_headers_or_body(self):
+        client = gsa.http_client()
+        for location in ("https://other.example/", "http://gsa.apple.com/", "https://gsa.apple.com:444/"):
+            redirect = Mock(status=307, headers={"Location": location})
+            with patch.object(client, "_send", return_value=redirect) as send:
+                with self.assertRaisesRegex(gsa.http.HttpError, "redirect"):
+                    client.post("https://gsa.apple.com/auth", body=b"private")
+                send.assert_called_once()
+                redirect.close.assert_called_once()
+
+    def test_reset_phase_survives_gsa_error(self):
+        self.gs.http = gsa.http_client()
+        conn = Mock()
+        conn.getresponse.side_effect = ConnectionResetError()
+        with patch.object(self.gs.http, "_connect", return_value=conn), patch.object(gsa.time, "sleep"):
+            with self.assertRaisesRegex(gsa.SignInNetworkError, "HTTP response"):
+                gsa._post(self.gs, "https://gsa.apple.com/", gsa.request_body({"o": "init"}))
+
+    def test_limit_never_replays_request_or_logs_body(self):
+        self.gs.http.post.return_value = Response(429, b"secret")
+        with self.assertRaises(gsa.Stop) as error:
+            gsa._post(self.gs, "https://gsa.apple.com/", gsa.request_body({"o": "complete"}))
+        self.gs.http.post.assert_called_once()
+        self.assertNotIn("secret", str(error.exception))
+
+    def test_failed_route_change_preserves_token(self):
+        self.gs.portal_route_changed = True
+        self.gs.anisette.headers.return_value = Headers()
+        account = gsa.Account(xcode_token="old", xcode_expiry_ms=123)
+        def failed(gs, saved):
+            saved.xcode_token = ""
+            raise gsa.Other("missing token")
+        with patch.object(gsa, "app_token", side_effect=failed), patch.object(account, "save") as save:
+            with self.assertRaises(portal.PortalError) as error:
+                portal.Portal(self.gs, account).teams()
+            self.assertNotIsInstance(error.exception, portal.SignInRequired)
+            self.assertEqual((account.xcode_token, account.xcode_expiry_ms), ("old", 123))
+            save.assert_not_called()
+
+    def test_bad_portal_responses_are_not_success(self):
+        self.gs.anisette.headers.return_value = Headers()
+        for code, reply in [(503, {}), (200, {"resultCode": "bad"}), (429, {"resultCode": 1100})]:
+            self.gs.http.post.return_value = Response(code, plistlib.dumps(reply))
+            with self.assertRaises(portal.PortalError) as error:
+                portal.Portal(self.gs, gsa.Account(xcode_token="old")).teams()
+            self.assertNotIsInstance(error.exception, portal.SignInRequired)
+
+    def test_incomplete_anisette_headers_fail_before_apple(self):
+        server = anisette.Anisette(anisette.SERVERS[0], {"client_info": "test"})
+        server.adi_pb = b"test"
+        with patch.object(server, "_get_headers", return_value={"result": "Headers"}):
+            with self.assertRaises(anisette.Unavailable):
+                server.headers(self.gs.http, self.gs)
+        self.gs.http.post.assert_not_called()
+
     def test_initial_reset_retried_once_without_replaying_other_requests(self):
         error = gsa.http.HttpError("connection reset")
         error.__cause__ = ConnectionResetError()
