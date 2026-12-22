@@ -69,6 +69,7 @@ Ctrl-C.
 |---|---|
 | `siboot` | Opens siboot. Typed in another a-Shell window while siboot runs, it opens that one's page. |
 | `siboot update` | Puts the published build in place of this one (also: About › Check for updates, which starts siboot again into it; or the install line again). |
+| `rafiboot shortcut` | Runs daily renewal and asks iOS to run RafiDone with a summary. See the setup below. |
 | `rafiboot daily` | Also restores missing App IDs for installed apps outside the registry with a matching team, exact identifier and certificate. This can consume free weekly App ID slots. |
 | `rafiboot renew` | Renews every app from the saved sign-in, without the page: the registry's apps, any other app signed with the same certificate, and a fresh sign-in seed for RafiSign. One line per app, a summary, and an exit code — made for a Shortcut (LocalDevVPN on, then Execute Command). No new sign-in ever happens here; a dead saved session stops with one line asking for one sign-in on the page. |
 | `siboot log` | Prints siboot's log, to share when something goes wrong. |
@@ -277,3 +278,11 @@ cd ashell && python3 -c "import sys; sys.path.insert(0, '.'); from siboot import
   a-Shell's browser, pairing with the Picture in Picture, sign-in, signing and
   installing, a refresh from a Shortcut, seen working on its owner's iPhone);
   the zip siboot imports from is new to it.
+
+### Daily automation with a separate completion shortcut
+
+1. Create a shortcut named `RafiDone`. Set VPN to Disconnect for LocalDevVPN first. Then show a notification using Shortcut Input.
+2. In the daily automation connect LocalDevVPN once, wait 5 seconds and run a-Shell Execute Command with `python3 ~/Documents/bin/rafiboot shortcut`. Set Open the app and Keep going after an error to Yes. Use Run Immediately. Remove the old `open shortcuts://` line and avoid overlapping SideStore refreshes.
+3. Try while unlocked first. Close the RafiBoot page with `quit`. A busy engine or an open page suppresses the callback to protect the active session. iOS may also block opening apps while locked or suspend a-Shell. Schedule an independent disconnect later, allowing enough time for renewal. Check the timestamp and exit code with `rafiboot status` after the first scheduled run.
+
+The result URL carries only a generic outcome and counts. The command cannot confirm that iOS ran RafiDone. As with daily, restoring missing IDs can use Apple's weekly quota.

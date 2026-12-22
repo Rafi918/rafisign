@@ -360,6 +360,8 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
     def summary():
         done = [r for r in results if r[2] is True]
         failed = [r for r in results if r[2] is False]
+        if outcome is not None:
+            outcome.update(verified=len(done), total=len(done) + len(failed))
         if not done and not failed:
             say(NOTHING_LINE)
             return 1

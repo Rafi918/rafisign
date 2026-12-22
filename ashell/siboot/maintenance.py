@@ -95,7 +95,23 @@ def signing_network(say, *, timeout=8):
             and any(results.get(index, (False, ""))[0] for index in ([2] if anisette.chosen() else range(2, len(targets)))))
 
 
-def run(command, action, say):
+def shortcut(action, outcome, say):
+    """Only the lock owner may dispatch cleanup. No app names or logs in URLs."""
+    from urllib.parse import quote
+    from . import ashell
+
+    def finish(code):
+        message = "اكتمل التجديد" if code == 0 else "التجديد غير مكتمل، راجع rafiboot status"
+        if outcome.get("total"):
+            message += " · تأكدنا من %d من %d" % (outcome["verified"], outcome["total"])
+        url = "shortcuts://run-shortcut?name=RafiDone&input=text&text=" + quote(message, safe="")
+        if ashell._run(["openurl", url]) != 0:
+            say("تعذّر فتح RafiDone. افصل LocalDevVPN يدوياً بعد انتهاء التجديد.")
+
+    return run("renew", action, say, finish=finish)
+
+
+def run(command, action, say, *, finish=None):
     import fcntl
     with open(state.path("maintenance.lock"), "a") as lock:
         try:
@@ -103,31 +119,41 @@ def run(command, action, say):
         except BlockingIOError:
             say("أكو عملية ثانية شغالة، جرّب بعدين")
             return 1
-        if command == "rollback":
-            try:
-                say("رجعنا للمحرك " + update.rollback())
-                return 0
-            except (OSError, RuntimeError) as exc:
-                say(redact(str(exc)))
-                return 1
-        if command not in ("renew", "sync", "repair-id"):
-            return action()
-        lines = [time.strftime("%Y-%m-%d %H:%M:%S") + " " + command]
-
-        if command == "renew":
-            state.write_private(state.path("renew-start.txt"), lines[0])
-
-        def report(line):
-            lines.append(redact(str(line)))
-            say(line)
-
+        code = 1
         try:
-            code = action(report)
-        except Exception as exc:
-            report("تعذرت العملية (%s)" % type(exc).__name__)
-            code = 1
-        state.write_private(state.path("last-" + command + ".txt"),
-                            "\n".join(lines + ["exit=%d" % code]))
-        if command == "renew":
-            state.write_private(state.path("renew-start.txt"), "")
-        return code
+            code = _run_locked(command, action, say)
+            return code
+        finally:
+            if finish:
+                finish(code)
+
+
+def _run_locked(command, action, say):
+    if command == "rollback":
+        try:
+            say("رجعنا للمحرك " + update.rollback())
+            return 0
+        except (OSError, RuntimeError) as exc:
+            say(redact(str(exc)))
+            return 1
+    if command not in ("renew", "sync", "repair-id"):
+        return action()
+    lines = [time.strftime("%Y-%m-%d %H:%M:%S") + " " + command]
+
+    if command == "renew":
+        state.write_private(state.path("renew-start.txt"), lines[0])
+
+    def report(line):
+        lines.append(redact(str(line)))
+        say(line)
+
+    try:
+        code = action(report)
+    except Exception as exc:
+        report("تعذرت العملية (%s)" % type(exc).__name__)
+        code = 1
+    state.write_private(state.path("last-" + command + ".txt"),
+                        "\n".join(lines + ["exit=%d" % code]))
+    if command == "renew":
+        state.write_private(state.path("renew-start.txt"), "")
+    return code

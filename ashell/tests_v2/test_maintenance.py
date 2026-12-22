@@ -65,6 +65,38 @@ class Maintenance(unittest.TestCase):
         self.assertEqual(maintenance.run("renew", renew, lambda line: None), 0)
         other.assert_not_called()
 
+    def test_shortcut_dispatches_after_report_without_private_data(self):
+        from urllib.parse import parse_qs, urlsplit
+        from siboot import ashell
+        for code in (0, 1):
+            def action(report):
+                report("private-app-name")
+                return code
+            def dispatch(args):
+                self.assertIn("exit=%d" % code, state.read_text("last-renew.txt"))
+                self.assertEqual(args[0], "openurl")
+                self.assertNotIn("private-app-name", args[1])
+                query = parse_qs(urlsplit(args[1]).query)
+                self.assertEqual(query["name"], ["RafiDone"])
+                self.assertIn("1 من 2", query["text"][0])
+                self.assertEqual("غير مكتمل" in query["text"][0], code == 1)
+                return 0
+            with patch.object(ashell, "_run", side_effect=dispatch) as call:
+                self.assertEqual(maintenance.shortcut(action, dict(verified=1, total=2), print), code)
+                call.assert_called_once()
+
+    def test_busy_shortcut_does_not_disconnect_another_run(self):
+        from siboot import ashell
+        with patch.object(ashell, "_run") as call:
+            maintenance.run("renew", lambda report: maintenance.shortcut(Mock(), {}, report), print)
+            call.assert_not_called()
+
+    def test_shortcut_cleans_up_after_error(self):
+        from siboot import ashell
+        with patch.object(ashell, "_run", return_value=0) as call:
+            self.assertEqual(maintenance.shortcut(Mock(side_effect=ValueError()), {}, print), 1)
+            call.assert_called_once()
+
     def test_link_survives_resume_but_not_another_login(self):
         account = Account("test@example.org", "001")
         account.save()

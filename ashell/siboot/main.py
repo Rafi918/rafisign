@@ -30,6 +30,7 @@ UPDATED = 75        # main()'s answer when siboot is to start again into a new b
 
 USAGE = """rafiboot          open rafiboot
 rafiboot update   update rafiboot
+rafiboot shortcut daily renewal then run RafiDone in Shortcuts
 rafiboot daily    renew and restore missing IDs for matching apps (uses Apple ID quota)
 rafiboot renew    renew the apps (no page)
 rafiboot fix-all  repair everything, one command
@@ -302,7 +303,7 @@ def main(argv, restarted=False, kept=None):
         say("rafiboot %s" % VERSION)
         return 0
     repair = command == "repair-id" and len(argv) == 2 and argv[1].strip()
-    if not repair and (command in ("-h", "--help", "help") or (command not in (None, "update", "renew", "daily", "fix-all", "log", "sync", "rollback", "status", "doctor")) or len(argv) > 1):
+    if not repair and (command in ("-h", "--help", "help") or (command not in (None, "update", "renew", "daily", "shortcut", "fix-all", "log", "sync", "rollback", "status", "doctor")) or len(argv) > 1):
         say(USAGE)
         return 0 if command in ("-h", "--help", "help") else 2
     if command == "log":
@@ -322,16 +323,19 @@ def main(argv, restarted=False, kept=None):
             show_page(there.url())
             return 1
         return maintenance.run(command, fix_all, say)
-    if command in ("daily", "renew"):
+    if command in ("daily", "renew", "shortcut"):
+        outcome = {}
         def run_renewal(report):
             if there:
                 report("واجهة rafiboot مفتوحة. اكتب quit بالترمنال حتى تتفرغ للتجديد.")
                 return 1
-            if command == "daily":
+            if command in ("daily", "shortcut"):
                 from rafiboot import renew as engine
-                report("rafiboot daily")
-                return engine.renew(report, style, RED, repair_missing=True)
+                report("rafiboot " + command)
+                return engine.renew(report, style, RED, repair_missing=True, outcome=outcome)
             return renew(report, False)
+        if command == "shortcut" and not there:
+            return maintenance.shortcut(run_renewal, outcome, say)
         return maintenance.run("renew", run_renewal, say)
     if repair or command in ("sync", "rollback"):
         if there:

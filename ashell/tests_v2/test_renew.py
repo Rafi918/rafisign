@@ -186,6 +186,17 @@ class Renew(unittest.TestCase):
         self.assertEqual(renew_mod.renew(self.say, self.style, "", sync_only=True), 1)
         self.assertEqual(len(self.seeds), 1)
 
+    def test_shortcut_returns_verified_counts_without_bundle_names(self):
+        from unittest.mock import patch
+        from urllib.parse import unquote
+        with patch.object(main_mod.ashell, "_run", return_value=0) as dispatch:
+            self.assertEqual(main_mod.main(["shortcut"]), 0)
+        dispatch.assert_called_once()
+        url = unquote(dispatch.call_args.args[0][1])
+        self.assertIn("name=RafiDone", url)
+        self.assertIn("2 من 2", url)
+        self.assertNotIn("Guest", url)
+
     def test_daily_restores_only_an_exact_missing_id_and_registers_device_once(self):
         ids = self.fake.app_ids(TEAM)
         self.fake.app_ids = lambda team: [ids[0]]
