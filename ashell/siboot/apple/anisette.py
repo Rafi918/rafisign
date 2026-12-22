@@ -210,10 +210,21 @@ class Anisette:
     def headers(self, client, gs, sim=None):
         """Fresh headers, provisioning first when needed. With `sim`, the
         server first applies the resync data GrandSlam sent with an hsc 434."""
-        for _ in range(3):
+        previous = self.keychain_id, self.adi_pb
+        try:
+            return self._validated_headers(client, gs, sim)
+        except BaseException:
+            self.keychain_id, self.adi_pb = previous
+            raise
+
+    def _validated_headers(self, client, gs, sim):
+        mark = getattr(gs.check_attempt, "mark", lambda stage: None)
+        provisioned = False
+        for _ in range(2):
             gs.check_attempt()
             if self.adi_pb is None:
                 self._provision(gs)
+                provisioned = True
             body = {"identifier": base64.b64encode(self.keychain_id).decode(),
                     "adi_pb": base64.b64encode(self.adi_pb).decode()}
             if sim is not None:
@@ -225,12 +236,18 @@ class Anisette:
                 if not all(isinstance(v, str) and v.isascii() and v.isprintable() and v.strip()
                            for v in (machine, otp)):
                     raise Unavailable("%s: incomplete Anisette V3 headers" % self.server)
+                if provisioned:
+                    self._save()
                 return Headers(machine, otp,
                                str(reply.get("X-Apple-I-MD-RINFO") or "17106176"), self.device_id())
             message = str(reply.get("message") or json.dumps(reply))
             log("anisette: %s get_headers refused" % self.server)
             if "-45061" in message:
-                self.forget()
+                mark("Anisette get_headers -45061")
+                if provisioned or sim is not None or getattr(gs, "verification_started", False) is True:
+                    raise Unavailable("Anisette rejected the current identity (-45061)")
+                # Keep the original on disk. Publish a replacement only after validated headers.
+                self.keychain_id, self.adi_pb = os.urandom(16), None
                 continue
             raise RuntimeError("anisette server refused get_headers")
         raise RuntimeError("anisette provisioning kept failing")
@@ -269,7 +286,7 @@ class Anisette:
         mark = getattr(gs.check_attempt, "mark", lambda stage: None)
         mark("Anisette provisioning connect")
         try:
-            ws = http.websocket(ws_url, timeout=budget(30))
+            ws = http.websocket(ws_url, timeout=budget(8), mark=mark)
         except http.HttpError as e:
             if _transport_interrupted(e):
                 raise Unavailable("%s: provisioning socket: %s" % (self.server, e)) from e
@@ -299,12 +316,16 @@ class Anisette:
                     r = gs.plist_post(finish, {"Header": {}, "Request": {"cpim": str(m.get("cpim") or "")}}, extra)
                     reply = {"ptm": str(r.get("ptm") or ""), "tk": str(r.get("tk") or "")}
                 elif result == "ProvisioningSuccess":
-                    self.adi_pb = base64.b64decode(m.get("adi_pb") or "")
-                    self._save()
+                    try:
+                        self.adi_pb = base64.b64decode(m.get("adi_pb") or "", validate=True)
+                    except (TypeError, ValueError):
+                        raise Unavailable("Invalid Anisette provisioning reply") from None
+                    if not self.adi_pb:
+                        raise Unavailable("Empty Anisette provisioning reply")
                     log("anisette: provisioned with %s" % self.server)
                     return
                 else:
-                    raise RuntimeError("anisette provisioning failed: %s %s" % (result, m.get("message") or ""))
+                    raise Unavailable("Anisette provisioning refused")
                 gs.check_attempt()
                 try:
                     ws.send_text(json.dumps(reply))

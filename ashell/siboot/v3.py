@@ -49,9 +49,9 @@ def reason(exc):
     return "تعذّر التحقق"
 
 
-def wifi(say, timeout=10):
+def wifi(say, timeout=10, diagnostic_server=None):
     """Public, credential-free checks. Never provision an identity or select a new route."""
-    selected = gsa.candidate_servers(None)[0]
+    selected = diagnostic_server or gsa.candidate_servers(None)[0]
     def directory():
         client = http.Client(timeout=timeout, fresh=True, same_origin=True)
         headers = {"X-Mme-Client-Info": anisette.CURRENT_MAC_CLIENT_INFO,
@@ -100,7 +100,7 @@ def wifi(say, timeout=10):
     return 0 if ok else 1
 
 
-def check_session(say, progress=None):
+def check_session(say, progress=None, diagnostic_server=None):
     """One explicit saved-session check with no account, route or team commits."""
     from .app import saved_team
     saved = gsa.Account.load()
@@ -108,7 +108,7 @@ def check_session(say, progress=None):
         say("ماكو جلسة محفوظة. افتح rafiboot3 وسجّل دخولك من الإعدادات.")
         return 1
     route = gsa.saved_route()
-    selected = anisette.chosen()
+    selected = diagnostic_server or anisette.chosen()
     if route and selected and route[0] != selected:
         say("الخادم المحدد يختلف عن مسار الجلسة المحفوظة")
     if not saved.xcode_token or not saved.token_fresh():
@@ -118,7 +118,10 @@ def check_session(say, progress=None):
     start = time.monotonic()
     try:
         say("1/2 · " + stage)
-        gs, account = gsa.resume(persist=False, **({"progress": progress} if progress else {}))
+        options = {"progress": progress} if progress else {}
+        if diagnostic_server:
+            options["diagnostic_server"] = diagnostic_server
+        gs, account = gsa.resume(persist=False, **options)
         gs.route_locked = True
         stage = "التحقق من فريق التوقيع"
         say("2/2 · " + stage)
@@ -136,9 +139,9 @@ def check_session(say, progress=None):
 def run(args, say=print):
     from . import launcher
     command = args[0] if args else None
-    if command == "report" and len(args) == 1:
+    if command in ("report", "report-iloader") and len(args) == 1:
         from .diagnostics import report
-        return report(say)
+        return report(say, "https://ani.iloader.app" if command == "report-iloader" else None)
     if command in ("wifi", "check-session", "doctor"):
         if len(args) != 1:
             return 2
@@ -160,6 +163,6 @@ def run(args, say=print):
         say("هذا أمر يغيّر النسخة المستقرة. استخدم rafiboot لإدارة 2.x.")
         return 2
     if command in ("help", "-h", "--help"):
-        say("rafiboot3 [report | wifi | check-session | doctor | status | renew | daily | shortcut | sync | repair-id NAME | log]")
+        say("rafiboot3 [report | report-iloader | wifi | check-session | doctor | status | renew | daily | shortcut | sync | repair-id NAME | log]")
         return 0
     return launcher.run(args)

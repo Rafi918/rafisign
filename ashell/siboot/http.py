@@ -10,6 +10,7 @@ cause (DNS, refused, reset, TLS, time), not only "request failed"."""
 
 import base64
 import http.client
+import hashlib
 import json as _json
 import os
 import pkgutil
@@ -480,44 +481,95 @@ class WebSocket:
             pass
 
 
-def websocket(url, timeout=30.0):
+def websocket(url, timeout=30.0, *, mark=lambda stage: None):
+    """Validate the upgrade before sending any Anisette identity data."""
     u = urllib.parse.urlsplit(url)
     secure = u.scheme == "wss"
     port = u.port or (443 if secure else 80)
+    start = time.monotonic()
+    sock = None
+    family = None
+    phase = "TCP"
+
+    def remaining():
+        seconds = timeout - (time.monotonic() - start)
+        if seconds <= 0:
+            raise TimeoutError()
+        return seconds
+
+    def step(label):
+        nonlocal phase
+        phase = label
+        mark("Anisette WebSocket " + label)
+        if sock is not None:
+            sock.settimeout(remaining())
+
+    def read_head():
+        data = bytearray()
+        while b"\r\n\r\n" not in data:
+            sock.settimeout(remaining())
+            part = sock.recv(4096)
+            if not part:
+                raise http.client.RemoteDisconnected()
+            data.extend(part)
+            if len(data) > 65536:
+                raise HttpError("oversize WebSocket handshake")
+        head, _, rest = bytes(data).partition(b"\r\n\r\n")
+        return head.split(b"\r\n"), rest
+
     try:
         proxy = _proxy_for("https" if secure else "http", u.hostname)
+        step("TCP")
+        sock = socket.create_connection(proxy or (u.hostname, port), timeout=remaining())
+        family = {socket.AF_INET: "IPv4", socket.AF_INET6: "IPv6"}.get(sock.family)
+        authority = "[%s]" % u.hostname if ":" in u.hostname else u.hostname
+        hostport = "%s:%d" % (authority, port)
         if proxy:
-            raw = socket.create_connection(proxy, timeout=timeout)
-            raw.sendall(("CONNECT %s:%d HTTP/1.1\r\nHost: %s:%d\r\n\r\n" % (u.hostname, port, u.hostname, port)).encode())
-            reply = b""
-            while b"\r\n\r\n" not in reply:
-                data = raw.recv(4096)
-                if not data:
-                    raise HttpError("the proxy closed the connection")
-                reply += data
-            if b" 200" not in reply.split(b"\r\n", 1)[0]:
-                raise HttpError("the proxy refused: %s" % reply.split(b"\r\n", 1)[0].decode("latin-1"))
-        else:
-            raw = socket.create_connection((u.hostname, port), timeout=timeout)
-        sock = tls_context().wrap_socket(raw, server_hostname=u.hostname) if secure else raw
+            step("proxy/TLS")
+            sock.sendall(("CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n" % (hostport, hostport)).encode())
+            lines, _ = read_head()
+            if lines[0].split()[1:2] != [b"200"]:
+                raise HttpError("proxy refused WebSocket")
+        if secure:
+            step("TLS")
+            sock = tls_context().wrap_socket(sock, server_hostname=u.hostname)
         key = base64.b64encode(os.urandom(16)).decode()
         target = (u.path or "/") + ("?" + u.query if u.query else "")
-        host = u.hostname if u.port in (None, 443 if secure else 80) else "%s:%d" % (u.hostname, port)
+        host = authority if port == (443 if secure else 80) else hostport
+        step("HTTP send")
         sock.sendall(("GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                       "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % (target, host, key)).encode())
-        head = b""
-        while b"\r\n\r\n" not in head:
-            data = sock.recv(4096)
-            if not data:
-                raise HttpError("the server closed the WebSocket before answering")
-            head += data
-    except HttpError:
-        raise
-    except Exception as e:
-        raise HttpError(cause(e), isinstance(e, (socket.timeout, TimeoutError))) from e
-    end = head.index(b"\r\n\r\n") + 4
-    status = head.split(b"\r\n", 1)[0]
-    if b" 101" not in status:
-        sock.close()
-        raise HttpError("no WebSocket: %s" % status.decode("latin-1"))
-    return WebSocket(sock, head[end:])
+        step("HTTP response")
+        lines, rest = read_head()
+        parts = lines[0].split()
+        if len(parts) < 2 or parts[0] != b"HTTP/1.1" or parts[1] != b"101":
+            code = parts[1] if len(parts) > 1 else b""
+            label = code.decode() if len(code) == 3 and code.isdigit() else "invalid"
+            mark("Anisette WebSocket HTTP " + label)
+            raise HttpError("WebSocket HTTP " + label)
+        headers = {}
+        for line in lines[1:]:
+            name, _, value = line.partition(b":")
+            headers.setdefault(name.lower(), []).append(value.strip())
+        expected = base64.b64encode(hashlib.sha1(
+            (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
+        tokens = [v.strip().lower() for v in b",".join(headers.get(b"connection", [])).split(b",")]
+        if (headers.get(b"sec-websocket-accept") != [expected] or b"upgrade" not in tokens
+                or b",".join(headers.get(b"upgrade", [])).lower() != b"websocket"):
+            raise HttpError("invalid WebSocket upgrade")
+        mark("Anisette WebSocket HTTP 101")
+        ws = WebSocket(sock, rest)
+        sock = None
+        return ws
+    except (HttpError, OSError) as exc:
+        if isinstance(exc, socket.gaierror):
+            phase = "DNS"
+        error = exc if isinstance(exc, HttpError) else HttpError(cause(exc), isinstance(exc, TimeoutError))
+        error.service, error.phase = "Anisette WebSocket", phase
+        error.elapsed, error.network = time.monotonic() - start, family
+        if error is exc:
+            raise
+        raise error from exc
+    finally:
+        if sock is not None:
+            sock.close()

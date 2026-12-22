@@ -29,3 +29,11 @@ rafiboot3 report
 ```
 
 The report replaces Documents/RafiBoot-report.txt. It checks the public endpoints first. If they pass, it attempts a saved-session check and team lookup without committing new credentials. No apps are renewed. A failure returns nonzero and still writes the report. An INCOMPLETE file means the process did not finish. The file contains timestamps, runtime version, built-in server names, state flags, renewal counts, stage labels and HTTP outcomes. It excludes raw logs, custom host names, URLs, IDs, addresses and credentials. Share only that file after review.
+
+### Optional alternate route check
+
+```sh
+rafiboot3 report-iloader
+```
+
+This chooses ani.iloader.app for one diagnostic only. The public probe validates the WebSocket upgrade and greeting, then closes without supplying an identifier. If the public checks pass, the saved-session check uses the alternate server's own local Anisette identity and requests credentials only from Apple. It does not store the result or change server selection. The ordinary report uses the configured route.

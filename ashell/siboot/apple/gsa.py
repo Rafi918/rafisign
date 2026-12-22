@@ -969,7 +969,7 @@ def _session_revision():
     return tuple(revision(name) for name in ("account.plist", "anisette-server", "anisette-choice", "team"))
 
 
-def resume(*, timeout=20, check_cancel=None, on_wait=None, persist=True, progress=None):
+def resume(*, timeout=20, check_cancel=None, on_wait=None, persist=True, progress=None, diagnostic_server=None):
     """Load, prepare one route, optionally mint, then accept on the caller.
 
     The worker never publishes credentials. A diagnostic caller can request
@@ -996,6 +996,10 @@ def resume(*, timeout=20, check_cancel=None, on_wait=None, persist=True, progres
         check_attempt()
         return min(limit, max(0.01, deadline - time.monotonic() - 0.25))
 
+    if diagnostic_server is not None:
+        if persist or diagnostic_server not in anisette.SERVERS:
+            raise ValueError("Expected built-in diagnostic server and persist=False")
+        check_attempt.diagnostic_server = diagnostic_server
     check_attempt.mark = mark
     check_attempt.budget = budget
     check_attempt.stage = "session lock"
@@ -1096,7 +1100,7 @@ def _resume_saved(check_attempt):
     if account is None:
         raise RuntimeError("not signed in")
     saved = saved_route()
-    chosen = anisette.chosen()
+    chosen = getattr(check_attempt, "diagnostic_server", None) or anisette.chosen()
     if chosen:
         try:
             url = urlsplit(chosen)

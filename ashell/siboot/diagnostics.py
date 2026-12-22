@@ -5,7 +5,7 @@ import sys
 import threading
 import time
 
-from . import VERSION, maintenance, state, v3
+from . import VERSION, http, maintenance, state, v3
 from .apple import anisette, gsa
 from .device import session
 from .pairing import flow
@@ -41,7 +41,26 @@ def renewal_summary():
     return "%s, verified %d/%d" % ("success" if item.get("exit") == 0 else "failed", *counts)
 
 
-def report(say):
+def provisioning_probe(server, record):
+    """Verify the public upgrade and greeting only. Do not answer identity requests."""
+    if server not in anisette.SERVERS:
+        raise ValueError("Built-in server required")
+    try:
+        ws = http.websocket("wss://" + server.removeprefix("https://") + "/v3/provisioning_session",
+                            timeout=6, mark=record)
+        try:
+            message = json.loads(ws.next_text(3) or "{}")
+            ready = isinstance(message, dict) and message.get("result") == "GiveIdentifier"
+        finally:
+            ws.close()
+    except (ValueError, OSError, http.HttpError) as error:
+        record("WebSocket probe: " + v3.reason(error))
+        return False
+    record("WebSocket greeting OK" if ready else "unexpected WebSocket greeting")
+    return ready
+
+
+def report(say, diagnostic_server=None):
     from .app import saved_team
     name = "RafiBoot-report.txt"
     path = os.path.join(os.path.dirname(state.home()), name)
@@ -72,12 +91,18 @@ def report(say):
         field("selected server", lambda: server_label(anisette.chosen()))
         field("saved server", lambda: server_label(gsa.saved_route()[0]) if gsa.saved_route() else "none")
         field("last renewal", renewal_summary)
+        if diagnostic_server:
+            record("temporary test only = " + server_label(diagnostic_server))
         say("فحص الاتصال العام…")
-        if v3.wifi(record):
+        public_ok = v3.wifi(record, diagnostic_server=diagnostic_server) == 0
+        if diagnostic_server and not provisioning_probe(diagnostic_server, record):
+            record("provisioning unavailable; session check skipped")
+            return 1
+        if not public_ok:
             record("public check incomplete; session check skipped")
             return 1
         say("فحص الجلسة والفريق بدون تثبيت…")
-        return v3.check_session(record, progress=record)
+        return v3.check_session(record, progress=record, diagnostic_server=diagnostic_server)
 
     say("جاري تجهيز تقرير آمن. خلّي a-Shell مفتوح.")
     try:
