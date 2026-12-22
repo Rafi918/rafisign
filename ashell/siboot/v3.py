@@ -12,6 +12,20 @@ from .apple import anisette, gsa, portal
 def reason(exc):
     """Only allowlisted labels, never server text or request fields."""
     while exc:
+        if isinstance(exc, gsa.LoginError):
+            code = getattr(exc, "apple_code", None)
+            if type(code) is int and -99999 <= code <= 99999:
+                return "Apple GSA · ec=%d" % code
+            status = getattr(exc, "token_status", None)
+            if type(status) is int and 100 <= status <= 599:
+                return "Apple GSA · token status=%d" % status
+            if isinstance(exc, gsa.InvalidAppleReply) and exc.stage in (
+                    "invalid status", "invalid status code", "invalid plist", "no encrypted token",
+                    "unknown app token format", "cannot decrypt the app token", "the app token is not a plist",
+                    "invalid token status", "no xcode token", "invalid signing token", "invalid or short token lifetime"):
+                return "Apple GSA · " + exc.stage
+            if isinstance(exc, gsa.Cancelled):
+                return "توقف الفحص أو تغيّرت الجلسة"
         if isinstance(exc, gsa.Stop):
             return "توقّف حسب طلب الخدمة. انتظر قبل إعادة المحاولة"
         if isinstance(exc, portal.SignInRequired):

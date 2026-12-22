@@ -97,22 +97,44 @@ class Other(LoginError):
     pass
 
 
+class InvalidAppleReply(SignInNetworkError):
+    """No definitive credential rejection. Never discard an earlier token."""
+
+    def __init__(self, stage):
+        self.stage = stage
+        super().__init__("تعذّر تأكيد رد Apple · " + stage)
+
+
+def _integer(value):
+    if type(value) is int:
+        return value
+    if isinstance(value, str) and len(value) <= 18 and value.isascii() and value.removeprefix("-").isdigit():
+        return int(value)
+    return None
+
+
 def check(response):
-    status = response.get("Status") if isinstance(response.get("Status"), dict) else {}
-    code = status.get("ec", 0) if isinstance(status.get("ec", 0), int) else 0
+    status = response.get("Status", response)
+    if not isinstance(status, dict):
+        raise InvalidAppleReply("invalid status")
+    code = _integer(status.get("ec", 0))
+    if code is None or not -99999 <= code <= 99999:
+        raise InvalidAppleReply("invalid status code")
     if code == 0:
         return
-    what = "%d %s" % (code, status.get("em") or "")
     log("gsa: Apple answered %d" % code)
     if code == -29004:
-        raise Stop("Apple -29004: بيانات بيئة الدخول غير متطابقة. توقّف وجرب لاحقاً.")
-    if code in (-20101, -20970, -22406):
-        raise WrongPassword(what)
-    if code in (-80045, -80046, -23782, -22410):   # -22410: an identity provisioned under another client info
-        raise IdentityRefused(what)
-    if code == -20209:
-        raise Stop("Apple locked this Apple Account for security reasons (%s); unlock it at iforgot.apple.com" % what)
-    raise Other("Apple error %s" % what)
+        error = Stop("Apple -29004: بيانات بيئة الدخول غير متطابقة. توقّف وجرب لاحقاً.")
+    elif code in (-20101, -20970, -22406):
+        error = WrongPassword(str(code))
+    elif code in (-80045, -80046, -23782, -22410):
+        error = IdentityRefused(str(code))
+    elif code == -20209:
+        error = Stop("Apple locked this Apple Account for security reasons (-20209)")
+    else:
+        error = Other("Apple error %d" % code)
+    error.apple_code = code
+    raise error
 
 
 def request_body(request):
@@ -235,7 +257,7 @@ class GrandSlam:
             raise RuntimeError("HTTP %d from Apple" % r.status)
         d = bare_plist(text)
         if d is None:
-            raise RuntimeError("Apple answered with something that is not a plist")
+            raise InvalidAppleReply("invalid plist")
         return d["Response"] if isinstance(d.get("Response"), dict) else d
 
     def headers(self):
@@ -761,23 +783,38 @@ def app_token(gs, account):
     check(reply)
     sealed = reply.get("et")
     if not isinstance(sealed, bytes):
-        raise Other("no encrypted token")
+        raise InvalidAppleReply("no encrypted token")
     if len(sealed) < 35 or sealed[:3] != b"XYZ":
-        raise Other("unknown app token format")
+        raise InvalidAppleReply("unknown app token format")
     try:
         opened = crypto.aes_gcm_open(account.session_key, sealed[3:19], sealed[19:], sealed[:3])
     except ValueError:
-        raise Other("cannot decrypt the app token")
+        raise InvalidAppleReply("cannot decrypt the app token")
     token = bare_plist(opened)
     if token is None:
-        raise Other("the app token is not a plist")
-    if token.get("status-code") != 200:
-        raise Other("app token refused")
+        raise InvalidAppleReply("the app token is not a plist")
+    status = _integer(token.get("status-code"))
+    if status is None or not 100 <= status <= 599:
+        raise InvalidAppleReply("invalid token status")
+    if status != 200:
+        if status == 429:
+            error = Stop("Apple is limiting signing requests")
+        elif status >= 500:
+            error = SignInNetworkError("Apple signing service unavailable")
+        else:
+            error = Other("app token refused")
+        error.token_status = status
+        raise error
     entry = (token.get("t") or {}).get(app) if isinstance(token.get("t"), dict) else None
     if not isinstance(entry, dict):
-        raise Other("no xcode token")
-    account.xcode_token = entry.get("token") if isinstance(entry.get("token"), str) else ""
-    account.xcode_expiry_ms = entry.get("expiry") if isinstance(entry.get("expiry"), int) else 0
+        raise InvalidAppleReply("no xcode token")
+    candidate = entry.get("token")
+    expiry = _integer(entry.get("expiry"))
+    if not isinstance(candidate, str) or not candidate.strip() or not candidate.isascii() or not candidate.isprintable():
+        raise InvalidAppleReply("invalid signing token")
+    if expiry is None or expiry > 253402300799999 or expiry <= (time.time() + 600) * 1000:
+        raise InvalidAppleReply("invalid or short token lifetime")
+    account.xcode_token, account.xcode_expiry_ms = candidate, expiry
 
 
 def login_on(gs, email, password, ask, status=lambda _: None):
@@ -1144,7 +1181,7 @@ def _resume_saved(check_attempt):
         gs.http.attempt = check_attempt
     try:
         app_token(gs, account)
-    except (Stop, ResumeTimeout, Cancelled, SignInNetworkError):
+    except (Stop, ResumeTimeout, Cancelled, SignInNetworkError, WrongPassword, IdentityRefused):
         raise
     except (LoginError, http.HttpError, RuntimeError) as error:
         if "HTTP 429" in str(error) or "limiting" in str(error):
