@@ -194,6 +194,15 @@ class Renew(unittest.TestCase):
         dispatch.assert_called_once()
         url = unquote(dispatch.call_args.args[0][1])
         self.assertIn("name=RafiDone", url)
+        import json
+        from siboot import state
+        journal = json.loads(state.read_text("renew-journal.json"))
+        self.assertEqual(journal["cleanup"], "requested")
+        self.assertEqual(journal["verified"], 2)
+        self.assertEqual(journal["total"], 2)
+        self.assertNotIn(GUEST_BID, str(journal))
+        self.assertNotIn("TOKEN", str(journal))
+        self.assertEqual(journal["apps"]["1"]["status"], "verified")
         self.assertIn("2 من 2", url)
         self.assertNotIn("Guest", url)
 

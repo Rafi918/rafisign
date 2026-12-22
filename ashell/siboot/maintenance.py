@@ -1,4 +1,5 @@
 """Noninteractive commands for Shortcuts. Never prompt or replace a running build."""
+import json
 import os
 import queue
 import threading
@@ -28,7 +29,11 @@ def inspect(say, doctor):
     if marker:
         say(marker + " — بدأ التجديد وما وصلنا لنهاية التشغيل. ماكو نتيجة مؤكدة لهالمحاولة.")
     else:
-        say(state.read_text("last-renew.txt").strip() or "ماكو تقرير تجديد بعد")
+        last = state.read_text("last-renew.txt").strip()
+        say(last or "ماكو تقرير تجديد بعد")
+        journal = _journal(last.partition("\n")[0])
+        if journal and journal.get("cleanup") in ("pending", "failed"):
+            say("افحص LocalDevVPN وافصله يدوياً إذا بعده متصل. ما تأكدنا من إرسال طلب الفصل.")
     for kind, label in (("success", "آخر نجاح"), ("failure", "آخر فشل")):
         stamp = state.read_text("renew-" + kind + ".txt").strip()
         if stamp:
@@ -116,35 +121,132 @@ def shortcut(action, outcome, say):
         if ashell._run(["openurl", url]) != 0:
             warning = "تعذّر فتح RafiDone. افصل LocalDevVPN يدوياً بعد انتهاء التجديد."
             say(warning)
-            if not state.read_text("renew-start.txt"):
-                report = state.read_text("last-renew.txt")
-                if report:
-                    state.write_private(state.path("last-renew.txt"),
-                                        report + "\n" + warning + "\nshortcut_exit=1")
             return False
         return True
 
     return run("renew", action, say, finish=finish)
 
 
+class _Renewal:
+    """A private, bounded journal. The v2 start marker is the commit barrier."""
+
+    def __init__(self, say, cleanup):
+        self.say = say
+        self.stamp = time.strftime("%Y-%m-%d %H:%M:%S") + " renew " + os.urandom(8).hex()
+        self.data = dict(schema=3, run=self.stamp, phase="start", started=int(time.time()),
+                         apps={}, cleanup="pending" if cleanup else "none")
+
+    def write(self):
+        self.data["updated"] = int(time.time())
+        state.write_private(state.path("renew-journal.json"), json.dumps(self.data, sort_keys=True))
+
+    def begin(self):
+        # Holding the cross-version flock proves the previous owner has stopped.
+        # Never retry an old write or dispatch an old VPN callback. Re-scan the phone.
+        previous = state.read_text("renew-start.txt").strip()
+        if previous:
+            journal = _journal(previous)
+            if journal:
+                journal["phase"] = "interrupted"
+                state.write_private(state.path("renew-interrupted.json"), json.dumps(journal))
+            state.write_private(state.path("renew-failure.txt"), previous)
+            self.say("التجديد السابق انقطع. راح نفحص التطبيقات من جديد.")
+        state.write_private(state.path("renew-start.txt"), self.stamp)
+        self.write()
+
+    def checkpoint(self, phase, index=None, status=None, expires=None):
+        # App numbers are local to this run. Do not persist credentials, names,
+        # identifiers, service responses or exception strings in the journal.
+        if phase not in ("device", "registered", "account", "scan", "verify", "handover"):
+            raise ValueError("invalid phase")
+        self.data["phase"] = phase
+        if index is not None:
+            if type(index) is not int or index < 1 or status not in (
+                    "pending", "skipped", "failed", "unverified", "verified", "near_expiry"):
+                raise ValueError("invalid app result")
+            item = {"status": status}
+            if status in ("verified", "near_expiry"):
+                expiry = int(expires)
+                if expiry <= time.time():
+                    item["status"] = "unverified"
+                elif expiry < time.time() + 172800:
+                    item.update(status="near_expiry", expires=expiry)
+                else:
+                    item["expires"] = expiry
+            self.data["apps"][str(index)] = item
+        self.write()
+
+    def validate(self, code):
+        apps = self.data["apps"]
+        now = time.time()
+        for app in apps.values():
+            if app["status"] == "verified" and app["expires"] <= now + 172800:
+                app["status"] = "near_expiry" if app["expires"] > now else "unverified"
+        count = sum(app["status"] == "verified" for app in apps.values())
+        self.data["verified"] = count
+        self.data["total"] = sum(app["status"] != "skipped" for app in apps.values())
+        if apps and (not count or count != self.data["total"]):
+            return 1
+        return code
+
+    def complete(self, code):
+        self.data.update(phase="complete", exit=code, completed=int(time.time()))
+        self.write()
+        kind = "success" if code == 0 else "failure"
+        state.write_private(state.path("renew-" + kind + ".txt"), self.stamp)
+        state.write_private(state.path("renew-start.txt"), "")
+
+
+def _journal(stamp):
+    try:
+        item = json.loads(state.read_text("renew-journal.json"))
+    except ValueError:
+        return None
+    if isinstance(item, dict) and item.get("schema") == 3 and item.get("run") == stamp:
+        return item
+    return None
+
+
 def run(command, action, say, *, finish=None):
     import fcntl
+    os.makedirs(state.home(), exist_ok=True)
+    # Same inode as v2, including for serve/update. Never unlink the lock.
     with open(state.path("maintenance.lock"), "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             say("أكو عملية ثانية شغالة، جرّب بعدين")
             return 1
+        renewal = _Renewal(say, finish is not None) if command == "renew" else None
         code = 1
         try:
-            code = _run_locked(command, action, say)
+            if renewal:
+                renewal.begin()
+            code = _run_locked(command, action, say, renewal)
         finally:
-            if finish and finish(code) is False:
-                code = 1
+            if finish:
+                try:
+                    dispatched = finish(code) is not False
+                except Exception:
+                    say("تعذّر طلب فصل LocalDevVPN. افصله يدوياً.")
+                    dispatched = False
+                if not dispatched:
+                    code = 1
+                if renewal and renewal.data["phase"] == "complete":
+                    renewal.data["cleanup"] = "requested" if dispatched else "failed"
+                    renewal.write()
+                    if not dispatched:
+                        report = state.read_text("last-renew.txt")
+                        if report.partition("\n")[0] == renewal.stamp:
+                            state.write_private(state.path("last-renew.txt"), report +
+                                                "\nتعذّر إرسال طلب RafiDone\nshortcut_exit=1")
         return code
 
 
-def _run_locked(command, action, say):
+def _run_locked(command, action, say, renewal=None):
+    if command == "renew" and renewal is None:
+        renewal = _Renewal(say, False)
+        renewal.begin()
     if command == "rollback":
         try:
             say("رجعنا للمحرك " + update.rollback())
@@ -154,24 +256,24 @@ def _run_locked(command, action, say):
             return 1
     if command not in ("renew", "sync", "repair-id"):
         return action()
-    lines = [time.strftime("%Y-%m-%d %H:%M:%S") + " " + command]
-
-    if command == "renew":
-        state.write_private(state.path("renew-start.txt"), lines[0])
+    lines = [renewal.stamp if renewal else time.strftime("%Y-%m-%d %H:%M:%S") + " " + command]
 
     def report(line):
-        lines.append(redact(str(line)))
-        say(line)
+        clean = redact(str(line)).replace("\r", " ").replace("\n", " ")
+        lines.append(clean)
+        say(clean)
 
+    if renewal:
+        report.checkpoint = renewal.checkpoint
     try:
         code = action(report)
     except Exception as exc:
         report("تعذرت العملية (%s)" % type(exc).__name__)
         code = 1
+    if renewal:
+        code = renewal.validate(code)
     state.write_private(state.path("last-" + command + ".txt"),
                         "\n".join(lines + ["exit=%d" % code]))
-    if command == "renew":
-        kind = "success" if code == 0 else "failure"
-        state.write_private(state.path("renew-" + kind + ".txt"), lines[0])
-        state.write_private(state.path("renew-start.txt"), "")
+    if renewal:
+        renewal.complete(code)
     return code

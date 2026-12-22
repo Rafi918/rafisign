@@ -106,6 +106,48 @@ class Maintenance(unittest.TestCase):
         self.assertIn("current run", " ".join(lines))
         self.assertNotIn("old success", " ".join(lines))
 
+    def test_v2_lock_blocks_v3_and_dispatch(self):
+        import fcntl
+        from siboot import ashell
+        with open(state.path("maintenance.lock"), "a") as lock, patch.object(ashell, "_run") as dispatch:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            work = Mock()
+            self.assertEqual(maintenance.shortcut(work, {}, print), 1)
+            work.assert_not_called()
+            dispatch.assert_not_called()
+        self.assertFalse(state.read_text("renew-journal.json"))
+
+    def test_partial_journal_is_archived_never_resumed_as_success(self):
+        def interrupted(report):
+            report("user@example.org")
+            report.checkpoint("registered", 1, "pending")
+            raise KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            maintenance.run("renew", interrupted, print)
+        previous = state.read_text("renew-start.txt")
+        self.assertEqual(maintenance.run("renew", lambda report: 1, print), 1)
+        old = json.loads(state.read_text("renew-interrupted.json"))
+        self.assertEqual(old["run"], previous)
+        self.assertEqual(old["phase"], "interrupted")
+        self.assertNotIn("example.org", str(old))
+        self.assertEqual(old["apps"]["1"]["status"], "pending")
+        new = json.loads(state.read_text("renew-journal.json"))
+        self.assertNotEqual(old["run"], new["run"])
+        self.assertEqual(new["apps"], {})
+        self.assertEqual(new["exit"], 1)
+
+    def test_expired_pending_or_failed_cannot_count(self):
+        def action(report):
+            report.checkpoint("verify", 1, "verified", 1000)
+            report.checkpoint("verify", 2, "pending")
+            report.checkpoint("verify", 3, "failed")
+            return 0
+        self.assertEqual(maintenance.run("renew", action, print), 1)
+        result = json.loads(state.read_text("renew-journal.json"))
+        self.assertEqual(result["verified"], 0)
+        self.assertEqual(result["total"], 3)
+        self.assertEqual(result["apps"]["1"]["status"], "unverified")
+
     def test_busy_shortcut_does_not_disconnect_another_run(self):
         from siboot import ashell
         with patch.object(ashell, "_run") as call:

@@ -336,6 +336,8 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
     line per app and a summary. The exit code: 0 when everything
     that could renew did, 1 on incomplete renewal or synchronization."""
     sync_only = sync_only or bool(repair)
+    checkpoint = getattr(say, "checkpoint", None) or (lambda *args: None)
+    checkpoint("device")
     if flow.load_record() is None:
         say(NO_PAIRING_LINE)
         return 1
@@ -364,6 +366,8 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
 
     def report(name, bundle_id, ok, detail):
         results.append((name, bundle_id, ok, detail))
+        checkpoint(phase, len(results), "pending" if ok is True else
+                   "failed" if ok is False else "skipped")
         if ok is True:
             return  # Confirm the profile on the phone before reporting success.
         elif ok is False:
@@ -401,6 +405,8 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
             return 1
 
         # 1 · The registry, by the engine's own refresh.
+        phase = "registered"
+        checkpoint(phase)
         entries = install.installed()
         if entries and not sync_only:
             try:
@@ -431,6 +437,7 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
 
         # 2 · The rest of the iPhone, and the seed: both need the
         # session, the team and the certificate the refresh used.
+        checkpoint("account")
         try:
             apple = app.apple()
             team = app.team(apple)
@@ -470,11 +477,14 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
             return _repair_id(repair, session, ctx, sh, say)
         if sync_only:
             return 0 if _seed(app, session, apple, team, sh, [], say) else 1
+        phase = "scan"
+        checkpoint(phase)
         observed = {}
         scanned = _unregistered(session, ctx, sh, team, {e.bundle_id for e in entries},
                                 report, repair_missing, observed)
         if not scanned:
             say(SCAN_WARNING_LINE)
+        checkpoint("verify")
         if any(item[2] is True for item in results):
             try:
                 profiles = list(_profiles(session))
@@ -486,6 +496,7 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
                 if not any(_same_certificate(observed.get(bid, {}), [p], team, sh)
                            and install._unix(p.get("ExpirationDate")) == expiry
                            and expiry > time.time() for p in profiles):
+                    checkpoint("verify", index + 1, "unverified")
                     say("✗ ما تأكدنا من صلاحية %s على الآيفون" % name)
                     results[index] = (name, bid, False, "unverified")
                     for entry in install.installed():
@@ -494,13 +505,16 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
                             install.remember(entry)
                 else:
                     if expiry - time.time() >= 2 * 86400:
+                        checkpoint("verify", index + 1, "verified", expiry)
                         say("✓ تجدد %s — صالح لين %s" % (name, install.date(expiry)))
                     else:
+                        checkpoint("verify", index + 1, "near_expiry", expiry)
                         say("تنبيه: باقي أقل من يومين على %s، افحص تاريخ التوقيع اليوم" % name)
                         results[index] = (name, bid, False, "near expiry")
         if outcome is not None:
             outcome["near_expiry"] = sum(ok is False and detail == "near expiry"
                                          for _, _, ok, detail in results)
+        checkpoint("handover")
         seeded = _seed(app, session, apple, team, sh, results, say)
         if outcome is not None:
             outcome["seeded"] = bool(seeded)
