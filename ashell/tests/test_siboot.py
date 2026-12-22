@@ -790,21 +790,22 @@ class Run(unittest.TestCase):
             self.assertIn("quit", app.reconnect())
         app._sign_in.assert_called_once_with(original, recovering=True)
 
-    def test_saved_signin_timeout_opens_the_same_account_prompt(self):
+    def test_saved_signin_transport_failure_does_not_prompt(self):
         from unittest.mock import Mock, patch
         # Test the real method, before the signing step.
         with_saved_account = self.saved[(app_mod.App, "apple")]
         app = app_mod.App()
         app.page_attached = True
         original = app_mod.gsa.Account("same@example.test", "same-id")
-        def timeout(**kwargs):
-            kwargs["on_wait"](1)
-            raise app_mod.gsa.ResumeTimeout()
-        self.patch(app_mod.gsa, "resume", timeout)
-        app._sign_in = Mock(return_value=("new-session", original))
-        with patch.object(app_mod.gsa.Account, "load", return_value=original):
-            self.assertEqual(with_saved_account(app), ("new-session", original))
-        app._sign_in.assert_called_once_with(original, recovering=True)
+        app._sign_in = Mock()
+        for error in (app_mod.gsa.ResumeTimeout(), app_mod.gsa.SignInNetworkError(),
+                      app_mod.anisette.Unavailable("client_info")):
+            with self.subTest(error=type(error).__name__), patch.object(
+                    app_mod.gsa.Account, "load", return_value=original), patch.object(
+                    app_mod.gsa, "resume", side_effect=error):
+                with self.assertRaises(app_mod.Failure):
+                    with_saved_account(app)
+                app._sign_in.assert_not_called()
 
     def test_reauthentication_keeps_existing_account_when_team_is_missing(self):
         from unittest.mock import Mock

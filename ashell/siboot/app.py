@@ -801,8 +801,12 @@ class App:
                         on_wait=lambda seconds: self.status("استعادة جلسة Apple المحفوظة — باقي %d ثانية" % seconds),
                     )
                     return self.apple_pair
-                except gsa.Stop:
+                except (gsa.Stop, gsa.Cancelled):
                     raise
+                except (gsa.ResumeTimeout, gsa.SignInNetworkError, gsa.SignInTimeout,
+                        gsa.ServiceRefused, anisette.Unavailable) as error:
+                    log("apple: saved sign-in interrupted (%s)" % type(error).__name__)
+                    raise Failure("تعذّر فحص جلسة Apple مؤقتاً. احتفظنا بالحساب، جرّب لاحقاً. %s" % error) from error
                 except (gsa.LoginError, RuntimeError) as error:
                     log("apple: saved sign-in unavailable (%s)" % type(error).__name__)
                     return self._sign_in(saved, recovering=True)

@@ -1108,7 +1108,7 @@ def _available_routes(servers, guard):
         try:
             info, failure = pending[server].get(timeout=max(0, deadline - time.monotonic()))
         except queue.Empty:
-            info, failure = None, RuntimeError("client_info timeout")
+            info, failure = None, anisette.Unavailable("client_info timeout")
         yield server, info, failure
 
 
@@ -1154,6 +1154,8 @@ def _resume_saved(check_attempt):
             log("gsa: resume via %s failed (%s); trying next anisette server"
                 % (server, text))
             last = e
+    if _is_transport_error(last) or isinstance(last, (ServiceRefused, SignInTimeout)):
+        raise SignInNetworkError("Apple / Anisette: %s" % type(last).__name__) from last
     raise RuntimeError("no anisette server answered (last: %s)" % last)
 
 
