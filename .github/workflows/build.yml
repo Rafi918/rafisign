@@ -2,9 +2,17 @@ name: Xcode - Build
 
 on: 
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
     
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   engine:
     runs-on: ubuntu-latest
@@ -17,6 +25,7 @@ jobs:
         working-directory: ashell
         run: |
           python -m pip install cryptography
+          python ../.github/test_verify_ipa.py
           python - <<'PYTHON'
           import hashlib, pathlib, zipfile, build
           assert build.check() == build.version()
@@ -26,7 +35,7 @@ jobs:
               for name, path in build.files():
                   assert z.read(name) == pathlib.Path(path).read_bytes(), name
           PYTHON
-          for test in tests_v2/test_*.py tests/test_*.py; do python -I "$test"; done
+          for test in tests_v2/test_*.py tests/test_*.py tests_rafiboot/test_top.py; do python -I "$test"; done
   build:
     needs: engine
     name: Build using xcodebuild command
@@ -89,7 +98,7 @@ jobs:
       - name: Create IPA
         run: |
           sh .github/build_github.sh
-          python3 .github/verify_ipa.py "LiveContainer+SideStore.ipa" 2.6.11
+          python3 .github/verify_ipa.py "LiveContainer+SideStore.ipa" 2.6.12
 
       - name: Upload a Build Artifact
         uses: actions/upload-artifact@v7

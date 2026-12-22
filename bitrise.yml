@@ -23,7 +23,7 @@ workflows:
             export archive_path="$BITRISE_SOURCE_DIR/archive"
             xcodebuild archive -archivePath "$archive_path" -scheme "$scheme" -project LiveContainer.xcodeproj -sdk iphoneos -arch arm64 -configuration Release
             sh .github/build_github.sh
-            python3 .github/verify_ipa.py "LiveContainer+SideStore.ipa" 2.6.11
+            python3 .github/verify_ipa.py "LiveContainer+SideStore.ipa" 2.6.12
             ls -la ./*.ipa
             zip -j RafiSign-IPAs.zip LiveContainer.ipa "LiveContainer+SideStore.ipa"
     - deploy-to-bitrise-io@2:

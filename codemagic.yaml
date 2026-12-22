@@ -23,7 +23,7 @@ workflows:
       - name: Create IPA
         script: |
           sh .github/build_github.sh
-          python3 .github/verify_ipa.py "LiveContainer+SideStore.ipa" 2.6.11
+          python3 .github/verify_ipa.py "LiveContainer+SideStore.ipa" 2.6.12
     artifacts:
       - LiveContainer.ipa
       - LiveContainer+SideStore.ipa

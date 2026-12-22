@@ -74,7 +74,7 @@ public struct RefreshAllAppsIntent: AppIntent, CustomIntentMigratedAppIntent, Pr
     public static let intentClassName = "RefreshAllIntent"
     
     public static var title: LocalizedStringResource = "Refresh All Apps"
-    public static var description = IntentDescription("Refreshes your sideloaded apps to prevent them from expiring.")
+    public static var description = IntentDescription("Requests a refresh. Open RafiSign with LocalDevVPN within 15 minutes to start it.")
     
     public init() {}
     
@@ -147,7 +147,17 @@ public struct RefreshAllAppsIntent: AppIntent, CustomIntentMigratedAppIntent, Pr
         // The old dialog claimed "All apps have been refreshed." —
         // a verification this process cannot have (the host term
         // is judged at the next launch). Say what is true.
-        return .result(dialog: "انطلب تجديد التطبيقات — النتيجة تتأكد عند فتح رافي ساين")
+        let message: IntentDialog
+        if UserDefaults.isSideStore() {
+            message = RafiSignIntentPrelude.arabic
+                ? "خلص طلب SideStore. تأكد من تواريخ الصلاحية."
+                : "SideStore finished the request. Check the expiration dates."
+        } else {
+            message = RafiSignIntentPrelude.arabic
+                ? "انطلب التجديد. افتح رافي ساين والـ VPN شغّال خلال ١٥ دقيقة حتى يبدأ، وتأكد من تواريخ الصلاحية."
+                : "Refresh requested. Open RafiSign with LocalDevVPN within 15 minutes to start it, then check expiration dates."
+        }
+        return .result(dialog: message)
     }
 
 }
@@ -182,6 +192,10 @@ public struct RafiSignAppShortcuts: AppShortcutsProvider {
 /// and bounded to these two small readers).
 @available(iOS 17.0, *)
 enum RafiSignIntentPrelude {
+    static var arabic: Bool {
+        Locale.preferredLanguages.first?.hasPrefix("ar") == true
+    }
+
 
     /// The tunnel scan, mirroring RafiSignTunnelCheck.isTunnelUp
     /// (audit-258 §3): an interface is the LocalDevVPN tunnel when
@@ -196,6 +210,8 @@ enum RafiSignIntentPrelude {
         while let iface = current {
             defer { current = iface.pointee.ifa_next }
             guard iface.pointee.ifa_flags & UInt32(IFF_UP) != 0 else { continue }
+            // A Wi-Fi network using 10.7.x.x is not a point-to-point VPN.
+            guard iface.pointee.ifa_flags & UInt32(IFF_POINTOPOINT) != 0 else { continue }
             if numericAddress(iface.pointee.ifa_addr).hasPrefix("10.7.") { return true }
             if numericAddress(iface.pointee.ifa_dstaddr).hasPrefix("10.7.") { return true }
         }
@@ -224,7 +240,7 @@ enum RafiSignIntentPrelude {
             try await Task.sleep(nanoseconds: 1_000_000_000)
         }
         if tunnelIsUp() { return }
-        throw NSError(domain: "RafiSign", code: 3, userInfo: [NSLocalizedDescriptionKey: "الـ VPN مطفي — شغّل LocalDevVPN أولاً وبعدها شغّل الاختصار"])
+        throw NSError(domain: "RafiSign", code: 3, userInfo: [NSLocalizedDescriptionKey: arabic ? "ما لكيت اتصال LocalDevVPN. شغّله وجرّب الاختصار من جديد." : "LocalDevVPN was not detected. Connect and retry the shortcut."])
     }
 
     /// 2.6.0 (Zeus take ⑤): the failure notification for the
@@ -247,6 +263,11 @@ enum RafiSignIntentPrelude {
         content.body = tunnelDown
             ? "التجديد التلقائي ما اشتغل — الـ VPN مطفي. شغّل LocalDevVPN وخلّي الاختصار يشتغل مرة ثانية"
             : "التجديد التلقائي ما انجح — افتح رافي ساين وشوف شاشة الإصلاح"
+        if !arabic {
+            content.body = tunnelDown
+                ? "LocalDevVPN was not detected. Connect and retry the shortcut."
+                : "Refresh failed. Open RafiSign to check the repair screen."
+        }
         content.sound = .default
         let request = UNNotificationRequest(identifier: "rafisign.refresh.failed", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request) { _ in }

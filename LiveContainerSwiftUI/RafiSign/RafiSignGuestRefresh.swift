@@ -300,6 +300,13 @@ enum RafiSignGuestRefresh {
     static func consumeShortcutRequestIfNeeded() -> Bool {
         let plantedAt = UserDefaults.standard.double(forKey: shortcutFlagKey)
         guard plantedAt > 0 else { return false }
+        let age = Date().timeIntervalSince1970 - plantedAt
+        guard age >= 0, age < requestTimeBox else {
+            UserDefaults.standard.removeObject(forKey: shortcutFlagKey)
+            RafiSignHistory.record(kind: "refresh-request", outcome: "dropped",
+                                   detail: "shortcut: timestamp outside 15-minute window")
+            return false
+        }
         // The intent prelude proved the tunnel when the shortcut
         // ran, but consumption can land minutes later — if the
         // tunnel has dropped since, leave the flag standing (it
@@ -310,11 +317,6 @@ enum RafiSignGuestRefresh {
         // attemptRefresh gates on.
         guard RafiSignTunnelCheck.isTunnelUp() else { return false }
         UserDefaults.standard.removeObject(forKey: shortcutFlagKey)
-        guard Date().timeIntervalSince1970 - plantedAt < requestTimeBox else {
-            RafiSignHistory.record(kind: "refresh-request", outcome: "dropped",
-                                   detail: "shortcut: request older than its 15-minute box, dropped")
-            return false
-        }
         if let snapshot = RafiSignLedgerExpiry.snapshot() {
             RafiSignHealth.attachLedgerSnapshotToPendingMarker(snapshot)
         }

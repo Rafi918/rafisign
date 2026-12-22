@@ -195,6 +195,8 @@ enum RafiSignTunnelCheck {
         while let iface = current {
             defer { current = iface.pointee.ifa_next }
             guard iface.pointee.ifa_flags & UInt32(IFF_UP) != 0 else { continue }
+            // A Wi-Fi network using 10.7.x.x is not a point-to-point VPN.
+            guard iface.pointee.ifa_flags & UInt32(IFF_POINTOPOINT) != 0 else { continue }
             if numericAddress(iface.pointee.ifa_addr).hasPrefix("10.7.") { return true }
             if numericAddress(iface.pointee.ifa_dstaddr).hasPrefix("10.7.") { return true }
         }
