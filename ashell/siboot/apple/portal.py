@@ -150,8 +150,9 @@ class CertSummary:
 
 
 class Portal:
-    def __init__(self, gs, account, *, persist=True):
+    def __init__(self, gs, account, *, persist=True, allow_refresh=True):
         self.gs, self.account = gs, account
+        self.allow_refresh = allow_refresh
         self.persist = persist
 
     def _headers(self, rejected=None):
@@ -216,6 +217,8 @@ class Portal:
         except PortalError as error:
             if error.code != SESSION_EXPIRED:
                 raise
+        if not self.allow_refresh:
+            raise SignInRequired()
         headers = self._headers(rejected=headers.get("X-Apple-GS-Token"))
         try:
             return self._post(endpoint, url, data, headers)

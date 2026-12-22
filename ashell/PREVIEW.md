@@ -43,3 +43,15 @@ iloader public V3 metadata and the initial WebSocket greeting in parallel.
 The probe stops before sending an identifier. It does not access the account,
 change the selected server, or test Apple login. Both checks must pass for
 exit code zero. See Documents/RafiBoot-routes.txt even on partial failure.
+
+### Saved-session recovery (3.0.7)
+
+Use `rafiboot3 recover` or `sh install3.sh recover` with the UI closed. Unlike
+`report`, recovery may save a refreshed signing session. It pins the original
+built-in provider and requires the corresponding saved provisioning record. It never requests
+a password, registers a device or renews apps. It checks the saved team's ID
+before accepting a token and makes at most one app-token request. See
+Documents/RafiBoot-recovery.txt. A failed verification leaves the saved account
+in place. Anisette -45061 triggers at most one reprovision per header request
+using the existing provider-specific keychain identifier. This does not guarantee
+the provider will accept the old identifier or Apple will accept the session.

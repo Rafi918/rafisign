@@ -1,7 +1,7 @@
 #!/bin/sh
 # RafiBoot 3 preview. Installed next to the existing v2 command.
 set -eu
-SHA256=d11fd4264414f4a936cf2d8f3f0c0bd31f829cbe672eb69bcd0ea42fe8ce87dc
+SHA256=d69bf6f7b1fa74fdeb66741992e4c969be79216bdedfd38a4cf7f1ca3f30d055
 base="https://raw.githubusercontent.com/Rafi918/rafisign/rafiboot-v3/ashell"
 dir="$HOME/Documents/.siboot/v3"
 mkdir -p "$dir" "$HOME/Documents/bin"
@@ -43,7 +43,9 @@ os.replace(launcher, target.parents[2] / "bin" / "rafiboot3")
 print("RafiBoot", v3.VERSION, "preview · rafiboot3")
 PY
 python3 "$work/place.py" "$SHA256"
-if [ "${1:-}" = "routes" ]; then
+if [ "${1:-}" = "recover" ]; then
+  python3 "$HOME/Documents/bin/rafiboot3" recover
+elif [ "${1:-}" = "routes" ]; then
   python3 "$HOME/Documents/bin/rafiboot3" routes
 elif [ "${1:-}" = "report-iloader" ]; then
   python3 "$HOME/Documents/bin/rafiboot3" report-iloader

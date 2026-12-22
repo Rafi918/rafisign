@@ -237,6 +237,7 @@ class Anisette:
                            for v in (machine, otp)):
                     raise Unavailable("%s: incomplete Anisette V3 headers" % self.server)
                 if provisioned:
+                    mark("Anisette provisioning validated")
                     self._save()
                 return Headers(machine, otp,
                                str(reply.get("X-Apple-I-MD-RINFO") or "17106176"), self.device_id())
@@ -246,8 +247,10 @@ class Anisette:
                 mark("Anisette get_headers -45061")
                 if provisioned or sim is not None or getattr(gs, "verification_started", False) is True:
                     raise Unavailable("Anisette rejected the current identity (-45061)")
-                # Keep the original on disk. Publish a replacement only after validated headers.
-                self.keychain_id, self.adi_pb = os.urandom(16), None
+                # The provider rejected the provisioning blob. Keep the identifier
+                # used by this account on this route, including on a failed retry.
+                self.adi_pb = None
+                mark("Anisette reprovision with existing identifier")
                 continue
             raise RuntimeError("anisette server refused get_headers")
         raise RuntimeError("anisette provisioning kept failing")
@@ -293,7 +296,9 @@ class Anisette:
             raise RuntimeError("anisette provisioning socket: %s" % e) from e
         extra = {"X-Apple-I-MD-LU": self.local_user(), "X-Mme-Device-Id": self.device_id()}
         try:
-            while True:
+            # Never allow a duplicate frame to replay an Apple POST.
+            steps = ("GiveIdentifier", "GiveStartProvisioningData", "GiveEndProvisioningData", "ProvisioningSuccess")
+            for expected in steps:
                 gs.check_attempt()
                 try:
                     mark("Anisette provisioning read")
@@ -305,16 +310,23 @@ class Anisette:
                 gs.check_attempt()
                 if text is None:
                     raise Unavailable("%s: provisioning socket closed" % self.server)
-                m = json.loads(text)
-                result = m.get("result")
+                try:
+                    m = json.loads(text)
+                except (ValueError, TypeError):
+                    raise Unavailable("Invalid Anisette provisioning frame") from None
+                if not isinstance(m, dict) or m.get("result") != expected:
+                    raise Unavailable("Unexpected Anisette provisioning step")
+                result = expected
                 if result == "GiveIdentifier":
                     reply = {"identifier": base64.b64encode(self.keychain_id).decode()}
                 elif result == "GiveStartProvisioningData":
                     r = gs.plist_post(start, {"Header": {}, "Request": {}}, extra)
-                    reply = {"spim": str(r.get("spim") or "")}
+                    reply = {"spim": r.get("spim")}
                 elif result == "GiveEndProvisioningData":
-                    r = gs.plist_post(finish, {"Header": {}, "Request": {"cpim": str(m.get("cpim") or "")}}, extra)
-                    reply = {"ptm": str(r.get("ptm") or ""), "tk": str(r.get("tk") or "")}
+                    if not isinstance(m.get("cpim"), str) or not m["cpim"].strip():
+                        raise Unavailable("Invalid provisioning challenge")
+                    r = gs.plist_post(finish, {"Header": {}, "Request": {"cpim": m["cpim"]}}, extra)
+                    reply = {"ptm": r.get("ptm"), "tk": r.get("tk")}
                 elif result == "ProvisioningSuccess":
                     try:
                         self.adi_pb = base64.b64decode(m.get("adi_pb") or "", validate=True)
@@ -324,8 +336,8 @@ class Anisette:
                         raise Unavailable("Empty Anisette provisioning reply")
                     log("anisette: provisioned with %s" % self.server)
                     return
-                else:
-                    raise Unavailable("Anisette provisioning refused")
+                if not all(isinstance(v, str) and v.strip() for v in reply.values()):
+                    raise Unavailable("Incomplete provisioning data")
                 gs.check_attempt()
                 try:
                     ws.send_text(json.dumps(reply))

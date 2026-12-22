@@ -183,3 +183,66 @@ def routes(say, timeout=16):
         return 1
     say("انحفظ بملفات a-Shell باسم " + name)
     return 0 if len(passed) == len(servers) else 1
+
+
+def recover(say):
+    """One pinned attempt. A positive listTeams response gates the commit."""
+    from .app import saved_team
+    from .apple import portal
+    name = "RafiBoot-recovery.txt"
+    path = os.path.join(os.path.dirname(state.home()), name)
+    start = time.monotonic()
+    lines = ["RafiBoot %s | %s UTC | recovery" %
+             (VERSION, time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()))]
+
+    def record(stage):
+        lines.append("+%.2fs  %s" % (time.monotonic() - start, stage))
+
+    def attempt():
+        route, team = gsa.saved_route(), saved_team()
+        if not route or route[0] not in anisette.SERVERS or not team or not gsa.Account.load():
+            record("missing account, team or built-in saved route")
+            return 1
+        try:
+            choice = anisette.chosen()
+        except ValueError:
+            record("invalid selected server")
+            return 1
+        if choice and choice != route[0]:
+            record("selected server differs from saved route")
+            return 1
+        record("pinned server = " + server_label(route[0]))
+
+        def verify(gs, account):
+            if not account.xcode_token or not account.token_fresh():
+                raise gsa.SignInNetworkError("missing signing token")
+            teams = portal.Portal(gs, account, persist=False, allow_refresh=False).teams()
+            if saved_team() != team or not any(t.id == team[0] for t in teams):
+                record("saved team not confirmed")
+                raise gsa.Cancelled()
+
+        try:
+            gsa.resume(recovery_route=route, verify_team=verify, progress=record)
+        except Exception as exc:
+            record(v3.reason(exc))
+            return 1
+        return 0
+
+    try:
+        state.write_private(path, lines[0] + "\nINCOMPLETE\n")
+    except OSError:
+        say("تعذّر إنشاء ملف النتيجة. ما بدينا المحاولة.")
+        return 1
+    say("محاولة وحدة لاستعادة الجلسة وتأكيد الفريق. خلّي a-Shell مفتوح.")
+    code = attempt()
+    if code:
+        say("ما تأكدت الجلسة والفريق. " + lines[-1])
+    else:
+        say("تأكدت الجلسة والفريق. ما جددنا التطبيقات.")
+    record("recovery failed" if code else "session and team verified; apps not renewed")
+    try:
+        state.write_private(path, "\n".join(lines) + "\n")
+        say("النتيجة بملفات a-Shell باسم " + name)
+    except OSError:
+        say("تعذّر حفظ النتيجة. لا ترسل ملف قديم.")
+    return code

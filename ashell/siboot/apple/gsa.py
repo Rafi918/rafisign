@@ -789,7 +789,11 @@ def app_token(gs, account):
                         hashlib.sha256).digest()
     request = {"app": [app], "c": account.c, "checksum": checksum, "cpd": headers.cpd(), "o": "apptokens",
                "u": account.adsid, "t": account.idms_token}
-    reply = _post(gs, _other(gs.url, "gsService"), request_body(request))
+    endpoint = _other(gs.url, "gsService")
+    reserve = getattr(getattr(gs, "check_attempt", None), "reserve_token", None)
+    if reserve:
+        reserve()
+    reply = _post(gs, endpoint, request_body(request))
     check(reply)
     sealed = reply.get("et")
     if not isinstance(sealed, bytes):
@@ -1021,14 +1025,22 @@ def _session_revision():
     return tuple(revision(name) for name in ("account.plist", "anisette-server", "anisette-choice", "team"))
 
 
-def resume(*, timeout=20, check_cancel=None, on_wait=None, persist=True, progress=None, diagnostic_server=None):
+def resume(*, timeout=None, check_cancel=None, on_wait=None, persist=True, progress=None, diagnostic_server=None,
+           recovery_route=None, verify_team=None):
     """Load, prepare one route, optionally mint, then accept on the caller.
 
     The worker never publishes credentials. A diagnostic caller can request
     a provisional session with persist=False and must also disable persistence
     in any Portal it creates.
     """
-    deadline = time.monotonic() + timeout
+    # An explicit caller timeout is always a hard cap. Normally allow
+    # 20 s for setup and reserve up to 16 s once for the token exchange.
+    # Only verified recovery may need a final listTeams request.
+    if (recovery_route is None) != (verify_team is None):
+        raise ValueError("Recovery needs a pinned route and a team check")
+    if recovery_route is not None and (not persist or diagnostic_server or recovery_route[0] not in anisette.SERVERS):
+        raise ValueError("Recovery requires a built-in saved route")
+    deadline = time.monotonic() + (20 if timeout is None else timeout)
     ready, released = threading.Event(), threading.Event()
     result = {}
 
@@ -1048,6 +1060,16 @@ def resume(*, timeout=20, check_cancel=None, on_wait=None, persist=True, progres
         check_attempt()
         return min(limit, max(0.01, deadline - time.monotonic() - 0.25))
 
+    def reserve_token():
+        nonlocal deadline
+        check_attempt()
+        check_attempt.reserve_token = None
+        if timeout is None:
+            deadline = max(deadline, time.monotonic() + 16)
+        mark("Apple GSA apptokens")
+
+    check_attempt.reserve_token = reserve_token
+    check_attempt.recovery_route = recovery_route
     if diagnostic_server is not None:
         if persist or diagnostic_server not in anisette.SERVERS:
             raise ValueError("Expected built-in diagnostic server and persist=False")
@@ -1057,12 +1079,23 @@ def resume(*, timeout=20, check_cancel=None, on_wait=None, persist=True, progres
     check_attempt.stage = "session lock"
 
     def work():
+        nonlocal deadline
         with _resume_lock:
             try:
                 check_attempt()
                 mark("saved account")
                 result["revision"] = _session_revision()
                 result["value"] = _resume_saved(check_attempt)
+                if verify_team is not None:
+                    check_attempt()
+                    gs, account, _ = result["value"]
+                    gs.route_locked = True
+                    gs.http.attempt = check_attempt
+                    if timeout is None:
+                        deadline = time.monotonic() + 12
+                    mark("Apple Developer listTeams")
+                    verify_team(gs, account)
+                    check_attempt()
             except Exception as error:
                 result["error"] = error
             finally:
@@ -1153,6 +1186,11 @@ def _resume_saved(check_attempt):
         raise RuntimeError("not signed in")
     saved = saved_route()
     chosen = getattr(check_attempt, "diagnostic_server", None) or anisette.chosen()
+    pinned = getattr(check_attempt, "recovery_route", None)
+    if pinned is not None:
+        if saved != pinned or (chosen and chosen != pinned[0]):
+            raise Cancelled()
+        chosen = pinned[0]
     if chosen:
         try:
             url = urlsplit(chosen)
@@ -1188,6 +1226,9 @@ def _resume_saved(check_attempt):
         raise SignInNetworkError("تعذّر إعداد هوية Anisette V3 للجلسة المحفوظة") from last
 
     check_attempt()
+    if pinned is not None and not gs.anisette.adi_pb:
+        check_attempt.mark("missing saved provisioning for this client profile")
+        raise Cancelled()
     if saved == (server, claim) and account.xcode_token and account.token_fresh():
         return gs, account, False
 
