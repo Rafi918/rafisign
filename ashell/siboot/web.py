@@ -220,7 +220,11 @@ class Handler(BaseHTTPRequestHandler):
                 app.note_failure("certs", "Use SideStore's certificate", app_mod.BUSY)
             return self._send(200, CERTIFICATE_PAGE % web.key, "text/html; charset=utf-8")
         if route == "/api/state":
-            return self._json(app.snapshot())
+            snapshot = app.snapshot()
+            # Cancellation can clear the visible flags while the thread
+            # still owns the lock. Keep conflicting actions disabled.
+            snapshot["engineBusy"] = app.busy()
+            return self._json(snapshot)
         if route == "/api/ping":
             return self._json({"siboot": True, "boot": app_mod.boot_id(), "busy": app.busy()})
         if route == "/api/log":

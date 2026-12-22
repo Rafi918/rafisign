@@ -702,7 +702,7 @@ const ui = {
   log: null, local: null, localId: 0, upload: null, runPopup: false, loaded: {},
 };
 
-const busy = () => !!(S && (S.run.running || (S.task && S.task.running)));
+const busy = () => !!(S && (S.engineBusy || S.run.running || (S.task && S.task.running)));
 /** A stop the user asked for (Cancel, a popup closed): no error to show. */
 const cancelled = error => /cancelled\.$/i.test(error || '');
 const buildOf = key => (S.builds.find(b => b.key === key) || S.builds[0]);
@@ -715,14 +715,29 @@ let pollTimer = 0;
 let acting = 0;        // actions on their way to siboot
 let actions = 0;       // actions sent so far
 
+const arabic = (navigator.language || '').startsWith('ar');
+const tr = (ar, en) => arabic ? ar : en;
+
+// The loopback listener can vanish when iOS suspends a-Shell. Bound
+// the whole response, including its body. Never replay a POST.
+async function localJSON(path, options, ms) {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), ms);
+  try {
+    const response = await fetch(path, {...options, signal: abort.signal});
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    return await response.json();
+  } finally { clearTimeout(timer); }
+}
+
+let pollNumber = 0;
 async function poll() {
   clearTimeout(pollTimer);
   if (quit) return render();
-  const since = actions, calm = acting === 0;
+  const since = actions, calm = acting === 0, number = ++pollNumber;
   try {
-    const r = await fetch('api/state', {cache: 'no-store'});
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const next = await r.json();
+    const next = await localJSON('api/state', {cache: 'no-store'}, 6000);
+    if (number !== pollNumber) return;
     lost = 0;
     // A siboot started again (after an update): its page may be another, so it's loaded anew.
     if (S && next.boot !== S.boot) { location.reload(); return; }
@@ -732,6 +747,7 @@ async function poll() {
       S = next;
     }
   } catch (e) {
+    if (number !== pollNumber) return;
     lost++;
   }
   render();
@@ -745,13 +761,12 @@ async function act(action, args, quiet) {
   actions++;
   acting++;
   try {
-    const r = await fetch('api/action', {method: 'POST', headers: {'Content-Type': 'application/json'},
-                                         body: JSON.stringify(Object.assign({action}, args || {}))});
-    const j = await r.json();
+    const j = await localJSON('api/action', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                         body: JSON.stringify(Object.assign({action}, args || {}))}, 15000);
     if (j && j.ok === false && j.message && !quiet) toast(j.message, true);
     return j || {};
   } catch (e) {
-    if (!quiet) toast('siboot isn’t answering.', true);
+    if (!quiet) toast(tr('ما وصل تأكيد من a-Shell. راجع الحالة قبل ما تعيد الطلب.', 'No response from a-Shell. Check the status before repeating the action.'), true);
     return {ok: false};
   } finally {
     acting--;
@@ -1241,14 +1256,38 @@ const SUBTITLES = {
   finish: ['نسلّم التطبيق ملفاته ونجهّزه', 'آخر خطوة: نسلّم التطبيق ملف الاقتران وتسجيل الدخول حتى يشتغل ويجدّد شهادته وحده.'],
 };
 
+// Export only known labels and flags. Errors, URLs, progress strings,
+// account details, device names and question answers stay on the device.
+function authReport(r, device) {
+  const phase = /\b(DNS|TCP|TLS|HTTP)\b/i.exec(r.error || '');
+  const flag = v => v === true ? 'yes' : v === false ? 'no' : 'unknown';
+  return ['RafiBoot', 'step=signin', 'phase=' + (phase ? phase[1].toUpperCase() : 'unknown'),
+          'apple1100=' + flag(/apple code 1100/i.test(r.error || '')),
+          'paired=' + flag(device.paired), 'vpn=' + flag(device.vpn),
+          'developerMode=' + flag(device.devmode)].join('\n');
+}
+
+function authStopped(r) {
+  return !r.running && r.error && !cancelled(r.error) &&
+    (r.steps.some(s => s.key === 'signin' && s.state === 'failed') || /apple code 1100/i.test(r.error));
+}
+
+const reconnectLabel = tr('تحديث جلسة Apple بدون تثبيت', 'Reconnect Apple without installing');
+function reconnect() {
+  if (busy()) return;
+  ui.runPopup = false;
+  openSettings();
+  act('reconnect');
+}
+
 function progressCard(r) {
   const stopped = cancelled(r.error);
   const title = r.running ? 'Installing ' + r.name : r.done ? r.done.title : stopped ? 'Cancelled' : 'Stopped';
   // IMP-1: «خطوة N من ٨» — N is the first step not done — while cards are on.
-  const cardsOn = S.cards && S.cards.mode === 'on';
   const cur = r.steps.findIndex(s => s.state !== 'done');
-  const counter = cardsOn && h('span', {class: 'meta', dir: 'rtl', lang: 'ar'},
-    'خطوة ' + arDigits(cur === -1 ? r.steps.length : cur + 1) + ' من ٨');
+  const index = cur === -1 ? r.steps.length : cur + 1;
+  const counter = h('span', {class: 'meta', dir: 'auto'},
+    tr('خطوة ' + arDigits(index) + ' من ' + arDigits(r.steps.length), 'Step ' + index + ' of ' + r.steps.length));
   return card(
     h('div', {class: 'progress-head'}, h('div', {class: 'strong'}, title), counter,
       r.running ? secondary('Cancel', () => act('cancel'), {small: true})
@@ -1262,7 +1301,9 @@ function progressCard(r) {
           sub && h('div', {class: 'sub', dir: 'rtl', lang: 'ar'}, full ? sub[1] : sub[0])));
     })),
     r.running && h('div', {class: 'status'}, meta(r.status || 'Working'), bar(r.progress)),
-    !r.running && r.error && !stopped && h('p', {class: 'error'}, r.error));
+    !r.running && r.error && !stopped && h('p', {class: 'error'}, r.error),
+    authStopped(r) && primary(reconnectLabel, reconnect, {disabled: busy()}),
+    stopped && S.engineBusy && meta(tr('جاري إيقاف العملية…', 'Waiting for the current operation to stop…')));
 }
 
 function installButton() {
@@ -1389,7 +1430,8 @@ function taskBox(tool) {
   if (!t || (!t.running && !t.error && !t.result)) return null;
   const dismiss = () => { S.task = null; render(); act('dismiss'); };
   if (t.running) {
-    const stoppable = ['pairing', 'jit', 'install', 'about'].includes(tool);
+    const stoppable = ['pairing', 'jit', 'install', 'about'].includes(tool) ||
+      (tool === 'settings' && t.title === 'تحديث جلسة Apple');
     return h('div', {class: 'task', 'data-k': 'task'}, h('div', {class: 'line'}, spinner(), h('div', {class: 'grow text'},
       h('div', {class: 'strong'}, t.title), t.status && h('div', {class: 'meta'}, t.status)),
       stoppable && secondary('Cancel', () => act('cancel_task'), {small: true})), t.progress != null && bar(t.progress));
@@ -1689,7 +1731,8 @@ function settingsBody() {
       a.email ? h('div', {class: 'rows'}, kv('Apple ID', a.email), kv('Team', a.team ? a.team_name + ' (' + a.team + ')' : ''),
                   kv('Type', a.free == null ? '' : a.free ? 'Free' : 'Paid'))
               : meta('Not signed in.'),
-      secondary('تحديث جلسة Apple', () => act('reconnect'), {disabled: busy()}),
+      secondary(reconnectLabel, reconnect, {disabled: busy()}),
+      taskBox('settings'),
       a.email && h('div', {class: 'btns'},
         a.team && secondary('Change team', () => act('forget_team')),
         secondary('Sign out', () => localPopup({title: 'Sign out?', ok: 'Sign out', danger: true,
@@ -1707,7 +1750,6 @@ function settingsBody() {
         kv('Paired', d.paired ? d.name || 'Yes' : 'No'),
         kv('LocalDevVPN', d.vpn == null ? 'Not checked' : d.vpn ? 'Connected' : 'Off'),
         kv('Developer Mode', d.devmode == null ? 'Not checked' : d.devmode ? 'On' : 'Off')),
-      taskBox('settings'),
       h('div', {class: 'btns'},
         d.devmode !== true && secondary('Show Developer Mode in Settings', () => act('devmode_show'), {disabled: busy() || !d.paired}),
         d.devmode === false && secondary('Turn on Developer Mode', () => localPopup({title: 'Turn on Developer Mode?', ok: 'Turn on',
@@ -1837,7 +1879,7 @@ function drawOverlay() {
     sig = shape = 'local' + ui.local.id;
     build = () => localBuild(ui.local);
   } else if (ui.runPopup && !S.run.running && (S.run.done || S.run.error)) {
-    sig = shape = 'run' + JSON.stringify([S.run.done, S.run.error, S.run.guide, S.run.explain, S.cards]);
+    sig = shape = 'run' + JSON.stringify([S.run.done, S.run.error, S.run.guide, S.run.explain, S.cards, busy()]);
     build = runPopup;
   } else {
     sig = shape = 'none';
@@ -1907,7 +1949,19 @@ function questionPopup(q) {
                            .replace(/\D/g, '').slice(0, 6);
       input.value = v;
       boxes.forEach((b, i) => { b.textContent = v[i] || ''; b.classList.toggle('on', i === v.length); });
-      if (v.length === 6 && !sent) { sent = true; input.blur(); answer(q.id, v); }
+      if (v.length === 6 && !sent) {
+        sent = true;
+        input.blur();
+        answer(q.id, v).then(j => {
+          if (!j.ok) {
+            // The listener may have vanished before accepting the code.
+            // Allow a fresh entry, but never resend the previous value.
+            sent = false;
+            input.value = '';
+            show();
+          }
+        });
+      }
     };
     input.addEventListener('input', show);
     boxes[0].classList.add('on');
@@ -1975,7 +2029,7 @@ function runPopup() {
       'تثبّت ' + r.name + ' بنسخة ' + d.version + '.',
       'شهادته صالحة لحد ' + fmtDate(d.expires) + ' — يعني ' +
         arDigits(Math.max(0, Math.ceil((d.expires - Date.now() / 1000) / 86400))) + ' أيام من اليوم.',
-      r.name + ' يجدد الشهادة وحده من يشتغل، فما تحتاج ترجع هنا إلا إذا بدّلت حسابك.',
+      'راجع تاريخ الصلاحية بعد كل تجديد، فتح التطبيق وحده ما يضمن التجديد.',
       'إذا فد يوم التطبيق ما انفتح:',
       'افتحه مرة — يمكن يحتاج تجديد.',
       'وإذا ما نفع، ارجع هنا وثبّته مرة ثانية — بياناتك ما تنمسح.']}) : null;
@@ -1993,10 +2047,19 @@ function runPopup() {
   }
   const g = r.guide;
   const guideAction = g && g.action;
+  const auth = authStopped(r);
+  const interrupted = auth && /timeout|timed out|did not answer|reset|انقطع|مهلة|تأخر/i.test(r.error);
   return popup({icon: 'warn', tone: 'negative', title: g ? g.title : 'Install stopped',
-    body: [xblock((g && g.explain) || r.explain), h('p', {class: 'msg'}, r.error), g && steps(g.steps)],
-    actions: [guideAction && secondary(guideAction[0], () => runGuideAction(guideAction[1])),
-              primary('Try again', () => { close(); act('install'); }, {disabled: busy()}), secondary('Close', close)]});
+    body: [xblock((g && g.explain) || r.explain), h('p', {class: 'msg'}, r.error),
+           interrupted && h('p', {class: 'msg', dir: 'auto'}, tr(
+             'تأكد من ثبات الواي فاي. انقطاع الاتصال وحده ما يعني انتهت الجلسة. ما نعيد الطلب تلقائياً من هالشاشة.',
+             'Check Wi-Fi stability. A dropped connection alone does not mean the session expired. This screen will not retry automatically.')),
+           g && steps(g.steps)],
+    actions: [auth && primary(reconnectLabel, reconnect, {disabled: busy()}),
+              auth && secondary(tr('نسخ تشخيص آمن', 'Copy safe diagnostics'), () => copyText(authReport(r, S.device))),
+              guideAction && secondary(guideAction[0], () => runGuideAction(guideAction[1])),
+              (auth ? secondary : primary)(tr('إعادة التثبيت من البداية', 'Retry installation'), () => { close(); act('install'); }, {disabled: busy()}),
+              secondary(tr('إغلاق', 'Close'), close)]});
 }
 
 function runGuideAction(what) {
