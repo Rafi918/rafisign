@@ -88,6 +88,13 @@ class Stop(LoginError):
     """Retrying cannot help now (429, locked account)."""
 
 
+class ActionUnavailable(Stop):
+    """Apple declined the action, without proving expiry or a rate limit."""
+
+    def __init__(self):
+        super().__init__("Apple -22411 · ما كدرت تكمل الطلب حالياً. ما غيّرنا الجلسة. لا تكرر الدخول هسه.")
+
+
 class Cancelled(LoginError):
     def __str__(self):
         return "sign-in cancelled"
@@ -123,7 +130,9 @@ def check(response):
     if code == 0:
         return
     log("gsa: Apple answered %d" % code)
-    if code == -29004:
+    if code == -22411:
+        error = ActionUnavailable()
+    elif code == -29004:
         error = Stop("Apple -29004: بيانات بيئة الدخول غير متطابقة. توقّف وجرب لاحقاً.")
     elif code in (-20101, -20970, -22406):
         error = WrongPassword(str(code))

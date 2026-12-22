@@ -284,6 +284,18 @@ class Renew(unittest.TestCase):
         self.assertEqual(self.mint_calls, 0)
         self.assertEqual(self.seeds[0][2].xcode_token, "TOKEN-RESUMED")
 
+    def test_action_unavailable_does_not_claim_expiry_or_rate_limit(self):
+        def decline():
+            self.resume_calls += 1
+            gsa.check({"Status": {"ec": -22411}})
+        self.patch(gsa, "resume", decline)
+        self.assertEqual(self.run_renew(), 1)
+        self.assertEqual(self.resume_calls, 1)
+        self.assertNotIn(renew_mod.DEAD_LINE, self.lines)
+        self.assertNotIn(renew_mod.THROTTLED_LINE, self.lines)
+        self.assertTrue(any("-22411" in line for line in self.lines))
+        self.assertFalse(self.seeds)
+
     def test_timeout_is_not_a_dead_account(self):
         def timeout():
             raise gsa.ResumeTimeout()

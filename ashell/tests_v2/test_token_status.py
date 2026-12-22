@@ -33,6 +33,15 @@ class Status(unittest.TestCase):
             self.assertEqual(v3.reason(found.exception), "Apple GSA · invalid status code")
         self.log.assert_not_called()
 
+    def test_http_success_can_still_mean_action_unavailable(self):
+        self.gs.plist_post.return_value = {"Status": {"ec": "-22411"}}
+        with self.assertRaises(gsa.ActionUnavailable) as result:
+            gsa.app_token(self.gs, self.acc)
+        self.assertIsInstance(result.exception, gsa.Stop)
+        self.assertEqual(v3.reason(result.exception), "Apple GSA · ec=-22411")
+        self.gs.plist_post.assert_called_once()
+        self.assertEqual((self.acc.xcode_token, self.acc.xcode_expiry_ms), ("previous", 1234))
+
     def test_missing_envelope_field(self):
         self.gs.plist_post.return_value = {"Status": {"ec": 0}}
         with self.assertRaises(gsa.InvalidAppleReply) as found:

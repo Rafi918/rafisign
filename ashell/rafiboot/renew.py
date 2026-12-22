@@ -118,6 +118,9 @@ class RenewApp(app_mod.App):
                 pair = gsa.resume()
             except Exception as e:
                 log("renew: the saved sign-in didn't resume (%s)" % e)
+                if isinstance(e, gsa.ActionUnavailable):
+                    self._apple_error = e
+                    raise
                 self._apple_error = _Throttled() if isinstance(e, gsa.Stop) or "limiting" in str(e) else _Dead()
                 if isinstance(e, (gsa.ResumeTimeout, gsa.SignInNetworkError)) or gsa._is_transport_error(e):
                     if not isinstance(self._apple_error, _Throttled):
@@ -417,6 +420,9 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
             except (_Dead, portal.SignInRequired):
                 say(DEAD_LINE)
                 return 1
+            except gsa.ActionUnavailable as error:
+                say(str(error))
+                return 1
             except _Throttled:
                 say(THROTTLED_LINE)
                 return 1
@@ -455,6 +461,9 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
             return 1
         except (_Dead, portal.SignInRequired):
             say(DEAD_LINE)
+            return 1
+        except gsa.ActionUnavailable as error:
+            say(str(error))
             return 1
         except _Throttled:
             say(THROTTLED_LINE)
