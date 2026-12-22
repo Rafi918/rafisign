@@ -9,6 +9,7 @@ as ~/Documents/.siboot/app/siboot-<SHA-256>.zip: a new build is a new file,
 never one Python has open."""
 
 import hashlib
+import json
 import os
 import re
 import zipfile
@@ -17,14 +18,31 @@ from . import BRANCH, REPOSITORY, VERSION, catalog, http, state
 from .log import line as log
 
 
-def bases():
-    """Where install.sh and the build are published: raw.githubusercontent.com
-    first, and jsDelivr where it's blocked, as install.sh tries them
-    ($SIBOOT_BASE, as install.sh's, for a test server)."""
+def sources(client):
+    """Only GitHub supplies the manifest. Mirrors can serve verified bytes."""
     if os.environ.get("SIBOOT_BASE"):
-        return os.environ["SIBOOT_BASE"].split()
-    return ["https://raw.githubusercontent.com/%s/%s" % (REPOSITORY, BRANCH)] + [
-        "https://%s.jsdelivr.net/gh/%s@%s" % (host, REPOSITORY, BRANCH) for host in ("cdn", "fastly", "gcore")]
+        local = os.environ["SIBOOT_BASE"].split()
+        return local, local
+    ref = BRANCH
+    try:
+        response = client.get("https://api.github.com/repos/%s/git/ref/heads/%s" %
+                              (REPOSITORY, BRANCH), timeout=10, follow=False,
+                              headers={"Cache-Control": "no-cache"})
+        if response.ok:
+            data = json.loads(response.text())
+            obj = data["object"]
+            if (data["ref"] != "refs/heads/" + BRANCH or obj["type"] != "commit"
+                    or not re.fullmatch("[0-9a-f]{40}", obj["sha"])):
+                raise RuntimeError("Unexpected GitHub branch response")
+            ref = obj["sha"]
+    except http.HttpError:
+        pass  # GitHub API unavailable. Keep the raw GitHub source.
+    except (ValueError, KeyError, TypeError):
+        raise RuntimeError("Invalid GitHub branch response") from None
+    origin = "https://raw.githubusercontent.com/%s/%s" % (REPOSITORY, ref)
+    return [origin], [origin] + [
+        "https://%s.jsdelivr.net/gh/%s@%s" % (host, REPOSITORY, ref)
+        for host in ("cdn", "fastly", "gcore")]
 
 
 def app_dir():
@@ -126,59 +144,37 @@ def run(progress):
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if current() is None or os.path.realpath(here) != os.path.realpath(current()):
         raise RuntimeError("siboot runs from %s, not from its install: run the install line instead." % here)
-    c = catalog.client(600)
-    # RafiBoot 2.5: which install.sh to believe is decided BEFORE any
-    # download. A stale CDN copy carries an old build's SHA-256, and
-    # the old loop took the first answering copy's word — so a stale
-    # copy could call this build "the newest" when it wasn't. Now:
-    # raw.githubusercontent.com (bases()[0]) is authoritative when it
-    # answers; where it doesn't, two CDN copies must agree on the
-    # SHA-256 before either is believed, and copies that disagree are
-    # never downloaded from. With $SIBOOT_BASE set (a test or local
-    # server) the first base that answers decides, as before.
-    listed = bases()
-    override = bool(os.environ.get("SIBOOT_BASE"))
-    wants = {}
+    c = catalog.client(20)
+    manifests, listed = sources(c)
     last = "nothing answered"
-    for base in listed:
+    for base in manifests:
         progress("Checking %s" % catalog.host_of(base))
         try:
-            r = c.get(base + "/ashell/install.sh")
-            script = r.text()
+            r = c.get(base + "/ashell/install.sh", follow=False)
             if not r.ok:
                 last = "%s answered HTTP %d" % (catalog.host_of(base), r.status)
                 continue
+            chosen = published_sha256(r.text())
+            if chosen:
+                break
+            last = "install.sh carries no SHA-256"
         except http.HttpError as e:
             last = str(e)
-            continue
-        want = published_sha256(script)
-        if not want:
-            last = "install.sh carries no SHA-256"
-            continue
-        wants[base] = want
-        if override:
-            break
-    if not wants:
-        raise RuntimeError("Couldn't update siboot (%s). Try again in a few minutes." % last)
-    if override:
-        chosen = wants[next(iter(wants))]
-    elif listed[0] in wants:
-        chosen = wants[listed[0]]
     else:
-        agreed = {w for w in wants.values() if sum(1 for x in wants.values() if x == w) >= 2}
-        if len(agreed) != 1:
-            raise RuntimeError("Couldn't update siboot (%s). Try again in a few minutes." %
-                               "the copies don't agree on the newest build")
-        chosen = agreed.pop()
+        raise RuntimeError("Couldn't update siboot (%s)" % last)
     if sha256_of(current()) == chosen:
         return None
     progress("Downloading siboot")
-    part = os.path.join(app_dir(), "download.part")
-    for base in [b for b in listed if wants.get(b) == chosen]:
+    part = os.path.join(app_dir(), "download-%s.part" % os.urandom(8).hex())
+    for base in listed:
         try:
             size, got = catalog.fetch(base + "/ashell/bin/siboot.zip", part, lambda done, total: None)
         except catalog.CatalogError as e:
             last = str(e)
+            try:
+                os.remove(part)
+            except FileNotFoundError:
+                pass
             continue
         try:
             if got != chosen:
