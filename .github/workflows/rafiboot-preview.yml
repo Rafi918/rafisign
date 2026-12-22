@@ -1,0 +1,36 @@
+name: RafiBoot preview
+on:
+  push:
+    branches: [rafiboot-v3]
+    paths: ['ashell/**', '.github/workflows/rafiboot-preview.yml']
+permissions:
+  contents: read
+concurrency:
+  group: rafiboot-preview
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Verify preview archive and both digest stamps
+        working-directory: ashell
+        run: |
+          python -m pip install cryptography
+          python - <<'PY'
+          import hashlib, pathlib, zipfile, build
+          assert build.check() == build.version()
+          stamp = "SHA256=" + hashlib.sha256(pathlib.Path(build.OUT).read_bytes()).hexdigest()
+          for name in ("install.sh", "install3.sh"):
+              assert stamp in pathlib.Path(name).read_text().splitlines()
+          with zipfile.ZipFile(build.OUT) as z:
+              assert z.namelist() == [name for name, _ in build.files()]
+              for name, path in build.files():
+                  assert z.read(name) == pathlib.Path(path).read_bytes(), name
+          PY
+          dash -n install3.sh
+          for t in tests/test_*.py tests_v2/test_*.py; do python -I "$t"; done

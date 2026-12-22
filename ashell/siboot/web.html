@@ -1260,8 +1260,12 @@ const SUBTITLES = {
 // account details, device names and question answers stay on the device.
 function authReport(r, device) {
   const phase = /\b(DNS|TCP|TLS|HTTP)\b/i.exec(r.error || '');
+  const transport = /HTTP (send|response|body)\b/.exec(r.error || '');
+  const duration = /\[(IPv[46]|IP) ([0-9]{1,4}\.[0-9]s)\]/.exec(r.error || '');
   const flag = v => v === true ? 'yes' : v === false ? 'no' : 'unknown';
   return ['RafiBoot', 'step=signin', 'phase=' + (phase ? phase[1].toUpperCase() : 'unknown'),
+          ...(transport ? ['http=' + transport[1]] : []),
+          ...(duration ? ['network=' + duration[1], 'wait=' + duration[2]] : []),
           'apple1100=' + flag(/apple code 1100/i.test(r.error || '')),
           'paired=' + flag(device.paired), 'vpn=' + flag(device.vpn),
           'developerMode=' + flag(device.devmode)].join('\n');
@@ -1663,8 +1667,8 @@ function aboutBody() {
       meta('It runs in a-Shell and shows this page in a-Shell’s browser. Keep a-Shell open while siboot works: iOS stops ' +
            'it in the background. While you pair, a Picture in Picture keeps it running. ' +
            'Side by Side and Location spoofing are only in SideInstaller.')),
-    card(sectionTitle('about', 'siboot ' + S.version), taskBox('about'),
-      h('div', {class: 'btns'}, secondary('Check for updates', () => act('update'), {icon: 'refresh', disabled: busy()}))),
+    card(sectionTitle('about', 'RafiBoot preview ' + S.version), taskBox('about'),
+      meta(tr('المعاينة مستقلة عن الإصدار ٢', 'Preview installed alongside v2'))),
     card(sectionTitle('heart', 'Thanks to'), h('div', {class: 'rows'},
       credit('BariStore', 'The a-Shell engine (MIT)', 'https://github.com/barismd/BariStore'),
       credit('idevice', 'Device protocols (MIT)', 'https://github.com/jkcoxson/idevice'),
@@ -1768,11 +1772,10 @@ function settingsBody() {
       h('div', {class: 'btns'}, secondary(ui.log == null ? 'Show log' : 'Reload', loadLog),
         ui.log && secondary('Copy', () => copyText(ui.log))),
       ui.log != null && h('pre', {class: 'log'}, ui.log || 'Empty.')),
-    card(sectionTitle('power', 'siboot ' + S.version), taskBox('about'),
+    card(sectionTitle('power', 'RafiBoot preview ' + S.version), taskBox('about'),
       h('div', {class: 'btns'},
-        secondary('Check for updates', () => act('update'), {disabled: busy()}),
         secondary('Quit siboot', () => localPopup({title: 'Quit siboot?', ok: 'Quit', danger: true,
-          message: 'Type siboot in a-Shell to open it again.',
+          message: 'Type rafiboot3 in a-Shell to open it again.',
           onok: async () => { quit = true; await act('quit'); }}), {danger: true}))),
     // The explanation cards' way back (2.5.1): skip-all is never a dead end.
     card(h('div', {class: 'section-title', dir: 'rtl', lang: 'ar'}, 'بطاقات الشرح'),
@@ -1855,14 +1858,14 @@ function drawOverlay() {
   let sig, shape, build;
   if (quit) {
     sig = shape = 'quit';
-    build = () => popup({art: 'SibootLogo', title: 'siboot has quit', body: h('p', {class: 'msg'}, 'Type siboot in a-Shell to open it again.'),
+    build = () => popup({art: 'SibootLogo', title: 'siboot has quit', body: h('p', {class: 'msg'}, 'Type rafiboot3 in a-Shell to open it again.'),
                          actions: null});
   } else if (lost >= 3 || (!S && lost >= 1)) {
     // Back from the background, siboot makes its listener again in a few seconds; quit, it needs typing again.
     sig = shape = lost >= 15 ? 'lost' : 'reconnecting';
     build = () => lost >= 15
       ? popup({icon: 'warn', tone: 'warning', title: 'siboot isn’t answering',
-               body: h('p', {class: 'msg'}, 'Type siboot in a-Shell. This page reconnects.'), actions: secondary('Try again', poll)})
+               body: h('p', {class: 'msg'}, 'Type rafiboot3 in a-Shell. This page reconnects.'), actions: secondary('Try again', poll)})
       : popup({art: 'SibootLogo', title: 'Reconnecting…', body: h('div', {class: 'dotline'}, spinner(), 'One moment.'), actions: null});
   } else if (!S) {
     sig = shape = 'none';

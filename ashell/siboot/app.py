@@ -875,7 +875,7 @@ class App:
         with self.apple_lock:
             saved = gsa.Account.load()
             self._sign_in(saved, recovering=saved is not None)
-        return "تأكدنا من جلسة Apple وفريق التوقيع. اكتب quit بالترمنال وبعدين شغّل rafiboot renew."
+        return "تأكدنا من جلسة Apple وفريق التوقيع. اكتب quit بالترمنال وبعدين شغّل rafiboot3 renew."
 
     def _recover_sign_in(self, apple, expected_team=None):
         with self.apple_lock:

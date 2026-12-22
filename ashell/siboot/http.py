@@ -273,6 +273,9 @@ class Client:
             target = (u.path or "/") + ("?" + u.query if u.query else "")
             resp = self._send(key, method, target, headers, body, timeout, url)
             if follow and resp.status in (301, 302, 303, 307, 308) and resp.headers.get("Location"):
+                if self.same_origin and method not in ("GET", "HEAD"):
+                    resp.close(False)
+                    raise HttpError("blocked authentication request redirect")
                 location = urllib.parse.urljoin(url, resp.headers.get("Location"))
                 if self.same_origin:
                     try:
@@ -294,12 +297,15 @@ class Client:
     def _send(self, key, method, target, headers, body, timeout, url):
         for attempt in range(2):
             conn, kept = self._take(key, timeout)
+            started = time.monotonic()
+            family = None
             phase = "TCP"
             try:
                 # Connect explicitly so resets before the request are
                 # distinguishable from a lost reply after sending it.
                 if conn.sock is None:
                     conn.connect()
+                family = getattr(conn.sock, "family", None)
                 phase = "HTTP send"
                 conn.putrequest(method, target, skip_accept_encoding=True)
                 for k, v in headers.pairs:
@@ -307,6 +313,7 @@ class Client:
                 if body is not None or method in ("POST", "PUT", "PATCH"):
                     conn.putheader("Content-Length", str(len(body or b"")))
                 conn.endheaders(body)
+                started = time.monotonic()
                 phase = "HTTP response"
                 raw = conn.getresponse()
             except Exception as e:
@@ -323,6 +330,9 @@ class Client:
                         e, (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError)):
                     continue
                 detail = cause(e) if isinstance(e, OSError) else type(e).__name__
+                if self.same_origin and phase == "HTTP response":
+                    network = {socket.AF_INET: "IPv4", socket.AF_INET6: "IPv6"}.get(family, "IP")
+                    detail += " [%s %.1fs]" % (network, time.monotonic() - started)
                 raise HttpError("%s: %s" % (phase, detail), isinstance(e, (socket.timeout, TimeoutError))) from e
             return Response(raw, conn, url, self._release_to(key))
         raise HttpError("no answer")

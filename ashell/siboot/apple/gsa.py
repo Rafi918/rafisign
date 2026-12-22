@@ -21,7 +21,6 @@ from . import anisette
 
 URL_BAG = "https://gsa.apple.com/grandslam/GsService2/lookup"
 # The anisette server list SideStore and iloader read.
-SERVER_LIST = "https://servers.sidestore.io/servers.json"
 BAG_KEYS = ("gsService", "midStartProvisioning", "midFinishProvisioning",
             "trustedDeviceSecondaryAuth", "validateCode")
 
@@ -252,7 +251,7 @@ class GrandSlam:
             try:
                 headers = self.anisette.headers(self.http, self)
             except anisette.Unavailable:
-                if anisette.chosen():
+                if anisette.chosen() or getattr(self, "route_locked", False):
                     raise
                 headers = self._portal_fallback()
             self.recent = (time.monotonic(), headers)
@@ -781,9 +780,7 @@ def app_token(gs, account):
 def login_on(gs, email, password, ask, status=lambda _: None):
     """Full sign-in on one anisette server."""
     stage = srp_login(gs, email, password)
-    for _ in range(2):
-        if stage[0] == "logged_in":
-            break
+    if stage[0] != "logged_in":
         status("جارٍ طلب التحقق من Apple")
         if stage[0] == "devices":
             second_factor(gs, stage[1], False, stage[2], ask)
@@ -823,25 +820,13 @@ def saved_route():
 
 
 def candidate_servers(client):
-    """The server chosen in Options alone; else the saved server first, then
-    ours, then macOS- and Windows-library servers from SideStore's live list
-    (kind 2 and 1) we do not know yet."""
-    c = anisette.chosen()
-    if c:
-        return [c]
-    route = saved_route()
-    out = [route[0]] if route else []
-    out += [s for s in anisette.SERVERS if s not in out]
-    try:
-        listed = client.get(SERVER_LIST, timeout=10).json().get("servers") or []
-    except (http.HttpError, AttributeError):
-        listed = []
-    for s in listed:
-        if isinstance(s, dict) and s.get("kind") in (1, 2) and isinstance(s.get("address"), str):
-            a = s["address"].rstrip("/")
-            if a.startswith("https://") and a not in out:
-                out.append(a)
-    return out
+    """Only explicit selection or built-ins, never a dynamic server list."""
+    chosen = anisette.chosen()
+    if chosen:
+        return [chosen]
+    saved = saved_route()
+    first = [saved[0]] if saved and saved[0] in anisette.SERVERS else []
+    return first + [url for url in anisette.SERVERS if url not in first]
 
 
 def login(email, password, ask, status, store_client, *, save_route=True,
@@ -936,97 +921,34 @@ def _is_transport_error(error):
 
 
 def _login(email, password, ask, status, store_client, guard):
-    """Try a bounded number of compatible routes.
-
-    * HTTP 503 from Apple, or -80045/-80046/-23782/-22410: Apple refused that
-      client or identity before looking at the password; the next claim or
-      server is tried. A claim refused with 503 on two servers is skipped
-      after that (SideInstaller's AppleRefusals).
-    * No code (NoCode): the other claim is tried; that claim is not tried
-      again on other servers (Apple decides it by the client).
-    * -20101/-20970/-22406 (credentials) stop at once: more attempts with the
-      same password risk a lock.
-    * 429 and a locked account stop at once."""
-    email = email.strip().lower()
-    last = Other("no anisette server answered")
-    refused, no_code, attempts = [], [], 0
-    route = saved_route()
+    """Select using public metadata only. One Apple transaction per user action."""
+    saved = saved_route()
+    last = None
     for server in candidate_servers(store_client):
         guard()
-        status("جارٍ فحص خادم التوقيع %s" % server.removeprefix("https://"))
+        status("فحص توافق Anisette · " + urlsplit(server).hostname)
         try:
-            adv = anisette.advertised(http_client(), server)
-        except RuntimeError as e:
-            if "HTTP 429" in str(e):
-                raise Stop("خادم التوقيع يحدّ الطلبات حالياً. انتظر قبل المحاولة مرة ثانية.") from e
-            log("gsa: %s" % e)
-            last = SignInNetworkError("فحص خادم Anisette: %s" % e)
+            info = anisette.advertised(http_client(), server)
+        except RuntimeError as error:
+            if "HTTP 429" in str(error):
+                raise Stop("Anisette HTTP 429 · انتظر قبل المحاولة مرة ثانية") from error
+            last = error
             continue
-        claims = list(anisette.CLAIMS)
-        if route and route[0] == server:
-            claims.remove(route[1])
-            claims.insert(0, route[1])
-        for claim in claims:
-            guard()
-            if attempts >= 3:
-                raise last
-            if refused.count(claim) >= 2 or claim in no_code:
-                continue
-            try:
-                gs = GrandSlam(server, adv, claim, check_attempt=guard)
-            except RuntimeError as e:
-                log("gsa: %s" % e)
-                continue
-            host = server.removeprefix("https://")
-            attempts += 1
-            status("الاتصال بـ Apple عبر %s · محاولة %d من 3" % (host, attempts))
-            log("gsa: trying %s as %s (%s)" % (host, claim, gs.info["client_info"]))
-            gs.verification_started = False
-            asked = False
-
-            def verify_code(prompt):
-                nonlocal asked
-                asked = True
-                return ask(prompt)
-
-            try:
-                account = login_on(gs, email, password, verify_code, status)
-                guard()
-                if not account.xcode_token or not account.token_fresh():
-                    raise Other("Apple ما أصدرت رمز توقيع صالح")
-                return gs, account
-            except ServiceRefused as e:
-                if asked or gs.verification_started:
-                    raise
-                log("gsa: %s as %s: %s" % (host, claim, e.args[0]))
-                refused.append(claim)
-                last = e
-            except NoCode as e:
-                if asked or gs.verification_started:
-                    raise
-                log("gsa: %s as %s: Apple sent no code (%s)" % (host, claim, e.args[0]))
-                no_code.append(claim)
-                last = e
-            except IdentityRefused as e:
-                if asked or gs.verification_started:
-                    raise
-                log("gsa: %s as %s: identity refused (%s)" % (host, claim, e.args[0]))
-                with gs.anisette_lock:
-                    gs.anisette.forget()
-                last = e
-            except (WrongPassword, Stop, Cancelled):
-                raise
-            except Other as e:
-                if asked or gs.verification_started:
-                    raise
-                if "HTTP 429" in str(e):
-                    raise Stop("Anisette HTTP 429. Wait before trying again.") from e
-                log("gsa: %s as %s: %s" % (host, claim, e))
-                last = e
-                if _is_transport_error(e):
-                    last = SignInNetworkError("الاتصال بخادم التوقيع %s: %s" % (host, e))
-                    break
-    raise last
+        claim = saved[1] if saved and saved[0] == server else anisette.ADVERTISED
+        try:
+            gs = GrandSlam(server, info, claim, check_attempt=guard)
+        except RuntimeError as error:
+            last = error
+            continue
+        guard()
+        gs.route_locked = True
+        status("تسجيل الدخول إلى Apple · " + urlsplit(server).hostname)
+        account = login_on(gs, email.strip().lower(), password, ask, status)
+        guard()
+        if not account.xcode_token or not account.token_fresh():
+            raise Other("Apple ما أصدرت رمز توقيع صالح")
+        return gs, account
+    raise SignInNetworkError("ما حصلنا خادم Anisette V3 متوافق") from last
 
 
 # A timed-out HTTP call may still be in the OS. Keep the lock in its
@@ -1115,6 +1037,7 @@ def resume(*, timeout=20, check_cancel=None, on_wait=None, persist=True):
 
 
 def _accept_attempt(gs):
+    gs.route_locked = False
     gs.provisional = False
     gs.check_attempt = lambda: None
     gs.http.timeout = 60

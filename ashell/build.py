@@ -86,6 +86,13 @@ if __name__ == "__main__":
     sha, size = build()
     v = version()
     stamp(sha, v)
+    preview = os.path.join(HERE, "install3.sh")
+    with open(preview, encoding="utf-8") as f:
+        script, found = re.subn(r"^SHA256=\S+$", "SHA256=" + sha, f.read(), flags=re.M)
+    if found != 1:
+        sys.exit("Missing v3 digest")
+    with open(preview, "w", encoding="utf-8") as f:
+        f.write(script)
     if check() != v:
         sys.exit("the zip says another version")
     print("siboot %s: %s, %d bytes\nSHA-256 %s (in install.sh)" % (v, os.path.relpath(OUT), size, sha))

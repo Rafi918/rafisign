@@ -18,6 +18,7 @@ import os
 import plistlib
 import time
 import uuid
+from urllib.parse import urlsplit
 
 from .. import http, state
 from ..log import line as log
@@ -45,11 +46,20 @@ CURRENT_MAC_USER_AGENT = "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)"
 STOCK_CLIENTS = ("<MacBookPro13,2> <macOS;13.1;22C65>", "<MacBookPro15,1> <Mac OS X;10.15.2;19C57>")
 
 
+def validate_server(url):
+    parsed = urlsplit(url)
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+            or parsed.query or parsed.fragment or (parsed.port is not None and not parsed.port)
+            or any(c.isspace() or not c.isprintable() or c == chr(92) for c in url)):
+        raise ValueError("Anisette needs a valid HTTPS server address")
+    return url
+
+
 def chosen():
     """The server picked under Settings › Anisette server, if any: sign-in
     then uses only it ("Auto" tries them all)."""
     url = state.read_text("anisette-choice").strip().rstrip("/")
-    return url if url.startswith(("https://", "http://")) else None
+    return validate_server(url) if url else None
 
 
 def choose(url):
@@ -61,8 +71,7 @@ def choose(url):
         except OSError:
             pass
         return
-    if not url.startswith(("https://", "http://")):
-        raise ValueError("An anisette server's address starts with https://")
+    validate_server(url)
     state.write_private(state.path("anisette-choice"), url)
 
 
@@ -111,15 +120,19 @@ def advertised(client, server, *, timeout=8):
     """What `server` advertises (/v3/client_info). Servers on Apple's Android
     library are refused: Apple turns down their token (-80046)."""
     try:
-        r = client.get(server + "/v3/client_info", timeout=timeout)
+        r = client.get(validate_server(server) + "/v3/client_info", timeout=timeout, follow=False)
         if not r.ok:
+            r.close(False)
             raise http.HttpError("HTTP %d" % r.status)
         info = r.json()
     except http.HttpError as e:
         raise RuntimeError("%s: %s" % (server, e)) from e
     if not isinstance(info, dict) or not isinstance(info.get("client_info"), str):
         raise RuntimeError("%s: bad client_info" % server)
-    info = {"client_info": info["client_info"], "user_agent": str(info.get("user_agent") or "")}
+    info = {"client_info": info["client_info"], "user_agent": info.get("user_agent") or ""}
+    if not all(isinstance(v, str) and len(v) <= 1024 and (not v or v.isascii() and v.isprintable())
+               for v in info.values()):
+        raise Unavailable("Anisette V3 returned invalid metadata")
     if android_adi(info) or not info["client_info"].strip():
         raise RuntimeError("%s runs Apple's Android ADI library, which Apple refuses (-80046)" % server)
     return info
@@ -238,6 +251,7 @@ class Anisette:
                     r.read()
                     raise Unavailable("%s: HTTP %d" % (self.server, r.status))
                 if not r.ok:
+                    r.close(False)
                     raise http.HttpError("HTTP %d" % r.status)
                 reply = r.json()
                 return reply if isinstance(reply, dict) else {}

@@ -645,7 +645,7 @@ class PortalAnisette(unittest.TestCase):
                 gsa.login("same@example.test", "test-only", lambda _: "123456", lambda _: None, None)
         attempt.assert_called_once()
 
-    def test_full_signin_caps_authentication_attempts(self):
+    def test_full_signin_never_replays_after_apple_refusal(self):
         gs = Mock(info={"client_info": "test"})
         with patch.object(gsa, "candidate_servers", return_value=anisette.SERVERS[:3]), \
              patch.object(gsa, "saved_route", return_value=None), \
@@ -654,7 +654,7 @@ class PortalAnisette(unittest.TestCase):
              patch.object(gsa, "login_on", side_effect=gsa.Other("server refused")) as attempt:
             with self.assertRaisesRegex(gsa.Other, "server refused"):
                 gsa.login("same@example.test", "test-only", lambda _: None, lambda _: None, None)
-        self.assertEqual(attempt.call_count, 3)
+        attempt.assert_called_once()
 
     def test_saved_token_does_not_fetch_url_bag_before_it_is_needed(self):
         client = Mock()

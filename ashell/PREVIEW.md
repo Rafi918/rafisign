@@ -1,0 +1,21 @@
+# RafiBoot 3.0 preview
+
+This branch is for testing on Wi-Fi. Use install3.sh. The legacy install.sh is a v2 packaging fixture and can replace the stable launcher. The preview stores a checksum-verified archive in Documents/.siboot/v3 and publishes Documents/bin/rafiboot3 atomically.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Rafi918/rafisign/rafiboot-v3/ashell/install3.sh | sh
+```
+
+The last step runs public connectivity checks. A failed probe returns a nonzero exit even if the launcher was installed. The public checks do not authenticate. The app, account, pairing, settings and signing history remain shared. Run only one engine at a time. Stop the UI with quit before maintenance. Use rafiboot for the stable engine. This switches code only and does not undo account changes or installed profiles.
+
+| Command | Effect |
+|---|---|
+| rafiboot3 wifi | Public Apple URL bag, developer endpoint reachability and selected or first candidate V3 metadata |
+| rafiboot3 check-session | Contacts Apple using the saved session and checks the saved team without committing credentials or registering a device. May request a signing token. |
+| rafiboot3 | Installer UI, including explicit Apple reconnect |
+| rafiboot3 status | Local report, no Apple requests |
+| rafiboot3 renew | Renew matching apps and verify on device |
+| rafiboot3 daily | Also attempt safe repair of missing IDs, which consumes quota |
+| rafiboot3 shortcut | Daily renewal plus a request to run RafiDone |
+
+A successful refresh requires matching profile readback. A callback request cannot confirm VPN shutdown. The OS may suspend a locked device. Do not enable two daily automations. The preview is based on the existing signing and pairing libraries. An Apple timeout during a POST is an unknown outcome and must not trigger automatic replay or logout.
