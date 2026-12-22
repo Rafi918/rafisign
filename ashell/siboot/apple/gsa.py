@@ -602,7 +602,12 @@ def check_code(gs, spd, way, code):
             _auth_status(r)
             reply = bare_plist(r.read())
             # Apple can send ec/em at the top level or under Status.
-            status = reply.get("Status", reply) if reply is not None else None
+            envelope = reply.get("Response", reply) if reply is not None else None
+            status = envelope.get("Status", envelope) if isinstance(envelope, dict) else None
+            if isinstance(status, dict) and isinstance(status.get("ec"), str):
+                value = status["ec"]
+                if value.removeprefix("-").isascii() and value.removeprefix("-").isdigit() and len(value) <= 10:
+                    status = dict(status, ec=int(value))
             if not isinstance(status, dict) or type(status.get("ec")) is not int:
                 raise Other("رد رمز التحقق من Apple غير صالح (HTTP %d)" % r.status)
             try:
@@ -619,10 +624,17 @@ def check_code(gs, spd, way, code):
                          headers=_second_factor_headers(gs, spd, True),
                          json={"securityCode": {"code": code}, "phoneNumber": {"id": number},
                                "mode": "voice" if call else "sms"})
-        reply = _json(r)
-        if 200 <= r.status < 300:
-            return True
+        _auth_status(r)
+        body = r.read().strip()
+        try:
+            reply = json.loads(body) if body else {}
+        except ValueError:
+            reply = None
+        if not isinstance(reply, dict):
+            raise Other("رد التحقق الهاتفي غير صالح (HTTP %d)" % r.status)
         error = service_error(reply)
+        if 200 <= r.status < 300 and not error and not reply.get("serviceErrors"):
+            return True
         if error and error[0] != "-21669":
             raise Other("Apple refused the code: %s %s" % error)
         return False
@@ -1056,6 +1068,29 @@ def _accept_attempt(gs):
         gs.anisette._save()
 
 
+def _available_routes(servers, guard):
+    """Overlap only public client_info reads. Keep signing requests serial."""
+    pending = {}
+    def read(server, answer):
+        try:
+            answer.put((anisette.advertised(http_client(), server), None))
+        except Exception as exc:
+            answer.put((None, exc))
+
+    for server in servers:
+        guard()
+        answer = pending[server] = queue.Queue()
+        threading.Thread(target=read, args=(server, answer), daemon=True).start()
+    deadline = time.monotonic() + 8.5
+    for server in servers:
+        guard()
+        try:
+            info, failure = pending[server].get(timeout=max(0, deadline - time.monotonic()))
+        except queue.Empty:
+            info, failure = None, RuntimeError("client_info timeout")
+        yield server, info, failure
+
+
 def _resume_saved(check_attempt):
     account = Account.load()
     if account is None:
@@ -1071,10 +1106,11 @@ def _resume_saved(check_attempt):
     # (429/limiting) still stops at once.
     servers = [chosen] if chosen else [route[0]] + [s for s in anisette.SERVERS if s != route[0]]
     last = None
-    for server in servers[:5]:
+    for server, adv, failure in _available_routes(servers[:5], check_attempt):
         check_attempt()
         try:
-            adv = anisette.advertised(http_client(), server)
+            if failure:
+                raise failure
             check_attempt()
             gs = GrandSlam(server, adv, route[1], check_attempt=check_attempt)
             check_attempt()

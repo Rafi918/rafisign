@@ -21,7 +21,12 @@ def inspect(say, doctor):
         "رمز الدخول المحفوظ بعده صالح حسب التاريخ" if account.token_fresh() else
         "رمز الدخول يحتاج تحديث")
     for entry in install.installed():
-        say("%s — %s" % (entry.name, install.date(entry.expires) if entry.expires else "الصلاحية مجهولة"))
+        say("%s — %s (آخر تاريخ محفوظ)" % (entry.name, install.date(entry.expires) if entry.expires else "الصلاحية مجهولة"))
+        if entry.expires and entry.expires - time.time() < 172800:
+            say("⚠ انتهت الصلاحية المحفوظة أو باقي أقل من يومين. افحص التجديد اليوم.")
+    marker = state.read_text("renew-start.txt").strip()
+    if marker:
+        say(marker + " — بدأ التجديد وما وصلنا لنهاية التشغيل. التقرير التالي لآخر تشغيل مكتمل.")
     say(state.read_text("last-renew.txt").strip() or "ماكو تقرير تجديد بعد")
     if not doctor:
         return 0
@@ -39,13 +44,12 @@ def signing_network(say, *, timeout=8):
     """Check public endpoints using the phone's route and no account data."""
     saved = gsa.saved_route()
     server = anisette.chosen() or (saved[0] if saved else anisette.SERVERS[0])
-    backup = next(address for address in anisette.SERVERS if address != server)
+    backups = [address for address in anisette.SERVERS if address != server][:3]
     targets = (
         ("دليل الدخول", gsa.URL_BAG),
         ("خدمات المطوّرين", "https://developerservices2.apple.com/"),
         ("Anisette الحالي", server + "/v3/client_info"),
-        ("Anisette البديل", backup + "/v3/client_info"),
-    )
+    ) + tuple(("Anisette البديل", backup + "/v3/client_info") for backup in backups)
     answers = queue.Queue()
     headers = {"X-Mme-Client-Info": anisette.CURRENT_MAC_CLIENT_INFO,
                "User-Agent": anisette.CURRENT_MAC_USER_AGENT}
@@ -79,7 +83,7 @@ def signing_network(say, *, timeout=8):
         ready, detail = results.get(index, (False, "انتهت المهلة"))
         say("%s · %s · %s" % (label, urlsplit(url).hostname, detail))
     return (results.get(0, (False, ""))[0] and results.get(1, (False, ""))[0]
-            and any(results.get(index, (False, ""))[0] for index in (2, 3)))
+            and any(results.get(index, (False, ""))[0] for index in ([2] if anisette.chosen() else range(2, len(targets)))))
 
 
 def run(command, action, say):
@@ -101,6 +105,9 @@ def run(command, action, say):
             return action()
         lines = [time.strftime("%Y-%m-%d %H:%M:%S") + " " + command]
 
+        if command == "renew":
+            state.write_private(state.path("renew-start.txt"), lines[0])
+
         def report(line):
             lines.append(redact(str(line)))
             say(line)
@@ -112,4 +119,6 @@ def run(command, action, say):
             code = 1
         state.write_private(state.path("last-" + command + ".txt"),
                             "\n".join(lines + ["exit=%d" % code]))
+        if command == "renew":
+            state.write_private(state.path("renew-start.txt"), "")
         return code

@@ -519,6 +519,17 @@ class PortalAnisette(unittest.TestCase):
             with self.assertRaises(gsa.Other):
                 gsa.check_code(apple, credentials, gsa.DEVICES, "123456")
 
+    def test_device_envelopes_and_phone_errors(self):
+        apple = Apple("x")
+        credentials = {"adsid": "000123", "GsIdmsToken": "token"}
+        for code, accepted in (("0", True), ("-21669", False)):
+            body = plistlib.dumps({"Response": {"Status": {"ec": code}}})
+            with patch.object(apple, "get", return_value=Response(200, body)):
+                self.assertEqual(gsa.check_code(apple, credentials, gsa.DEVICES, "123456"), accepted)
+        with patch.object(apple, "post", return_value=Response(200, b"<html>error</html>")):
+            with self.assertRaises(gsa.Other):
+                gsa.check_code(apple, credentials, ("phone", 1, False), "123456")
+
     def test_verification_does_not_accept_an_html_error_as_a_valid_code(self):
         apple = Apple("x")
         credentials = {"adsid": "000123", "GsIdmsToken": "token"}

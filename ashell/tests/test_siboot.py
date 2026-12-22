@@ -781,6 +781,15 @@ class Run(unittest.TestCase):
         self.assertEqual(fetch.call_count, 1)
         fresh.save.assert_called_once()
 
+    def test_settings_reconnect_uses_saved_identity_without_an_install(self):
+        from unittest.mock import Mock, patch
+        app = app_mod.App()
+        original = app_mod.gsa.Account("same@example.test", "same-id")
+        app._sign_in = Mock()
+        with patch.object(app_mod.gsa.Account, "load", return_value=original):
+            self.assertIn("quit", app.reconnect())
+        app._sign_in.assert_called_once_with(original, recovering=True)
+
     def test_saved_signin_timeout_opens_the_same_account_prompt(self):
         from unittest.mock import Mock, patch
         # Test the real method, before the signing step.

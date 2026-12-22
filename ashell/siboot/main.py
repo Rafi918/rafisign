@@ -30,6 +30,7 @@ UPDATED = 75        # main()'s answer when siboot is to start again into a new b
 
 USAGE = """rafiboot          open rafiboot
 rafiboot update   update rafiboot
+rafiboot daily    renew and restore missing IDs for matching apps (uses Apple ID quota)
 rafiboot renew    renew the apps (no page)
 rafiboot fix-all  repair everything, one command
 rafiboot repair-id NAME  استعادة معرّف تطبيق واحد وتجديد ملفه
@@ -301,7 +302,7 @@ def main(argv, restarted=False, kept=None):
         say("rafiboot %s" % VERSION)
         return 0
     repair = command == "repair-id" and len(argv) == 2 and argv[1].strip()
-    if not repair and (command in ("-h", "--help", "help") or (command not in (None, "update", "renew", "fix-all", "log", "sync", "rollback", "status", "doctor")) or len(argv) > 1):
+    if not repair and (command in ("-h", "--help", "help") or (command not in (None, "update", "renew", "daily", "fix-all", "log", "sync", "rollback", "status", "doctor")) or len(argv) > 1):
         say(USAGE)
         return 0 if command in ("-h", "--help", "help") else 2
     if command == "log":
@@ -321,7 +322,18 @@ def main(argv, restarted=False, kept=None):
             show_page(there.url())
             return 1
         return maintenance.run(command, fix_all, say)
-    if repair or command in ("renew", "sync", "rollback"):
+    if command in ("daily", "renew"):
+        def run_renewal(report):
+            if there:
+                report("واجهة rafiboot مفتوحة. اكتب quit بالترمنال حتى تتفرغ للتجديد.")
+                return 1
+            if command == "daily":
+                from rafiboot import renew as engine
+                report("rafiboot daily")
+                return engine.renew(report, style, RED, repair_missing=True)
+            return renew(report, False)
+        return maintenance.run("renew", run_renewal, say)
+    if repair or command in ("sync", "rollback"):
         if there:
             # The page holds the device and the sign-in; renewing
             # beside it would race both. Close it first (its page is

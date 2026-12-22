@@ -186,6 +186,31 @@ class Renew(unittest.TestCase):
         self.assertEqual(renew_mod.renew(self.say, self.style, "", sync_only=True), 1)
         self.assertEqual(len(self.seeds), 1)
 
+    def test_daily_restores_only_an_exact_missing_id_and_registers_device_once(self):
+        ids = self.fake.app_ids(TEAM)
+        self.fake.app_ids = lambda team: [ids[0]]
+        calls, devices = [], []
+        self.fake.ensure_device = lambda *args: devices.append(args)
+        def add(team, bid, name):
+            calls.append((team, bid, name))
+            return ids[1]
+        self.fake.add_app_id = add
+        self.assertEqual(main_mod.main(["daily"]), 0)
+        self.assertEqual(calls, [(TEAM, GUEST_BID, "Guest")])
+        self.assertEqual(len(devices), 1)
+
+    def test_no_success_when_the_phone_does_not_return_a_profile(self):
+        self.patch(services, "profiles", lambda s: [])
+        self.assertEqual(self.run_renew(), 1)
+        self.assertFalse(any("✓ تجدد" in line for line in self.lines))
+        self.assertEqual(install.installed()[0].expires, 0)
+
+    def test_broken_unrelated_profile_does_not_block_renewal(self):
+        profiles = services.profiles
+        # Keep the original stub for teardown.
+        services.profiles = lambda s: [b"unreadable"] + profiles(s)
+        self.assertEqual(self.run_renew(), 0, self.lines)
+
     def test_repair_one_missing_id(self):
         ids = self.fake.app_ids(TEAM)
         self.fake.app_ids = lambda team: [ids[0]]

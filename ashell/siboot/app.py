@@ -866,6 +866,13 @@ class App:
         self.apple_pair = gs, account
         return self.apple_pair
 
+    def reconnect(self):
+        """Refresh credentials without pairing, installing or replacing any apps."""
+        with self.apple_lock:
+            saved = gsa.Account.load()
+            self._sign_in(saved, recovering=saved is not None)
+        return "تأكدنا من جلسة Apple وفريق التوقيع. اكتب quit بالترمنال وبعدين شغّل rafiboot renew."
+
     def _recover_sign_in(self, apple, expected_team=None):
         with self.apple_lock:
             return self._sign_in(apple[1], expected_team, recovering=True)
@@ -1483,7 +1490,7 @@ class App:
             self.i["apps"] = listed
         return ""
 
-    def refresh(self, only=None, report=None):
+    def refresh(self, only=None, report=None, shared_for_run=None):
         """Refreshes apps siboot installed: a new profile when it's signed with
         the certificate siboot signs with, else signed and installed again
         from the IPA it was installed from. `report(name, bundle_id, ok,
@@ -1514,7 +1521,7 @@ class App:
         apple = self.apple()
         team = self.team(apple)
         ctx = self.context(apple, team)
-        sh = install.shared(ctx)
+        sh = (shared_for_run or install.shared)(ctx)
         done, failed = [], []
         record = flow.load_record()
         for entry in entries:
@@ -1546,12 +1553,13 @@ class App:
                 failed.append("%s: %s" % (entry.name, e))
                 if report is not None:
                     report(entry.name, entry.bundle_id, False, str(e))
-        # Read again, so the list shows the new days.
-        try:
-            self.load_apps()
-        except Exception:
-            with self.lock:
-                self.i["apps"] = None
+        # The command has no page and scans the device itself.
+        if report is None:
+            try:
+                self.load_apps()
+            except Exception:
+                with self.lock:
+                    self.i["apps"] = None
         if not failed:
             return "Refreshed %s." % (", ".join(done) if done else "nothing")
         raise Failure("Refreshed %d of %d. %s" % (len(done), len(done) + len(failed), " ".join(failed)))

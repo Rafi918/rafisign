@@ -429,6 +429,8 @@ def action(app, r, web):
             return task("install", "Downloading the IPA", lambda x: x.custom_from_link(url))
         if a == "apps":
             return task("apps", "Reading the iPhone", lambda x: x.load_apps())
+        if a == "reconnect":
+            return task("settings", "تحديث جلسة Apple", lambda x: x.reconnect())
         if a == "refresh":
             only = r.get("bundle_id") if isinstance(r.get("bundle_id"), str) else None
             return task("apps", "Refreshing", lambda x: x.refresh(only))

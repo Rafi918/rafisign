@@ -55,7 +55,7 @@ from rafiboot import handover, payload
 VPN_LINE = "شغّل LocalDevVPN وارجع جرّب التجديد"
 NO_PAIRING_LINE = "ما عندنا اقتران محفوظ على هذا الآيفون — افتح rafiboot وسوّي الإعداد أول مرة"
 NO_ROUTE_LINE = "ما وصلنا للآيفون — تأكد إنك على الواي فاي وإن LocalDevVPN مشتغل، وجرّب مرة ثانية"
-DEAD_LINE = "تسجيل الدخول المحفوظ ما اشتغل — افتح rafiboot وسجّل دخول مرة وحدة، وبعدين جرّب التجديد مرة ثانية"
+DEAD_LINE = "تسجيل الدخول المحفوظ ما اشتغل — افتح rafiboot ← الإعدادات ← تحديث جلسة Apple، وبعدين جرّب التجديد"
 THROTTLED_LINE = "أبل محدّدة تسجيل الدخول هسه — انتظر شوية وجرّب بعدين، وكل محاولة تطوّل الانتظار"
 TEAM_LINE = "ما كدرنا نختار فريق التوقيع من هنا — افتح rafiboot مرة وحدة واختاره، وبعدين جدّد من هنا"
 FAILED_LINE = "ما صار تجديد — السبب: %s"
@@ -149,7 +149,15 @@ def _same_certificate(entry, profiles, team, sh):
     return False
 
 
-def _unregistered(session, ctx, sh, team, registered, report):
+def _profiles(session):
+    for blob in services.profiles(session):
+        try:
+            yield bundle.profile_plist(blob)
+        except bundle.BundleError:
+            log("renew: skipped unreadable profile")
+
+
+def _unregistered(session, ctx, sh, team, registered, report, repair_missing=False):
     """Renews the sideloaded apps the registry doesn't know, when a
     profile proves they carry this certificate (see _same_certificate):
     the quick refresh only, no re-signing without an IPA. False when
@@ -160,7 +168,7 @@ def _unregistered(session, ctx, sh, team, registered, report):
         log("renew: the iPhone's apps couldn't be listed (%s)" % e)
         return False
     try:
-        profiles = [bundle.profile_plist(p) for p in services.profiles(session)]
+        profiles = list(_profiles(session))
     except Exception as e:
         log("renew: no profiles to check against (%s)" % e)
         return False
@@ -178,6 +186,15 @@ def _unregistered(session, ctx, sh, team, registered, report):
             continue
         synthetic = install.Installed(bundle_id=bid, name=name, team=team.id, cert_serial=sh.cert.serial)
         try:
+            # Explicit daily mode only. The exact ID, team and certificate
+            # have been checked against a profile from this phone above.
+            if (repair_missing and "*" not in bid and not any(a.identifier == bid for a in sh.app_ids)):
+                if team.free and len(sh.app_ids) >= portal.FREE_APP_IDS:
+                    raise install.InstallError("وصلت حد معرّفات Apple الأسبوعي")
+                restored = ctx.portal.add_app_id(team.id, bid, name)
+                if restored.identifier != bid:
+                    raise install.InstallError("المعرّف المستلم مختلف، توقفنا")
+                sh.app_ids.append(restored)
             report(name, bid, True, install.refresh_profile(ctx, session, sh, synthetic))
         except install.RefreshNeedsSigning as error:
             report(name, bid, False, "%s. جرّب rafiboot repair-id %s" % (error, shlex.quote(name)))
@@ -198,7 +215,7 @@ def _seed(app, session, apple, team, sh, results, say):
         # With no successful installation this run, require proof
         # that the installed host uses our team and certificate.
         try:
-            profiles = [bundle.profile_plist(p) for p in services.profiles(session)]
+            profiles = list(_profiles(session))
             hosts = [e["CFBundleIdentifier"] for e in services.installed_apps(session)
                      if (_text(e, "CFBundleIdentifier") == payload.BUNDLE_ID or
                          _text(e, "CFBundleIdentifier").startswith(payload.BUNDLE_ID + "."))
@@ -256,7 +273,7 @@ def _repair_id(name, session, ctx, sh, say):
         return 1
     entry = apps[0]
     bid = _text(entry, "CFBundleIdentifier")
-    old = [bundle.profile_plist(blob) for blob in services.profiles(session)]
+    old = list(_profiles(session))
     if (not bid or "*" in bid or entry.get("ProfileValidated") is not True
             or not _same_certificate(entry, old, ctx.team, sh)):
         say("ما تأكدنا من الفريق والشهادة، ما غيّرنا شي")
@@ -288,7 +305,7 @@ def _repair_id(name, session, ctx, sh, say):
     return 0
 
 
-def renew(say, style, red, outcome=None, sync_only=False, repair=None):
+def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_missing=False):
     """`rafiboot renew`: every registered app, every other app signed
     with the same certificate, a fresh seed for RafiSign, one Arabic
     line per app and a summary. The exit code: 0 when everything
@@ -312,11 +329,18 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None):
 
     app = RenewApp()
     results = []
+    shared_state = None
+
+    def shared_for_run(ctx):
+        nonlocal shared_state
+        if shared_state is None:
+            shared_state = install.shared(ctx)
+        return shared_state
 
     def report(name, bundle_id, ok, detail):
         results.append((name, bundle_id, ok, detail))
         if ok is True:
-            say("✓ تجدد %s%s" % (name, " — صالح لين %s" % install.date(detail) if detail else ""))
+            return  # Confirm the profile on the phone before reporting success.
         elif ok is False:
             say(style(red, "✗") + " ما تجدد %s" % name)
             if detail:
@@ -353,7 +377,7 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None):
         entries = install.installed()
         if entries and not sync_only:
             try:
-                app.refresh(report=report)
+                app.refresh(report=report, shared_for_run=shared_for_run)
             except (_Dead, portal.SignInRequired):
                 say(DEAD_LINE)
                 return 1
@@ -388,7 +412,7 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None):
                     return 1
                 sh = install.Shared(cert, [])
             else:
-                sh = install.shared(ctx)
+                sh = shared_for_run(ctx)
         except (_Dead, portal.SignInRequired):
             say(DEAD_LINE)
             return 1
@@ -412,9 +436,34 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None):
             return _repair_id(repair, session, ctx, sh, say)
         if sync_only:
             return 0 if _seed(app, session, apple, team, sh, [], say) else 1
-        scanned = _unregistered(session, ctx, sh, team, {e.bundle_id for e in entries}, report)
+        scanned = _unregistered(session, ctx, sh, team, {e.bundle_id for e in entries}, report, repair_missing)
         if not scanned:
             say(SCAN_WARNING_LINE)
+        if any(item[2] is True for item in results):
+            try:
+                profiles = list(_profiles(session))
+            except Exception:
+                profiles = []
+            for index, (name, bid, ok, expiry) in enumerate(results):
+                if ok is not True:
+                    continue
+                identifier = team.id + "." + bid
+                if not any(_text(p.get("Entitlements"), "application-identifier") == identifier
+                           and sh.cert.der in (p.get("DeveloperCertificates") or [])
+                           and install._unix(p.get("ExpirationDate")) == expiry
+                           and expiry > time.time() for p in profiles):
+                    say("✗ ما تأكدنا من صلاحية %s على الآيفون" % name)
+                    results[index] = (name, bid, False, "unverified")
+                    for entry in install.installed():
+                        if entry.bundle_id == bid and entry.expires == expiry:
+                            entry.expires = 0
+                            install.remember(entry)
+                else:
+                    if expiry - time.time() >= 2 * 86400:
+                        say("✓ تجدد %s — صالح لين %s" % (name, install.date(expiry)))
+                    else:
+                        say("تنبيه: باقي أقل من يومين على %s، افحص تاريخ التوقيع اليوم" % name)
+                        results[index] = (name, bid, False, "near expiry")
         seeded = _seed(app, session, apple, team, sh, results, say)
         if outcome is not None:
             outcome["seeded"] = bool(seeded)

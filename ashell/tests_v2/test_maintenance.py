@@ -40,6 +40,23 @@ class Maintenance(unittest.TestCase):
         self.assertTrue(any("خدمات المطوّرين" in line and "يطلب مصادقة" in line for line in lines))
         self.assertTrue(any("Anisette" in line and "200" in line for line in lines))
 
+    def test_interrupted_run_marks_the_old_report(self):
+        def interrupted(report):
+            raise KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            maintenance.run("renew", interrupted, print)
+        self.assertTrue(state.read_text("renew-start.txt"))
+        maintenance.run("renew", lambda report: 1, print)
+        self.assertFalse(state.read_text("renew-start.txt"))
+        self.assertIn("exit=1", state.read_text("last-renew.txt"))
+
+    def test_open_page_records_failure_without_opening_a_window(self):
+        from siboot import main
+        with patch.object(main.Running, "load", return_value=Mock()), patch.object(main, "show_page") as show:
+            self.assertEqual(main.main(["daily"]), 1)
+            show.assert_not_called()
+        self.assertIn("quit", state.read_text("last-renew.txt"))
+
     def test_parallel_renewals_are_refused(self):
         other = Mock()
         def renew(say):

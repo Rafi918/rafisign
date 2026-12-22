@@ -69,6 +69,7 @@ Ctrl-C.
 |---|---|
 | `siboot` | Opens siboot. Typed in another a-Shell window while siboot runs, it opens that one's page. |
 | `siboot update` | Puts the published build in place of this one (also: About › Check for updates, which starts siboot again into it; or the install line again). |
+| `rafiboot daily` | Also restores missing App IDs for installed apps outside the registry with a matching team, exact identifier and certificate. This can consume free weekly App ID slots. |
 | `rafiboot renew` | Renews every app from the saved sign-in, without the page: the registry's apps, any other app signed with the same certificate, and a fresh sign-in seed for RafiSign. One line per app, a summary, and an exit code — made for a Shortcut (LocalDevVPN on, then Execute Command). No new sign-in ever happens here; a dead saved session stops with one line asking for one sign-in on the page. |
 | `siboot log` | Prints siboot's log, to share when something goes wrong. |
 | `siboot --version` | Its version. |
