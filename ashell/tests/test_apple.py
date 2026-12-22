@@ -443,6 +443,89 @@ class PortalAnisette(unittest.TestCase):
                 else:
                     self.assertEqual(account.xcode_token, "")
 
+    def test_fresh_saved_token_skips_token_request_and_save(self):
+        account = gsa.Account(xcode_token="valid", xcode_expiry_ms=int(time.time() * 1000) + 3600000)
+        server = anisette.SERVERS[0]
+        with patch.object(gsa.Account, "load", return_value=account), patch.object(account, "save") as save, \
+             patch.object(gsa, "saved_route", return_value=(server, anisette.ADVERTISED)), \
+             patch.object(anisette, "chosen", return_value=server), patch.object(gsa, "app_token") as mint, \
+             patch.object(anisette, "advertised", return_value={"client_info": "test", "user_agent": "test"}):
+            gs, result = gsa.resume()
+        self.assertIs(result, account)
+        self.assertFalse(gs.provisional)
+        mint.assert_not_called()
+        save.assert_not_called()
+
+    def test_saved_token_response_timeout_does_not_rotate_or_replay(self):
+        account = gsa.Account(xcode_token="expired")
+        with patch.object(gsa.Account, "load", return_value=account), patch.object(account, "save") as save, \
+             patch.object(gsa, "saved_route", return_value=None), patch.object(anisette, "chosen", return_value=None), \
+             patch.object(gsa, "GrandSlam") as session, patch.object(anisette, "advertised", return_value={}), \
+             patch.object(gsa, "app_token", side_effect=gsa.SignInNetworkError("HTTP response")) as mint:
+            with self.assertRaisesRegex(gsa.SignInNetworkError, "HTTP response"):
+                gsa.resume()
+        mint.assert_called_once()
+        session.assert_called_once()
+        save.assert_not_called()
+
+    def test_diagnostic_never_publishes_new_token_or_identity(self):
+        account = gsa.Account(xcode_token="valid", xcode_expiry_ms=int(time.time() * 1000) + 3600000)
+        gs = Mock(provisional=True)
+        gs.anisette.persist = False
+        with patch.object(gsa, "_resume_saved", return_value=(gs, account, True)), \
+             patch.object(account, "save") as save, patch.object(gsa, "_save_route") as route:
+            self.assertEqual(gsa.resume(persist=False), (gs, account))
+        save.assert_not_called()
+        route.assert_not_called()
+        self.assertTrue(gs.provisional)
+        self.assertFalse(gs.anisette.persist)
+        gs.anisette._save.assert_not_called()
+        gs.check_attempt()
+
+    def test_signout_during_resume_rejects_late_token(self):
+        account = gsa.Account()
+        with patch.object(gsa, "_session_revision", side_effect=[("old",), (None,)]), \
+             patch.object(gsa, "_resume_saved", return_value=(Mock(), account, True)), \
+             patch.object(account, "save") as save, patch.object(gsa, "_accept_attempt") as accept:
+            with self.assertRaises(gsa.Cancelled):
+                gsa.resume()
+        save.assert_not_called()
+        accept.assert_not_called()
+
+    def test_resume_save_failure_never_accepts_candidate(self):
+        account = gsa.Account()
+        with patch.object(gsa, "_resume_saved", return_value=(Mock(), account, True)), \
+             patch.object(account, "save", side_effect=OSError("full")), \
+             patch.object(gsa, "_accept_attempt") as accept, patch.object(gsa, "_save_route") as route:
+            with self.assertRaisesRegex(gsa.SignInNetworkError, "حفظ"):
+                gsa.resume()
+        accept.assert_not_called()
+        route.assert_not_called()
+
+    def test_saved_resume_does_not_use_untrusted_stale_server(self):
+        account = gsa.Account()
+        with patch.object(gsa.Account, "load", return_value=account), \
+             patch.object(gsa, "saved_route", return_value=("https://untrusted.example", anisette.ADVERTISED)), \
+             patch.object(anisette, "chosen", return_value=None), \
+             patch.object(gsa, "_available_routes", return_value=[]) as probe:
+            with self.assertRaises(gsa.SignInNetworkError):
+                gsa.resume()
+        self.assertEqual(probe.call_args.args[0], anisette.SERVERS[:5])
+
+    def test_timeout_holds_session_lock_until_worker_finishes(self):
+        release = gsa.threading.Event()
+        def slow(guard):
+            release.wait(2)
+            guard()
+        with patch.object(gsa, "_resume_saved", side_effect=slow) as work:
+            try:
+                for _ in range(2):
+                    with self.assertRaises(gsa.ResumeTimeout):
+                        gsa.resume(timeout=0.05)
+                work.assert_called_once()
+            finally:
+                release.set()
+
     def test_resume_mints_on_new_route_even_if_saved_token_has_time_left(self):
         account = gsa.Account(xcode_token="old", xcode_expiry_ms=int(time.time() * 1000) + 3600000)
         gs = Mock(claim=anisette.CURRENT_MAC)

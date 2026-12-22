@@ -1029,55 +1029,89 @@ def _login(email, password, ask, status, store_client, guard):
     raise last
 
 
-def resume(*, timeout=20, check_cancel=None, on_wait=None):
-    """Bound the saved sign-in and commit only the accepted result."""
-    ready = threading.Event()
-    abandoned = threading.Event()
-    result = {}
+# A timed-out HTTP call may still be in the OS. Keep the lock in its
+# worker until it actually exits, even after the caller has given up.
+_resume_lock = threading.Lock()
+
+
+def _session_revision():
+    def revision(name):
+        try:
+            entry = os.stat(state.path(name))
+        except FileNotFoundError:
+            return None
+        return entry.st_dev, entry.st_ino, entry.st_mtime_ns, entry.st_size
+    return tuple(revision(name) for name in ("account.plist", "anisette-server", "anisette-choice", "team"))
+
+
+def resume(*, timeout=20, check_cancel=None, on_wait=None, persist=True):
+    """Load, prepare one route, optionally mint, then accept on the caller.
+
+    The worker never publishes credentials. A diagnostic caller can request
+    a provisional session with persist=False and must also disable persistence
+    in any Portal it creates.
+    """
     deadline = time.monotonic() + timeout
+    ready, released = threading.Event(), threading.Event()
+    result = {}
 
     def check_attempt():
-        if abandoned.is_set() or time.monotonic() >= deadline:
-            raise ResumeTimeout("استعادة جلسة Apple المحفوظة تجاوزت المهلة")
+        if released.is_set() or time.monotonic() >= deadline:
+            raise ResumeTimeout("انتهت مهلة استعادة جلسة Apple أثناء %s" % check_attempt.stage)
+
+    check_attempt.stage = "فحص الحساب المحفوظ"
 
     def work():
-        try:
-            result["value"] = _resume_saved(check_attempt)
-        except Exception as error:
-            result["error"] = error
-        finally:
-            ready.set()
+        with _resume_lock:
+            try:
+                check_attempt()
+                result["revision"] = _session_revision()
+                result["value"] = _resume_saved(check_attempt)
+            except Exception as error:
+                result["error"] = error
+            finally:
+                ready.set()
+            released.wait()
 
+    if check_cancel:
+        check_cancel()
+    check_attempt()
     threading.Thread(target=work, name="saved-apple-signin", daemon=True).start()
     try:
         remaining_display = None
-        while True:
-            if check_cancel:
-                check_cancel()
-            if ready.is_set():
-                break
+        while not ready.is_set():
             check_attempt()
             seconds = max(1, int(deadline - time.monotonic() + 0.999))
             if on_wait and seconds != remaining_display:
                 on_wait(seconds)
                 remaining_display = seconds
             ready.wait(min(0.2, max(0, deadline - time.monotonic())))
+            if check_cancel:
+                check_cancel()
+        check_attempt()
         if "error" in result:
             raise result["error"]
-        check_attempt()
         gs, account, minted = result["value"]
-    finally:
-        abandoned.set()
-
-    _accept_attempt(gs)
-    if minted:
-        try:
-            account.save()
-        except OSError:
-            pass
+        if check_cancel:
+            check_cancel()
+        if result["revision"] != _session_revision():
+            raise Cancelled()
+        check_attempt()
+        if persist:
+            if minted:
+                # Account.save uses a private adjacent file and os.replace.
+                # A failed save must not publish a different route.
+                try:
+                    account.save()
+                except OSError as error:
+                    raise SignInNetworkError("تعذّر حفظ الجلسة الجديدة على الجهاز. احتفظنا بالجلسة السابقة.") from error
+                _save_route(gs.anisette.server, gs.claim)
+            _accept_attempt(gs)
         else:
-            _save_route(gs.anisette.server, gs.claim)
-    return gs, account
+            gs.check_attempt = lambda: None
+        return gs, account
+    finally:
+        released.set()
 
 
 def _accept_attempt(gs):
@@ -1113,50 +1147,67 @@ def _available_routes(servers, guard):
 
 
 def _resume_saved(check_attempt):
+    """Only preflight may fall back. A token request has exactly one owner."""
+    check_attempt()
     account = Account.load()
     if account is None:
         raise RuntimeError("not signed in")
     saved = saved_route()
     chosen = anisette.chosen()
-    route = saved or (chosen or anisette.SERVERS[0], anisette.ADVERTISED)
-    # 2.7.4: the saved server can simply not answer (2026-12-17:
-    # new.ani.sidestore.io timed out all day, token mint and device
-    # registration both died on it, and the guest kept an expired
-    # token). Fall back across the known servers on reachability
-    # failures and on -22411 token-mint refusals; Apple throttling
-    # (429/limiting) still stops at once.
-    servers = [chosen] if chosen else [route[0]] + [s for s in anisette.SERVERS if s != route[0]]
+    if chosen:
+        try:
+            url = urlsplit(chosen)
+            valid = url.scheme == "https" and url.hostname and url.username is None and not url.query and not url.fragment
+            valid = valid and (url.port is None or url.port > 0)
+        except ValueError:
+            valid = False
+        if not valid:
+            raise SignInNetworkError("عنوان خادم Anisette المختار يحتاج HTTPS صالح")
+        servers = [chosen]
+    else:
+        servers = list(anisette.SERVERS)
+        if saved and saved[0] in servers:
+            servers.remove(saved[0])
+            servers.insert(0, saved[0])
+    claim = saved[1] if saved else anisette.ADVERTISED
+    if hasattr(check_attempt, "stage"):
+        check_attempt.stage = "فحص Anisette V3"
     last = None
     for server, adv, failure in _available_routes(servers[:5], check_attempt):
         check_attempt()
         try:
             if failure:
                 raise failure
-            check_attempt()
-            gs = GrandSlam(server, adv, route[1], check_attempt=check_attempt)
-            check_attempt()
-            minted = saved != (server, route[1]) or not account.token_fresh() or not account.xcode_token
-            if minted:
-                app_token(gs, account)
-                if not account.xcode_token or not account.token_fresh():
-                    raise Other("Apple did not issue a valid signing token")
-            check_attempt()
-            if server != route[0]:
-                log("gsa: resume fell back to %s (saved server %s failed: %s)"
-                    % (server, route[0], last))
-            return gs, account, minted
-        except (Stop, ResumeTimeout, SignInNetworkError, Cancelled):
-            raise
-        except (LoginError, http.HttpError, RuntimeError) as e:
-            text = str(e)
-            if "limiting" in text or "HTTP 429" in text:
-                raise Stop("Apple is limiting sign-ins or the signing server is rate limited. Wait and try again.") from e
-            log("gsa: resume via %s failed (%s); trying next anisette server"
-                % (server, text))
-            last = e
-    if _is_transport_error(last) or isinstance(last, (ServiceRefused, SignInTimeout)):
-        raise SignInNetworkError("Apple / Anisette: %s" % type(last).__name__) from last
-    raise RuntimeError("no anisette server answered (last: %s)" % last)
+            gs = GrandSlam(server, adv, claim, check_attempt=check_attempt)
+        except (http.HttpError, RuntimeError) as error:
+            if "HTTP 429" in str(error) or "limiting" in str(error):
+                raise Stop("Anisette HTTP 429. Wait before trying again.") from error
+            last = error
+            continue
+        break
+    else:
+        raise SignInNetworkError("تعذّر إعداد هوية Anisette V3 للجلسة المحفوظة") from last
+
+    check_attempt()
+    if saved == (server, claim) and account.xcode_token and account.token_fresh():
+        return gs, account, False
+
+    if hasattr(check_attempt, "stage"):
+        check_attempt.stage = "طلب رمز التوقيع من Apple"
+    try:
+        app_token(gs, account)
+    except (Stop, ResumeTimeout, Cancelled, SignInNetworkError):
+        raise
+    except (LoginError, http.HttpError, RuntimeError) as error:
+        if "HTTP 429" in str(error) or "limiting" in str(error):
+            raise Stop("HTTP 429. Wait before trying again.") from error
+        if _is_transport_error(error) or isinstance(error, (ServiceRefused, SignInTimeout)):
+            raise SignInNetworkError("تعذّر الاتصال أثناء طلب رمز التوقيع") from error
+        raise
+    check_attempt()
+    if not account.xcode_token or not account.token_fresh():
+        raise SignInNetworkError("ما وصل رمز توقيع صالح من Apple. احتفظنا بالجلسة السابقة.")
+    return gs, account, True
 
 
 def probe(server, claim):
