@@ -265,8 +265,11 @@ class Anisette:
         # https -> wss; a custom server on the local network may be http -> ws.
         ws_url = "ws" + self.server[len("http"):] + "/v3/provisioning_session"
         gs.check_attempt()
+        budget = getattr(gs.check_attempt, "budget", lambda seconds: seconds)
+        mark = getattr(gs.check_attempt, "mark", lambda stage: None)
+        mark("Anisette provisioning connect")
         try:
-            ws = http.websocket(ws_url, timeout=30)
+            ws = http.websocket(ws_url, timeout=budget(30))
         except http.HttpError as e:
             if _transport_interrupted(e):
                 raise Unavailable("%s: provisioning socket: %s" % (self.server, e)) from e
@@ -276,7 +279,8 @@ class Anisette:
             while True:
                 gs.check_attempt()
                 try:
-                    text = ws.next_text(30)
+                    mark("Anisette provisioning read")
+                    text = ws.next_text(budget(30))
                 except http.HttpError as e:
                     if _transport_interrupted(e):
                         raise Unavailable("%s: provisioning: %s" % (self.server, e)) from e

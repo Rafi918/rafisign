@@ -231,6 +231,7 @@ class Client:
         self.user_agent = user_agent
         self.fresh = fresh
         self.same_origin = same_origin
+        self.attempt = None
         self._idle = {}
         self._lock = threading.Lock()
 
@@ -295,7 +296,16 @@ class Client:
             port = u.port or (443 if u.scheme == "https" else 80)
             key = (u.scheme, u.hostname, port)
             target = (u.path or "/") + ("?" + u.query if u.query else "")
+            if self.attempt:
+                self.attempt.mark(_service(url) + " connect")
+                timeout = self.attempt.budget(timeout)
             resp = self._send(key, method, target, headers, body, timeout, url)
+            if self.attempt:
+                try:
+                    self.attempt.mark(_service(url) + " HTTP " + str(resp.status))
+                except Exception:
+                    resp.close(False)
+                    raise
             if follow and resp.status in (301, 302, 303, 307, 308) and resp.headers.get("Location"):
                 if self.same_origin and method not in ("GET", "HEAD"):
                     resp.close(False)
@@ -337,10 +347,16 @@ class Client:
                     conn.putheader(k, v)
                 if body is not None or method in ("POST", "PUT", "PATCH"):
                     conn.putheader("Content-Length", str(len(body or b"")))
+                if self.attempt:
+                    self.attempt.mark(_service(url) + " send")
+                    conn.sock.settimeout(self.attempt.budget(timeout))
                 before_send = False
                 conn.endheaders(body)
                 started = time.monotonic()
                 phase = "HTTP response"
+                if self.attempt:
+                    self.attempt.mark(_service(url) + " response")
+                    conn.sock.settimeout(self.attempt.budget(timeout))
                 raw = conn.getresponse()
             except Exception as e:
                 if isinstance(e, socket.gaierror):

@@ -17,7 +17,7 @@ def reason(exc):
         if isinstance(exc, portal.SignInRequired):
             return "Apple طلبت تسجيل الدخول من جديد"
         if isinstance(exc, gsa.ResumeTimeout):
-            return "انتهت مهلة استعادة الجلسة"
+            return "انتهت مهلة استعادة الجلسة · " + getattr(exc, "stage", "unknown")
         if isinstance(exc, http.HttpError):
             phase = exc.phase or str(exc).split(":", 1)[0]
             if phase not in ("TCP", "DNS", "TLS", "proxy/TLS", "HTTP send", "HTTP response", "HTTP body"):
@@ -72,7 +72,7 @@ def wifi(say, timeout=10):
         return True, "client_info"
 
     probes = [("دليل Apple", directory), ("اتصال المطورين", developer),
-              ("Anisette V3 · " + urlsplit(selected).hostname, metadata)]
+              ("Anisette V3 · " + (urlsplit(selected).hostname if selected in anisette.SERVERS else "custom"), metadata)]
     replies = queue.Queue()
     start = time.monotonic()
     def probe(label, action):
@@ -100,7 +100,7 @@ def wifi(say, timeout=10):
     return 0 if ok else 1
 
 
-def check_session(say):
+def check_session(say, progress=None):
     """One explicit saved-session check with no account, route or team commits."""
     from .app import saved_team
     saved = gsa.Account.load()
@@ -118,7 +118,7 @@ def check_session(say):
     start = time.monotonic()
     try:
         say("1/2 · " + stage)
-        gs, account = gsa.resume(persist=False)
+        gs, account = gsa.resume(persist=False, **({"progress": progress} if progress else {}))
         gs.route_locked = True
         stage = "التحقق من فريق التوقيع"
         say("2/2 · " + stage)
@@ -136,6 +136,9 @@ def check_session(say):
 def run(args, say=print):
     from . import launcher
     command = args[0] if args else None
+    if command == "report" and len(args) == 1:
+        from .diagnostics import report
+        return report(say)
     if command in ("wifi", "check-session", "doctor"):
         if len(args) != 1:
             return 2
@@ -157,6 +160,6 @@ def run(args, say=print):
         say("هذا أمر يغيّر النسخة المستقرة. استخدم rafiboot لإدارة 2.x.")
         return 2
     if command in ("help", "-h", "--help"):
-        say("rafiboot3 [wifi | check-session | doctor | status | renew | daily | shortcut | sync | repair-id NAME | log]")
+        say("rafiboot3 [report | wifi | check-session | doctor | status | renew | daily | shortcut | sync | repair-id NAME | log]")
         return 0
     return launcher.run(args)

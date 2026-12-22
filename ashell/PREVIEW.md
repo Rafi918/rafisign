@@ -19,3 +19,13 @@ The last step runs public connectivity checks. A failed probe returns a nonzero 
 | rafiboot3 shortcut | Daily renewal plus a request to run RafiDone |
 
 A successful refresh requires matching profile readback. A callback request cannot confirm VPN shutdown. The OS may suspend a locked device. Do not enable two daily automations. The preview is based on the existing signing and pairing libraries. An Apple timeout during a POST is an unknown outcome and must not trigger automatic replay or logout.
+
+## Shareable report
+
+Run the following in a-Shell with the installer UI closed.
+
+```sh
+rafiboot3 report
+```
+
+The report replaces Documents/RafiBoot-report.txt. It checks the public endpoints first. If they pass, it attempts a saved-session check and team lookup without committing new credentials. No apps are renewed. A failure returns nonzero and still writes the report. An INCOMPLETE file means the process did not finish. The file contains timestamps, runtime version, built-in server names, state flags, renewal counts, stage labels and HTTP outcomes. It excludes raw logs, custom host names, URLs, IDs, addresses and credentials. Share only that file after review.

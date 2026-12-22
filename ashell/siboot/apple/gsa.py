@@ -969,7 +969,7 @@ def _session_revision():
     return tuple(revision(name) for name in ("account.plist", "anisette-server", "anisette-choice", "team"))
 
 
-def resume(*, timeout=20, check_cancel=None, on_wait=None, persist=True):
+def resume(*, timeout=20, check_cancel=None, on_wait=None, persist=True, progress=None):
     """Load, prepare one route, optionally mint, then accept on the caller.
 
     The worker never publishes credentials. A diagnostic caller can request
@@ -982,14 +982,29 @@ def resume(*, timeout=20, check_cancel=None, on_wait=None, persist=True):
 
     def check_attempt():
         if released.is_set() or time.monotonic() >= deadline:
-            raise ResumeTimeout("انتهت مهلة استعادة جلسة Apple أثناء %s" % check_attempt.stage)
+            error = ResumeTimeout("انتهت مهلة استعادة جلسة Apple أثناء %s" % check_attempt.stage)
+            error.stage = check_attempt.stage
+            raise error
 
-    check_attempt.stage = "فحص الحساب المحفوظ"
+    def mark(stage):
+        check_attempt()
+        check_attempt.stage = stage
+        if progress:
+            progress(stage)
+
+    def budget(limit):
+        check_attempt()
+        return min(limit, max(0.01, deadline - time.monotonic() - 0.25))
+
+    check_attempt.mark = mark
+    check_attempt.budget = budget
+    check_attempt.stage = "session lock"
 
     def work():
         with _resume_lock:
             try:
                 check_attempt()
+                mark("saved account")
                 result["revision"] = _session_revision()
                 result["value"] = _resume_saved(check_attempt)
             except Exception as error:
@@ -1034,6 +1049,7 @@ def resume(*, timeout=20, check_cancel=None, on_wait=None, persist=True):
             _accept_attempt(gs)
         else:
             gs.check_attempt = lambda: None
+            gs.http.attempt = None
         return gs, account
     finally:
         released.set()
@@ -1043,6 +1059,7 @@ def _accept_attempt(gs):
     gs.route_locked = False
     gs.provisional = False
     gs.check_attempt = lambda: None
+    gs.http.attempt = None
     gs.http.timeout = 60
     gs.anisette.persist = True
     if gs.anisette.adi_pb:
@@ -1096,8 +1113,8 @@ def _resume_saved(check_attempt):
             servers.remove(saved[0])
             servers.insert(0, saved[0])
     claim = saved[1] if saved else anisette.ADVERTISED
-    if hasattr(check_attempt, "stage"):
-        check_attempt.stage = "فحص Anisette V3"
+    if hasattr(check_attempt, "mark"):
+        check_attempt.mark("Anisette client_info")
     last = None
     for server, adv, failure in _available_routes(servers[:5], check_attempt):
         check_attempt()
@@ -1118,8 +1135,9 @@ def _resume_saved(check_attempt):
     if saved == (server, claim) and account.xcode_token and account.token_fresh():
         return gs, account, False
 
-    if hasattr(check_attempt, "stage"):
-        check_attempt.stage = "طلب رمز التوقيع من Apple"
+    if hasattr(check_attempt, "mark"):
+        check_attempt.mark("signing token")
+        gs.http.attempt = check_attempt
     try:
         app_token(gs, account)
     except (Stop, ResumeTimeout, Cancelled, SignInNetworkError):
