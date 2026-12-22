@@ -85,6 +85,27 @@ class Maintenance(unittest.TestCase):
                 self.assertEqual(maintenance.shortcut(action, dict(verified=1, total=2), print), code)
                 call.assert_called_once()
 
+    def test_dispatch_failure_is_visible_even_after_verified_renewal(self):
+        from siboot import ashell
+        from urllib.parse import unquote
+        outcome = dict(verified=1, total=2, near_expiry=1)
+        with patch.object(ashell, "_run", return_value=1) as call:
+            self.assertEqual(maintenance.shortcut(lambda report: 1, outcome, print), 1)
+            self.assertIn("أقل من يومين", unquote(call.call_args.args[0][1]))
+            self.assertEqual(maintenance.shortcut(lambda report: 0, {}, print), 1)
+        self.assertIn("RafiDone", state.read_text("last-renew.txt"))
+        self.assertIn("shortcut_exit=1", state.read_text("last-renew.txt"))
+        self.assertTrue(state.read_text("renew-success.txt"))
+        self.assertTrue(state.read_text("renew-failure.txt"))
+
+    def test_status_hides_previous_report_while_interrupted(self):
+        state.write_private(state.path("last-renew.txt"), "old success exit=0")
+        state.write_private(state.path("renew-start.txt"), "current run")
+        lines = []
+        maintenance.inspect(lines.append, False)
+        self.assertIn("current run", " ".join(lines))
+        self.assertNotIn("old success", " ".join(lines))
+
     def test_busy_shortcut_does_not_disconnect_another_run(self):
         from siboot import ashell
         with patch.object(ashell, "_run") as call:

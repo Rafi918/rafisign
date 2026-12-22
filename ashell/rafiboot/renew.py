@@ -164,7 +164,7 @@ def _profiles(session):
             log("renew: skipped unreadable profile")
 
 
-def _unregistered(session, ctx, sh, team, registered, report, repair_missing=False):
+def _unregistered(session, ctx, sh, team, registered, report, repair_missing=False, observed=None):
     """Renews the sideloaded apps the registry doesn't know, when a
     profile proves they carry this certificate (see _same_certificate):
     the quick refresh only, no re-signing without an IPA. False when
@@ -185,6 +185,8 @@ def _unregistered(session, ctx, sh, team, registered, report, repair_missing=Fal
         if _text(entry, "SignerIdentity") == "Apple iPhone OS Application Signing":
             continue
         bid = _text(entry, "CFBundleIdentifier")
+        if observed is not None and bid:
+            observed[bid] = entry
         if not bid or bid in registered:
             continue
         name = app_mod.display_name(entry)
@@ -216,16 +218,16 @@ def _seed(app, session, apple, team, sh, results, say):
     one it is signed with). The token is minted for the occasion
     when resume didn't just mint one. A miss is a warning line: the
     renewal stands either way."""
+    host_ids = (payload.BUNDLE_ID, install.new_identifier(payload.BUNDLE_ID, team.id))
     rafisign = next((bid for _name, bid, ok, _detail in results
-                     if ok is True and (bid == payload.BUNDLE_ID or bid.startswith(payload.BUNDLE_ID + "."))), None)
+                     if ok is True and bid in host_ids), None)
     if rafisign is None:
         # With no successful installation this run, require proof
         # that the installed host uses our team and certificate.
         try:
             profiles = list(_profiles(session))
             hosts = [e["CFBundleIdentifier"] for e in services.installed_apps(session)
-                     if (_text(e, "CFBundleIdentifier") == payload.BUNDLE_ID or
-                         _text(e, "CFBundleIdentifier").startswith(payload.BUNDLE_ID + "."))
+                     if _text(e, "CFBundleIdentifier") in host_ids
                      and _same_certificate(e, profiles, team, sh)]
             if len(hosts) == 1:
                 rafisign = hosts[0]
@@ -246,7 +248,7 @@ def _seed(app, session, apple, team, sh, results, say):
                 # (2026-12-17: planted all day, guest -1 all day).
                 if not account.token_fresh():
                     log("renew: token mint failed (%s) and the saved token is EXPIRED; not planting" % e)
-                    say("تنبيه: التوكن المحفوظ منتهي وما كدرنا نصكّ واحد جديد (%s) — ما زرعنا بذرة" % e)
+                    say("تنبيه: التوكن المحفوظ منتهي وما كدرنا نصكّ واحد جديد — ما زرعنا بذرة")
                     return False
                 log("renew: the fresh token wasn't minted (%s); saved token still fresh, planting with it" % e)
             else:
@@ -308,6 +310,22 @@ def _repair_id(name, session, ctx, sh, say):
         say("ملف التوقيع الجديد غير مطابق أو منتهي، ما ثبّتناه")
         return 1
     services.install_profile(session, raw)
+    # A successful install request alone does not prove the iPhone kept the profile.
+    try:
+        confirmed = any(_same_certificate(entry, [p], ctx.team, sh)
+                        and install._unix(p.get("ExpirationDate")) == expires
+                        and (not profile.get("UUID") or p.get("UUID") == profile["UUID"])
+                        for p in _profiles(session))
+    except Exception as error:
+        log("repair-id: profile readback failed (%s)" % type(error).__name__)
+        confirmed = False
+    if not confirmed:
+        say("ما تأكدنا من ملف التوقيع الجديد على الآيفون، افحص الاتصال وجرّب مرة ثانية")
+        return 1
+    for saved in install.installed():
+        if saved.bundle_id == bid and saved.team == team and saved.cert_serial == sh.cert.serial:
+            saved.expires = expires
+            install.remember(saved)
     say("✓ تجدد %s — صالح لين %s" % (name, install.date(expires)))
     return 0
 
@@ -444,14 +462,17 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
                 return 1
             say(SCAN_WARNING_LINE)
             say(NO_SEED_LINE)
-            summary()
+            # No device readback yet. Never count provisional installs as verified.
+            say("ما كدرنا نتحقق من ملفات التجديد على الآيفون")
             return 1
 
         if repair:
             return _repair_id(repair, session, ctx, sh, say)
         if sync_only:
             return 0 if _seed(app, session, apple, team, sh, [], say) else 1
-        scanned = _unregistered(session, ctx, sh, team, {e.bundle_id for e in entries}, report, repair_missing)
+        observed = {}
+        scanned = _unregistered(session, ctx, sh, team, {e.bundle_id for e in entries},
+                                report, repair_missing, observed)
         if not scanned:
             say(SCAN_WARNING_LINE)
         if any(item[2] is True for item in results):
@@ -462,9 +483,7 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
             for index, (name, bid, ok, expiry) in enumerate(results):
                 if ok is not True:
                     continue
-                identifier = team.id + "." + bid
-                if not any(_text(p.get("Entitlements"), "application-identifier") == identifier
-                           and sh.cert.der in (p.get("DeveloperCertificates") or [])
+                if not any(_same_certificate(observed.get(bid, {}), [p], team, sh)
                            and install._unix(p.get("ExpirationDate")) == expiry
                            and expiry > time.time() for p in profiles):
                     say("✗ ما تأكدنا من صلاحية %s على الآيفون" % name)
@@ -479,6 +498,9 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
                     else:
                         say("تنبيه: باقي أقل من يومين على %s، افحص تاريخ التوقيع اليوم" % name)
                         results[index] = (name, bid, False, "near expiry")
+        if outcome is not None:
+            outcome["near_expiry"] = sum(ok is False and detail == "near expiry"
+                                         for _, _, ok, detail in results)
         seeded = _seed(app, session, apple, team, sh, results, say)
         if outcome is not None:
             outcome["seeded"] = bool(seeded)

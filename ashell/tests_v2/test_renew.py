@@ -222,6 +222,27 @@ class Renew(unittest.TestCase):
         services.profiles = lambda s: [b"unreadable"] + profiles(s)
         self.assertEqual(self.run_renew(), 0, self.lines)
 
+    def test_profile_alone_cannot_confirm_app_removed_during_run(self):
+        apps = services.installed_apps
+        self.patch(services, "installed_apps", lambda s: apps(s)[1:] if self.installed_profiles else apps(s))
+        self.assertEqual(self.run_renew(), 1)
+        self.assertFalse(any("✓ تجدد RafiSign" in line for line in self.lines))
+        self.assertFalse(self.seeds)
+
+    def test_repair_requires_readback_after_install(self):
+        self.patch(services, "profiles", lambda session: [] if self.installed_profiles else
+                   [profile_blob(GUEST_BID, self.cert.der)])
+        self.assertEqual(renew_mod.renew(self.say, self.style, "", repair="Guest"), 1)
+        self.assertEqual(len(self.installed_profiles), 1)
+        self.assertFalse(any("✓ تجدد" in line for line in self.lines))
+
+    def test_sync_never_seeds_other_apps_sharing_a_prefix(self):
+        bid = payload.BUNDLE_ID + ".other." + TEAM
+        self.patch(services, "profiles", lambda session: [profile_blob(bid, self.cert.der)])
+        self.patch(services, "installed_apps", lambda session: [device_app(bid, "RafiSign")])
+        self.assertEqual(renew_mod.renew(self.say, self.style, "", sync_only=True), 1)
+        self.assertFalse(self.seeds)
+
     def test_repair_one_missing_id(self):
         ids = self.fake.app_ids(TEAM)
         self.fake.app_ids = lambda team: [ids[0]]

@@ -26,8 +26,13 @@ def inspect(say, doctor):
             say("⚠ انتهت الصلاحية المحفوظة أو باقي أقل من يومين. افحص التجديد اليوم.")
     marker = state.read_text("renew-start.txt").strip()
     if marker:
-        say(marker + " — بدأ التجديد وما وصلنا لنهاية التشغيل. التقرير التالي لآخر تشغيل مكتمل.")
-    say(state.read_text("last-renew.txt").strip() or "ماكو تقرير تجديد بعد")
+        say(marker + " — بدأ التجديد وما وصلنا لنهاية التشغيل. ماكو نتيجة مؤكدة لهالمحاولة.")
+    else:
+        say(state.read_text("last-renew.txt").strip() or "ماكو تقرير تجديد بعد")
+    for kind, label in (("success", "آخر نجاح"), ("failure", "آخر فشل")):
+        stamp = state.read_text("renew-" + kind + ".txt").strip()
+        if stamp:
+            say(label + " · " + stamp)
     if not doctor:
         return 0
     path = update.current()
@@ -104,9 +109,20 @@ def shortcut(action, outcome, say):
         message = "اكتمل التجديد" if code == 0 else "التجديد غير مكتمل، راجع rafiboot status"
         if outcome.get("total"):
             message += " · تأكدنا من %d من %d" % (outcome["verified"], outcome["total"])
+        if outcome.get("near_expiry"):
+            message += " · تنبيه: باقي أقل من يومين على %d تطبيق" % outcome["near_expiry"]
+        message += " · " + time.strftime("%Y-%m-%d %H:%M")
         url = "shortcuts://run-shortcut?name=RafiDone&input=text&text=" + quote(message, safe="")
         if ashell._run(["openurl", url]) != 0:
-            say("تعذّر فتح RafiDone. افصل LocalDevVPN يدوياً بعد انتهاء التجديد.")
+            warning = "تعذّر فتح RafiDone. افصل LocalDevVPN يدوياً بعد انتهاء التجديد."
+            say(warning)
+            if not state.read_text("renew-start.txt"):
+                report = state.read_text("last-renew.txt")
+                if report:
+                    state.write_private(state.path("last-renew.txt"),
+                                        report + "\n" + warning + "\nshortcut_exit=1")
+            return False
+        return True
 
     return run("renew", action, say, finish=finish)
 
@@ -122,10 +138,10 @@ def run(command, action, say, *, finish=None):
         code = 1
         try:
             code = _run_locked(command, action, say)
-            return code
         finally:
-            if finish:
-                finish(code)
+            if finish and finish(code) is False:
+                code = 1
+        return code
 
 
 def _run_locked(command, action, say):
@@ -155,5 +171,7 @@ def _run_locked(command, action, say):
     state.write_private(state.path("last-" + command + ".txt"),
                         "\n".join(lines + ["exit=%d" % code]))
     if command == "renew":
+        kind = "success" if code == 0 else "failure"
+        state.write_private(state.path("renew-" + kind + ".txt"), lines[0])
         state.write_private(state.path("renew-start.txt"), "")
     return code
