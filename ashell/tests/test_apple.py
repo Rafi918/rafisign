@@ -232,6 +232,29 @@ class PortalAnisette(unittest.TestCase):
         self.gs.check_attempt = lambda: None
         self.gs.info = {"client_info": "old", "user_agent": "old"}
 
+    def test_initial_reset_retried_once_without_replaying_other_requests(self):
+        error = gsa.http.HttpError("connection reset")
+        error.__cause__ = ConnectionResetError()
+        url = "https://gsa.apple.com/grandslam/GsService2"
+        with patch.object(gsa.time, "sleep"):
+            self.gs.http.post.side_effect = [error, Response(200, plistlib.dumps({"ok": True}))]
+            self.assertTrue(gsa._post(self.gs, url, gsa.request_body({"o": "init"}))["ok"])
+            for operation, count in (("init", 2), ("complete", 1), ("apptokens", 1)):
+                self.gs.http.post.reset_mock()
+                self.gs.http.post.side_effect = error
+                with self.assertRaises(gsa.SignInNetworkError):
+                    gsa._post(self.gs, url, gsa.request_body({"o": operation}))
+                self.assertEqual(self.gs.http.post.call_count, count)
+
+    def test_initial_reset_respects_cancellation(self):
+        error = gsa.http.HttpError("connection reset")
+        error.__cause__ = ConnectionResetError()
+        self.gs.http.post.side_effect = error
+        self.gs.check_attempt = Mock(side_effect=[None, gsa.Cancelled()])
+        with patch.object(gsa.time, "sleep"), self.assertRaises(gsa.Cancelled):
+            gsa._post(self.gs, "https://gsa.apple.com/", gsa.request_body({"o": "init"}))
+        self.gs.http.post.assert_called_once()
+
     def test_portal_switches_before_sending_the_apple_request(self):
         self.gs.anisette.headers.side_effect = anisette.Unavailable("timed out")
         fallback = Mock(info={"client_info": "new", "user_agent": "new"})

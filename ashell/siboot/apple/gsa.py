@@ -207,6 +207,9 @@ class GrandSlam:
         if extra:
             headers.update(extra)
         data = plistlib.dumps(body, fmt=plistlib.FMT_XML)
+        # Retry only the initial challenge on a dropped transport. Never
+        # replay a password proof, verification code, or token request.
+        initial = body.get("Request", {}).get("o") == "init"
         # A 429 is often momentary (iloader 2.3.4): ask again after 2 s and 5 s.
         for delay in (2, 5, None):
             self.check_attempt()
@@ -214,6 +217,10 @@ class GrandSlam:
                 r = self.http.post(url, headers=headers, body=data)
                 text = r.read()
             except http.HttpError as e:
+                if initial and delay == 2 and isinstance(e.__cause__, (ConnectionResetError, BrokenPipeError)):
+                    log("gsa: initial connection interrupted, retrying once")
+                    time.sleep(1)
+                    continue
                 raise RuntimeError(str(e)) from e
             if r.status == 429 and delay is not None and not self.provisional:
                 log("gsa: 429 from Apple; asking again in %d s" % delay)
@@ -377,6 +384,8 @@ def _post(gs, url, body):
             operation = body.get("Request", {}).get("o")
             phase = {"init": "بدء تسجيل الدخول", "complete": "التحقق من جلسة الدخول",
                      "apptokens": "طلب رمز التوقيع"}.get(operation, "تسجيل الدخول")
+            if operation == "init" and isinstance(e.__cause__.__cause__, (ConnectionResetError, BrokenPipeError)):
+                raise SignInNetworkError("انقطع الاتصال بـ gsa.apple.com عند بدء الدخول. جرّب تحديث جلسة Apple من الإعدادات على شبكة ثانية.") from e
             raise SignInNetworkError("%s عند gsa.apple.com: %s" % (phase, e)) from e
         raise _gsa_failure(e) from e
 

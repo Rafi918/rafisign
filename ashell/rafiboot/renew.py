@@ -73,6 +73,10 @@ class _Dead(Exception):
     page is the road, never a password here."""
 
 
+class _Network(_Dead):
+    """A transport failure does not prove the account expired."""
+
+
 class _Throttled(Exception):
     """Apple is limiting sign-ins (429): stop at once, wait, no retry."""
 
@@ -115,6 +119,9 @@ class RenewApp(app_mod.App):
             except Exception as e:
                 log("renew: the saved sign-in didn't resume (%s)" % e)
                 self._apple_error = _Throttled() if isinstance(e, gsa.Stop) or "limiting" in str(e) else _Dead()
+                if isinstance(e, (gsa.ResumeTimeout, gsa.SignInNetworkError)) or gsa._is_transport_error(e):
+                    if not isinstance(self._apple_error, _Throttled):
+                        self._apple_error = _Network()
                 raise self._apple_error
             self.minted = pair[1].xcode_expiry_ms != saved.xcode_expiry_ms
             self.apple_pair = pair
@@ -378,6 +385,9 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
         if entries and not sync_only:
             try:
                 app.refresh(report=report, shared_for_run=shared_for_run)
+            except _Network:
+                say("تعذّر الاتصال لاستعادة جلسة Apple. شغّل rafiboot doctor وجرّب شبكة ثانية قبل إعادة الدخول.")
+                return 1
             except (_Dead, portal.SignInRequired):
                 say(DEAD_LINE)
                 return 1
@@ -413,6 +423,9 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
                 sh = install.Shared(cert, [])
             else:
                 sh = shared_for_run(ctx)
+        except _Network:
+            say("تعذّر الاتصال لاستعادة جلسة Apple. شغّل rafiboot doctor وجرّب شبكة ثانية قبل إعادة الدخول.")
+            return 1
         except (_Dead, portal.SignInRequired):
             say(DEAD_LINE)
             return 1

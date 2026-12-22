@@ -64,7 +64,16 @@ def signing_network(say, *, timeout=8):
             ready = response.ok or auth_required
             detail = "HTTP %d%s" % (response.status, " (وصل للخادم ويطلب مصادقة)" if auth_required else "")
             response.close(False)
-        except (http.HttpError, OSError, ValueError):
+            if index == 0 and ready:
+                detail += " (فحص الدليل فقط، تسجيل الدخول يحتاج طلب منفصل)"
+        except http.HttpError as error:
+            if isinstance(error.__cause__, ConnectionResetError):
+                detail = "انقطع الاتصال (connection reset)"
+            elif error.timeout:
+                detail = "انتهت المهلة"
+            else:
+                detail = "تعذّر الوصول"
+        except (OSError, ValueError):
             detail = "تعذّر الوصول"
         answers.put((index, ready, detail))
 
