@@ -83,14 +83,17 @@ def cause(e):
         return "it did not answer in time"
     if isinstance(e, ConnectionRefusedError):
         return "connection refused"
+    # RemoteDisconnected also inherits ConnectionResetError.
+    if isinstance(e, http.client.RemoteDisconnected):
+        return "closed without HTTP response"
     if isinstance(e, ConnectionResetError):
         return "connection reset"
     if isinstance(e, ssl.SSLCertVerificationError):
         return "TLS certificate not trusted (%s)" % e.verify_message
     if isinstance(e, ssl.SSLError):
         return "TLS failed (%s)" % (e.reason or e)
-    if isinstance(e, (http.client.RemoteDisconnected, http.client.IncompleteRead)):
-        return "the server closed the connection"
+    if isinstance(e, http.client.IncompleteRead):
+        return "incomplete HTTP body"
     if isinstance(e, OSError) and e.strerror:
         return e.strerror
     return str(e) or type(e).__name__

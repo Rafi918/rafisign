@@ -299,7 +299,7 @@ class GrandSlam:
             try:
                 adv = anisette.advertised(self.http, server)
                 guard = self.check_attempt if getattr(self, "provisional", False) else None
-                fallback = GrandSlam(server, adv, self.claim, check_attempt=guard)
+                fallback = GrandSlam(server, adv, anisette.ADVERTISED, check_attempt=guard)
                 headers = fallback.headers()
             except (RuntimeError, http.HttpError) as error:
                 message = str(error).lower()
@@ -308,6 +308,7 @@ class GrandSlam:
                 log("anisette: fallback %s unavailable (%s)" % (server, type(error).__name__))
                 continue
             self.anisette, self.info = fallback.anisette, fallback.info
+            self.claim = fallback.claim
             self.portal_route_changed = True
             log("anisette: switched developer requests from %s to %s" % (previous, server))
             return headers
@@ -852,6 +853,11 @@ def login_on(gs, email, password, ask, status=lambda _: None):
     return account
 
 
+def _route_claim(server, saved):
+    # A saved client profile belongs only to its original provider.
+    return saved[1] if saved and saved[0] == server else anisette.ADVERTISED
+
+
 def _save_route(server, claim):
     try:
         state.write_private(state.path("anisette-server"), "%s\n%s" % (server, claim))
@@ -983,7 +989,7 @@ def _login(email, password, ask, status, store_client, guard):
                 raise Stop("Anisette HTTP 429 · انتظر قبل المحاولة مرة ثانية") from error
             last = error
             continue
-        claim = saved[1] if saved and saved[0] == server else anisette.ADVERTISED
+        claim = _route_claim(server, saved)
         try:
             gs = GrandSlam(server, info, claim, check_attempt=guard)
         except RuntimeError as error:
@@ -1162,7 +1168,6 @@ def _resume_saved(check_attempt):
         if saved and saved[0] in servers:
             servers.remove(saved[0])
             servers.insert(0, saved[0])
-    claim = saved[1] if saved else anisette.ADVERTISED
     if hasattr(check_attempt, "mark"):
         check_attempt.mark("Anisette client_info")
     last = None
@@ -1171,6 +1176,7 @@ def _resume_saved(check_attempt):
         try:
             if failure:
                 raise failure
+            claim = _route_claim(server, saved)
             gs = GrandSlam(server, adv, claim, check_attempt=check_attempt)
         except (http.HttpError, RuntimeError) as error:
             if "HTTP 429" in str(error) or "limiting" in str(error):

@@ -153,6 +153,9 @@ def check_session(say, progress=None, diagnostic_server=None):
 def run(args, say=print):
     from . import launcher
     command = args[0] if args else None
+    if args == ["routes"]:
+        from .diagnostics import routes
+        return routes(say)
     if command in ("report", "report-iloader") and len(args) == 1:
         from .diagnostics import report
         return report(say, "https://ani.iloader.app" if command == "report-iloader" else None)
@@ -177,6 +180,6 @@ def run(args, say=print):
         say("هذا أمر يغيّر النسخة المستقرة. استخدم rafiboot لإدارة 2.x.")
         return 2
     if command in ("help", "-h", "--help"):
-        say("rafiboot3 [report | report-iloader | wifi | check-session | doctor | status | renew | daily | shortcut | sync | repair-id NAME | log]")
+        say("rafiboot3 [routes | report | report-iloader | wifi | check-session | doctor | status | renew | daily | shortcut | sync | repair-id NAME | log]")
         return 0
     return launcher.run(args)

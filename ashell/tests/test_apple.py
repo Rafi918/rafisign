@@ -532,7 +532,7 @@ class PortalAnisette(unittest.TestCase):
 
     def test_resume_mints_on_new_route_even_if_saved_token_has_time_left(self):
         account = gsa.Account(xcode_token="old", xcode_expiry_ms=int(time.time() * 1000) + 3600000)
-        gs = Mock(claim=anisette.CURRENT_MAC)
+        gs = Mock(claim=anisette.ADVERTISED)
         gs.anisette.server = anisette.SERVERS[1]
         def advertised(client, server):
             if server == anisette.SERVERS[0]:
@@ -541,13 +541,14 @@ class PortalAnisette(unittest.TestCase):
         def mint(session, saved):
             saved.xcode_token = "on-backup"
         with patch.object(gsa.Account, "load", return_value=account), patch.object(account, "save"), \
-             patch.object(gsa, "GrandSlam", return_value=gs), patch.object(gsa, "_save_route") as save, \
+             patch.object(gsa, "GrandSlam", return_value=gs) as create, patch.object(gsa, "_save_route") as save, \
              patch.object(gsa, "saved_route", return_value=(anisette.SERVERS[0], anisette.CURRENT_MAC)), \
              patch.object(anisette, "chosen", return_value=None), patch.object(anisette, "advertised", side_effect=advertised), \
              patch.object(gsa, "app_token", side_effect=mint) as refresh:
             self.assertEqual(gsa.resume(), (gs, account))
         refresh.assert_called_once_with(gs, account)
-        save.assert_called_once_with(anisette.SERVERS[1], anisette.CURRENT_MAC)
+        self.assertEqual(create.call_args.args[2], anisette.ADVERTISED)
+        save.assert_called_once_with(anisette.SERVERS[1], anisette.ADVERTISED)
 
     def test_slow_saved_signin_times_out_and_cannot_save_late(self):
         blocked = gsa.threading.Event()

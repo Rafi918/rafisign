@@ -37,3 +37,9 @@ rafiboot3 report-iloader
 ```
 
 This chooses ani.iloader.app for one diagnostic only. The public probe validates the WebSocket upgrade and greeting, then closes without supplying an identifier. If the public checks pass, the saved-session check uses the alternate server's own local Anisette identity and requests credentials only from Apple. It does not store the result or change server selection. The ordinary report uses the configured route.
+
+Run `rafiboot3 routes` or `sh install3.sh routes` to compare mac-ani and
+iloader public V3 metadata and the initial WebSocket greeting in parallel.
+The probe stops before sending an identifier. It does not access the account,
+change the selected server, or test Apple login. Both checks must pass for
+exit code zero. See Documents/RafiBoot-routes.txt even on partial failure.

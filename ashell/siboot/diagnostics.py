@@ -122,3 +122,64 @@ def report(say, diagnostic_server=None):
     say("انحفظ التقرير داخل ملفات a-Shell باسم " + name)
     say("تأكدت الجلسة والفريق" if result == 0 else "ما تأكدت الجلسة والفريق. تفاصيل الفحص بالملف.")
     return result
+
+
+def routes(say, timeout=16):
+    """Compare public handshakes without opening account or provisioning state."""
+    import queue
+    servers = ("https://mac-ani.jkcoxson.com", "https://ani.iloader.app")
+    name = "RafiBoot-routes.txt"
+    path = os.path.join(os.path.dirname(state.home()), name)
+    header = "RafiBoot %s | %s UTC | public probes only\n" % (
+        VERSION, time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()))
+    events = queue.Queue()
+
+    def probe(server):
+        def record(message):
+            events.put((server, message, None))
+
+        ok = False
+        try:
+            record("client_info")
+            info = anisette.advertised(gsa.http_client(), server, timeout=5)
+            version = anisette.mac_version(info["client_info"])
+            label = " macOS %d.%d" % version if version and all(0 <= n < 100 for n in version) else ""
+            record("client_info OK" + label)
+            ok = provisioning_probe(server, record)
+        except Exception as error:
+            record(v3.reason(error))
+        finally:
+            events.put((server, "PASS" if ok else "FAIL", ok))
+
+    try:
+        state.write_private(path, header + "INCOMPLETE\n")
+        say("فحص خادمين بدون تسجيل دخول…")
+        start = time.monotonic()
+        pending = set(servers)
+        lines = {server: [] for server in servers}
+        passed = []
+        for server in servers:
+            threading.Thread(target=probe, args=(server,), daemon=True).start()
+        while pending:
+            elapsed = time.monotonic() - start
+            try:
+                server, message, result = events.get(timeout=max(0, timeout - elapsed))
+            except queue.Empty:
+                break
+            lines[server].append("+%.2fs %s" % (time.monotonic() - start, message))
+            if result is not None:
+                pending.remove(server)
+                if result:
+                    passed.append(server)
+        for server in servers:
+            if server in pending:
+                lines[server].append("TIMEOUT")
+            label = server_label(server)
+            header += label + "\n" + "\n".join(lines[server]) + "\n"
+            say(label + " · " + lines[server][-1])
+        state.write_private(path, header + "Apple session and signing not tested\n")
+    except OSError:
+        say("تعذّر حفظ التقرير. لا ترسل ملف قديم.")
+        return 1
+    say("انحفظ بملفات a-Shell باسم " + name)
+    return 0 if len(passed) == len(servers) else 1
