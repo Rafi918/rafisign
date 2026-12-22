@@ -29,7 +29,8 @@ from .log import line as log
 UPDATED = 75        # main()'s answer when siboot is to start again into a new build
 
 USAGE = """rafiboot          open rafiboot
-rafiboot update   update rafiboot
+rafiboot update   update RafiBoot and paired RafiSign
+rafiboot update-engine   update RafiBoot only
 rafiboot shortcut daily renewal then run RafiDone in Shortcuts
 rafiboot daily    renew and restore missing IDs for matching apps (uses Apple ID quota)
 rafiboot renew    renew the apps (no page)
@@ -303,7 +304,7 @@ def main(argv, restarted=False, kept=None):
         say("rafiboot %s" % VERSION)
         return 0
     repair = command == "repair-id" and len(argv) == 2 and argv[1].strip()
-    if not repair and (command in ("-h", "--help", "help") or (command not in (None, "update", "renew", "daily", "shortcut", "fix-all", "log", "sync", "rollback", "status", "doctor")) or len(argv) > 1):
+    if not repair and (command in ("-h", "--help", "help") or (command not in (None, "update", "update-engine", "renew", "daily", "shortcut", "fix-all", "log", "sync", "rollback", "status", "doctor")) or len(argv) > 1):
         say(USAGE)
         return 0 if command in ("-h", "--help", "help") else 2
     if command == "log":
@@ -351,13 +352,13 @@ def main(argv, restarted=False, kept=None):
             from rafiboot import renew as engine
             return maintenance.run(command, lambda report: engine.renew(report, style, RED, repair=repair), say)
         return maintenance.run(command, lambda report: renew(report, command == "sync"), say)
-    if command == "update":
+    if command in ("update", "update-engine"):
         if there:
             say(style(BOLD, "rafiboot is running: update it"))
             say(style(BOLD, "from About › Check for updates."))
             show_page(there.url())
-            return 0
-        return maintenance.run(command, update, say)
+            return 1
+        return maintenance.run(command, update_engine if command == "update-engine" else update, say)
     if there and not restarted:
         say(style(BOLD, "rafiboot is running already."))
         show_page(there.url())
@@ -396,6 +397,10 @@ def update():
             say()
     except Exception:
         pass
+    return update_engine()
+
+
+def update_engine():
     from . import update as updater
     try:
         version = updater.run(lambda step: say(step))
