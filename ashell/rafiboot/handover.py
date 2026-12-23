@@ -154,8 +154,10 @@ def import_status(session, bundle_id):
 
     unknown = "ما نكدر نأكد استيراد SideStore."
     try:
+        stage = "فتح حاوية RafiSign"
         afc, whole = handoff._container(session, bundle_id)
         with closing(afc):
+            stage = "فحص وجود ملف التسليم"
             # Probe existence without copying token or certificate bytes.
             path = handoff.vended(SEED_DIR + SEED_NAME, whole)
             try:
@@ -163,13 +165,15 @@ def import_status(session, bundle_id):
             except services.ServiceError as exc:
                 # Only AFC_E_OBJECT_NOT_FOUND at FILE_OPEN means absence.
                 if str(exc) != "AFC error 8 (operation 0x%X)" % services.OP_OPEN:
-                    return unknown
+                    return unknown + " تعذّر فحص وجود ملف التسليم."
             else:
                 afc._fclose(handle)
                 return "ملف التسليم بعده موجود. افتح SideStore داخل RafiSign وتأكد من الحساب."
             path = handoff.vended("Documents/SideStore/Library/Preferences/com.SideStore.SideStore.plist", whole)
+            stage = "قراءة تفضيلات SideStore"
             prefs = plistlib.loads(afc.read_file(path, 4 << 20))
 
+        stage = "تحليل سجل الاستيراد"
         events = []
         for kind in ("Failed", "Skipped", "Imported"):
             key = "RafiBootHandover%s.v1" % kind
@@ -179,27 +183,31 @@ def import_status(session, bundle_id):
             timestamp = event.get("importedAt" if kind == "Imported" else "at")
             if (type(timestamp) not in (int, float) or not math.isfinite(timestamp)
                     or not 0 < timestamp <= time.time() + 300):
-                return unknown
+                return unknown + " وقت سجل الاستيراد غير صالح."
             events.append((timestamp, kind, event))
         if not events:
-            return unknown
+            return unknown + " ما لقينا سجل استيراد بالتفضيلات."
         when, kind, event = max(events, key=lambda item: item[0])
         if sum(item[0] == when for item in events) != 1:
-            return unknown
+            return unknown + " أكثر من نتيجة بنفس الوقت."
         if kind == "Failed":
             return "آخر سجل بـ SideStore يبيّن رفض الاستيراد."
         if kind == "Skipped":
             if event.get("reason") == "guest-signed-out":
                 return "آخر سجل بـ SideStore يبيّن تخطّي الاستيراد بعد تسجيل الخروج."
             return "آخر سجل بـ SideStore يبيّن تخطّي الاستيراد."
+        stage = "مطابقة الحساب والفريق"
         account, team = Account.load(), saved_team()
-        if (not account or account.link_id in ("", "legacy") or not team
+        if account and account.link_id in ("", "legacy"):
+            return unknown + " الحساب محفوظ بدون معرّف ربط حديث."
+        if (not account or not team
                 or event.get("linkID") != account.link_id or event.get("team") != team[0]
                 or not isinstance(event.get("runId"), str) or not event["runId"].strip()):
-            return unknown
+            return unknown + " بيانات الربط أو الفريق أو رقم التسليم ناقصة أو ما تطابقت."
+        stage = "مطابقة آخر تسليم"
         if state.read_text("handover-run").strip() == event["runId"]:
             return "✓ تأكد استيراد آخر تسليم بنفس الحساب والفريق. ما اختبرنا صلاحية الجلسة."
         return "أكو إيصال استيراد سابق لنفس الحساب والفريق. آخر تسليم وصلاحية الجلسة مو مؤكّدين."
     except Exception:
         # No raw AFC errors, plist contents or identifiers in diagnostics.
-        return unknown
+        return unknown + " تعذّر " + stage + "."

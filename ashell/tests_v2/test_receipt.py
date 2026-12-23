@@ -58,6 +58,14 @@ class Receipt(unittest.TestCase):
         self.receipt["importedAt"] = 102
         self.assertIn("ما نكدر", self.status())
 
+    def test_safe_distinct_diagnostics(self):
+        self.account.link_id = "legacy"
+        self.assertIn("معرّف ربط", self.status())
+        self.data.clear()
+        self.assertIn("ما لقينا سجل", self.status())
+        self.afc.read_file.side_effect = OSError("secret")
+        self.assertIn("قراءة تفضيلات", self.status())
+
     def test_missing_unreadable_and_corrupt(self):
         self.receipt["importedAt"] = "private"
         self.assertIn("ما نكدر", self.status())
