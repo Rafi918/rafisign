@@ -199,7 +199,17 @@ def import_status(session, bundle_id):
         stage = "مطابقة الحساب والفريق"
         account, team = Account.load(), saved_team()
         if account and account.link_id in ("", "legacy"):
-            return unknown + " الحساب محفوظ بدون معرّف ربط حديث."
+            # Legacy link IDs are shared. Only correlate a delivery, never
+            # assert identity or treat this as a verified account.
+            run = event.get("runId")
+            if (account.link_id == "legacy" and event.get("linkID") == "legacy"
+                    and team and team[0] and event.get("team") == team[0]
+                    and isinstance(run, str) and len(run) == 32
+                    and all(c in "0123456789abcdef" for c in run)
+                    and state.read_text("handover-run").strip() == run):
+                return ("إيصال استيراد SideStore يطابق آخر تسليم وفريق التوقيع. "
+                        "الربط قديم، ما نكدر نأكد هوية الحساب أو صلاحية الجلسة.")
+            return unknown + " الحساب محفوظ بدون معرّف ربط حديث وما ثبت تطابق آخر تسليم."
         if (not account or not team
                 or event.get("linkID") != account.link_id or event.get("team") != team[0]
                 or not isinstance(event.get("runId"), str) or not event["runId"].strip()):

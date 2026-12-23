@@ -58,6 +58,18 @@ class Receipt(unittest.TestCase):
         self.receipt["importedAt"] = 102
         self.assertIn("ما نكدر", self.status())
 
+    def test_legacy_delivery_is_not_identity(self):
+        self.account.link_id = "legacy"
+        self.receipt.update(linkID="legacy", runId="a"*32)
+        with patch.object(handover.state, "read_text", return_value="a"*32):
+            result = self.status()
+            self.assertIn("يطابق آخر تسليم", result)
+            self.assertFalse(result.startswith("✓"))
+            for change in (dict(team="other"), dict(team="TEAM", runId="b"*32),
+                           dict(runId="a"*32, linkID="other")):
+                self.receipt.update(change)
+                self.assertNotIn("يطابق آخر تسليم", self.status())
+
     def test_safe_distinct_diagnostics(self):
         self.account.link_id = "legacy"
         self.assertIn("معرّف ربط", self.status())
