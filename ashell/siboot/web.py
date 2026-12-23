@@ -272,11 +272,27 @@ class Handler(BaseHTTPRequestHandler):
             n = 0
         if n <= 0:
             return {"ok": False, "message": "The file is empty."}
-        if app.busy():
+        if not app.busy_lock.acquire(blocking=False):
             return {"ok": False, "message": app_mod.BUSY}
+        try:
+            return self._receive_ipa(app, n)
+        except OSError:
+            return {"ok": False, "message": "تعذّر حفظ ملف IPA. تأكد من المساحة المتوفرة."}
+        finally:
+            app.busy_lock.release()
+
+    def _receive_ipa(self, app, n):
         d = catalog.downloads_dir()
         os.makedirs(d, exist_ok=True)
         part, dest = os.path.join(d, "Custom.part"), os.path.join(d, "Custom.ipa")
+        try:
+            return self._write_ipa(app, n, part, dest)
+        finally:
+            if os.path.isfile(part):
+                os.remove(part)
+
+
+    def _write_ipa(self, app, n, part, dest):
         self.connection.settimeout(BODY_WAIT)
         received, failure = 0, None
         with open(part, "wb") as f:
@@ -297,15 +313,13 @@ class Handler(BaseHTTPRequestHandler):
         if failure is None and not catalog.is_zip(part):
             failure = "That file isn't an IPA."
         if failure:
-            os.remove(part)
             return {"ok": False, "message": failure}
         try:
             return {"ok": True, "custom": app.set_custom(part, dest)}
+        except OSError:
+            raise
         except Exception as e:
             return {"ok": False, "message": str(e)}
-        finally:
-            if os.path.isfile(part):
-                os.remove(part)
 
 
 class Web:

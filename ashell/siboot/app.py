@@ -988,7 +988,7 @@ class App:
         sidestore_inside = any("/Frameworks/SideStoreApp.framework/" in n or "/Frameworks/SideStore.framework/" in n
                                for n in names)
         custom = {"path": path, "name": peek.name, "bundle_id": peek.id, "version": peek.version,
-                  "size": os.path.getsize(path), "recognized": catalog.recognize(peek.id, sidestore_inside)}
+                  "extensions": peek.extensions, "size": os.path.getsize(path), "recognized": catalog.recognize(peek.id, sidestore_inside)}
         with self.lock:
             if destination is not None:
                 os.replace(path, destination)
@@ -1056,12 +1056,12 @@ class App:
                     s["state"] = st
 
     def start_install(self):
-        c = self._choice()
         with self.lock:
+            c = self._choice()
             custom = self.i["custom"]
-        if c["build"] == catalog.CUSTOM and custom is None:
-            raise Failure("Choose an IPA first.")
-        started_job = self._start()
+            if c["build"] == catalog.CUSTOM and custom is None:
+                raise Failure("Choose an IPA first.")
+            started_job = self._start()
         if started_job is None:
             raise Failure(BUSY)
         number, cancel = started_job

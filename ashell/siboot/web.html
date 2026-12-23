@@ -1177,11 +1177,12 @@ function importControl() {
     if (!url) return toast('Paste a link first.', true);
     act('custom_link', {url});
   };
-  const file = h('input', {type: 'file', onchange: e => { upload(e.target.files[0]); e.target.value = ''; }});
+  const file = h('input', {type: 'file', disabled: busy() || !!up, onchange: e => { upload(e.target.files[0]); e.target.value = ''; }});
   return [
     c && h('div', {class: 'field', 'data-k': 'picked'}, icon('file', 'accent'), h('div', {class: 'grow text'},
       h('div', {class: 'strong ellipsis'}, c.name + (c.version ? ' ' + c.version : '')),
       h('div', {class: 'meta ellipsis'}, [c.bundle_id, fmtSize(c.size)].filter(Boolean).join(' · ')),
+      c.extensions > 0 && h('div', {class: 'meta'}, 'إضافات أو تطبيقات مضمّنة قد تحتاج معرّفات إضافية · ' + c.extensions),
       c.recognized && h('div', {class: 'meta'}, 'Set up as ' + buildOf(c.recognized).name))),
     h('label', {class: 'field pick', 'data-k': 'choose'}, file, icon(c ? 'refresh' : 'file', 'muted'),
       h('span', {class: 'grow'}, up ? 'Sending ' + up.name : c ? 'Choose another IPA' : 'Choose an IPA'),

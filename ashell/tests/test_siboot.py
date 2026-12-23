@@ -823,6 +823,30 @@ class Run(unittest.TestCase):
             app._recover_sign_in((None, old), portal.Team("TEAM123456", "Test", "", True))
         fresh.save.assert_not_called()
 
+    def test_upload_excludes_other_jobs_and_recovers_after_failure(self):
+        app = app_mod.App()
+        handler = object.__new__(web.Handler)
+        handler.headers = {"Content-Length": "10"}
+        def interrupted(*args):
+            self.assertIsNone(app._start())
+            self.assertFalse(handler._upload(app)["ok"])
+            raise OSError("disk full")
+        handler._receive_ipa = interrupted
+        self.assertFalse(handler._upload(app)["ok"])
+        self.assertFalse(app.busy())
+
+    def test_multiple_main_apps_preserve_selection(self):
+        import shutil
+        path = os.path.join(scratch("upload"), "two.part")
+        shutil.copyfile(self.ipa, path)
+        with zipfile.ZipFile(path, "a") as archive:
+            archive.writestr("Payload/Second.app/Info.plist", b"invalid")
+        app = app_mod.App()
+        before = app.set_custom(self.ipa)
+        with self.assertRaisesRegex(bundle.BundleError, "أكثر"):
+            app.set_custom(path, self.ipa)
+        self.assertEqual(app.snapshot()["custom"], before)
+
     def test_invalid_upload_preserves_selected_ipa(self):
         path = os.path.join(scratch("upload"), "invalid.part")
         with zipfile.ZipFile(path, "w") as archive:

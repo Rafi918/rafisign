@@ -117,8 +117,11 @@ def extension_counts(file_names):
 
 
 def _main_info_name(file_names):
-    return next((n for n in file_names if n.startswith("Payload/") and n.endswith(".app/Info.plist")
-                 and n.count("/") == 2), None)
+    matches = [n for n in file_names if n.startswith("Payload/") and n.endswith(".app/Info.plist")
+               and n.count("/") == 2]
+    if len(matches) > 1:
+        raise BundleError("ملف IPA يحتوي أكثر من تطبيق رئيسي أو بيانات تطبيق مكررة.")
+    return matches[0] if matches else None
 
 
 class Peek:
@@ -135,6 +138,8 @@ def peek(path):
         name = _main_info_name(file_names)
         if name is None:
             raise BundleError("This IPA has no app in Payload/.")
+        if z.getinfo(name).file_size > 8 * 1024 * 1024:
+            raise BundleError("حجم Info.plist يتجاوز الحد المسموح.")
         info = _plist(z.read(name))
     if info is None:
         raise BundleError("The app's Info.plist cannot be read.")
