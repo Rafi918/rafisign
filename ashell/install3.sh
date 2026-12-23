@@ -1,7 +1,7 @@
 #!/bin/sh
 # RafiBoot 3 preview. Installed next to the existing v2 command.
 set -eu
-SHA256=d69bf6f7b1fa74fdeb66741992e4c969be79216bdedfd38a4cf7f1ca3f30d055
+SHA256=195d3f75527cd8c725daa0f12cfa6e0ad7b610d40c1b294b09ff8a16d49661be
 base="https://raw.githubusercontent.com/Rafi918/rafisign/rafiboot-v3/ashell"
 dir="$HOME/Documents/.siboot/v3"
 mkdir -p "$dir" "$HOME/Documents/bin"

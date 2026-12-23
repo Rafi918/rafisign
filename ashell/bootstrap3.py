@@ -1,4 +1,5 @@
 """Entry point of the self-contained a-Shell installer built by build.py."""
+import fcntl
 import hashlib
 import os
 from pathlib import Path
@@ -21,6 +22,17 @@ def main():
     store.mkdir(mode=0o700, parents=True, exist_ok=True)
     (base / "bin").mkdir(exist_ok=True)
     target = store / (digest + ".zip")
+    with (store.parent / "maintenance.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit("أكو عملية ثانية شغالة. ما غيّرنا النسخة.")
+        v3 = install(base, store, target, engine, digest)
+    print("RafiBoot", v3.VERSION, "preview · rafiboot3", flush=True)
+    return v3.run(args) if args else 0
+
+
+def install(base, store, target, engine, digest):
     with tempfile.TemporaryDirectory(dir=store) as tmp:
         staged = Path(tmp) / "engine.zip"
         staged.write_bytes(engine)
@@ -46,8 +58,7 @@ sys.exit(run(sys.argv[1:]))
 """ % digest)
         launcher.chmod(0o755)
         os.replace(launcher, base / "bin" / "rafiboot3")
-    print("RafiBoot", v3.VERSION, "preview · rafiboot3", flush=True)
-    return v3.run(args) if args else 0
+    return v3
 
 
 if __name__ == "__main__":

@@ -19,6 +19,21 @@ class Maintenance(unittest.TestCase):
         home.start()
         self.addCleanup(home.stop)
 
+    def test_today_rejects_old_and_incomplete_runs(self):
+        import time
+        lines = []
+        self.assertEqual(maintenance.today(lines.append), 1)
+        def action(report):
+            report.checkpoint("verify", 1, "verified", int(time.time()) + 604800)
+            return 0
+        self.assertEqual(maintenance.run("renew", action, lines.append), 0)
+        self.assertEqual(maintenance.today(lines.append), 0)
+        self.assertIn("1 من 1", lines[-1])
+        with patch("siboot.maintenance.time.strftime", return_value="2099-01-01 "):
+            self.assertEqual(maintenance.today(lines.append), 1)
+        state.write_private(state.path("renew-start.txt"), "new run")
+        self.assertEqual(maintenance.today(lines.append), 1)
+
     def test_reports_are_redacted(self):
         def renew(say):
             say("example@test.org password=secret xcodeToken=abcdef")

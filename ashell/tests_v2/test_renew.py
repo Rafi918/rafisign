@@ -123,6 +123,8 @@ class Renew(unittest.TestCase):
         patch(session_mod, "route", lambda: None)
         patch(gsa.Account, "load", classmethod(lambda cls: self.account))
         patch(gsa, "resume", self._resume)
+        patch(gsa, "saved_route", lambda: (payload.ANISETTE_SERVER, anisette.ADVERTISED))
+        patch(app_mod, "saved_team", lambda: (TEAM, "Test Team", True))
         patch(gsa, "app_token", self._mint)
         patch(app_mod.App, "device", lambda a: self._device(a))
         patch(app_mod.App, "portal", lambda a, apple: self.fake)
@@ -135,11 +137,17 @@ class Renew(unittest.TestCase):
             profile_blob(RAFISIGN_BID, self.cert.der), profile_blob(GUEST_BID, self.cert.der),
             profile_blob(OTHER_BID, b"another certificate")])
         patch(services, "install_profile", lambda s, profile: self.installed_profiles.append(profile))
-        patch(handover, "place_seed", lambda *args: self.seeds.append(args))
+        def seed(*args, **kwargs):
+            self.preserved = kwargs.get("preserve_preferences", False)
+            self.seeds.append(args)
+        patch(handover, "place_seed", seed)
         install.save([install.Installed(bundle_id=RAFISIGN_BID, original_id=payload.BUNDLE_ID,
                                         name="RafiSign", team=TEAM, cert_serial="SERIAL")])
 
-    def _resume(self):
+    def _resume(self, **kwargs):
+        if kwargs:
+            self.assertEqual(kwargs["recovery_route"], gsa.saved_route())
+            kwargs["verify_team"](self.gs, self.account, False)
         self.resume_calls += 1
         return self.gs, self.account
 
@@ -205,6 +213,37 @@ class Renew(unittest.TestCase):
         self.assertEqual(journal["apps"]["1"]["status"], "verified")
         self.assertIn("2 من 2", url)
         self.assertNotIn("Guest", url)
+
+    def test_daily_stale_serial_no_ipa_and_missing_registered_id(self):
+        record = install.installed()[0]
+        record.cert_serial = "OLD"
+        install.save([record])
+        ids = self.fake.app_ids(TEAM)
+        self.fake.app_ids = lambda team: ids[1:]
+        added = []
+        self.fake.add_app_id = lambda team, bid, name: added.append(bid) or ids[0]
+        self.assertEqual(main_mod.main(["daily"]), 0)
+        self.assertEqual(added, [RAFISIGN_BID])
+        self.assertEqual(install.installed()[0].cert_serial, "SERIAL")
+        self.assertEqual(self.mint_calls, 0)
+        self.assertEqual(self.seeds[0][2].xcode_token, "TOKEN-OLD")
+        self.assertTrue(self.gs.route_locked)
+        self.assertTrue(self.preserved)
+        self.assertFalse(self.fake.persist)
+
+    def test_daily_conflicting_certificate_never_repairs_or_reinstalls(self):
+        old = services.profiles
+        self.patch(services, "profiles", lambda s: old(s) + [profile_blob(RAFISIGN_BID, b"foreign")])
+        self.fake.add_app_id = lambda *args: self.fail("unexpected repair")
+        self.assertEqual(main_mod.main(["daily"]), 1)
+        self.assertEqual(len(self.installed_profiles), 1)
+        self.assertEqual(install.installed()[0].expires, 0)
+
+    def test_daily_rejects_missing_certificate_without_replacement(self):
+        self.fake.own_certificate = lambda team: None
+        self.fake.certificate = lambda team: self.fail("no new certificates")
+        self.assertEqual(main_mod.main(["daily"]), 1)
+        self.assertFalse(self.installed_profiles)
 
     def test_daily_restores_only_an_exact_missing_id_and_registers_device_once(self):
         ids = self.fake.app_ids(TEAM)

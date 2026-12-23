@@ -69,3 +69,10 @@ python3 boot3.pyz
 For an explicit one-time recovery, use `python3 boot3.pyz recover` as the second
 line. Installation alone does not contact Apple. The package checks the inner
 archive against its included digest. Only download from a trusted GitHub URL.
+
+[إعداد التجديد التلقائي على الآيفون](DAILY-AR.md)
+
+In 3.0.8, daily and shortcut use the saved provider and existing signing
+certificate. They verify matching installed profiles before repairing a missing
+identifier. They leave embedded SideStore preferences unchanged, and use the
+current token for handover. Use `rafiboot3 today` for a local same-day summary.

@@ -114,6 +114,8 @@ def shortcut(action, outcome, say):
         message = "اكتمل التجديد" if code == 0 else "التجديد غير مكتمل، راجع rafiboot status"
         if outcome.get("total"):
             message += " · تأكدنا من %d من %d" % (outcome["verified"], outcome["total"])
+        if outcome.get("earliest"):
+            message += " · أقرب انتهاء مؤكد " + install.date(outcome["earliest"])
         if outcome.get("near_expiry"):
             message += " · تنبيه: باقي أقل من يومين على %d تطبيق" % outcome["near_expiry"]
         message += " · " + time.strftime("%Y-%m-%d %H:%M")
@@ -277,3 +279,38 @@ def _run_locked(command, action, say, renewal=None):
     if renewal:
         renewal.complete(code)
     return code
+
+
+def today(say):
+    """Local result for a second, independent Shortcuts notification."""
+    if state.read_text("renew-start.txt").strip():
+        say("تجديد غير مكتمل أو بعده يشتغل. افحص LocalDevVPN.")
+        return 1
+    stamp = state.read_text("last-renew.txt").partition("\n")[0]
+    journal = _journal(stamp)
+    if (not stamp.startswith(time.strftime("%Y-%m-%d ")) or not journal
+            or journal.get("phase") != "complete" or state.read_text("renew-start.txt").strip()):
+        say("ماكو نتيجة تجديد مؤكدة لليوم. افحص LocalDevVPN والتطبيقات.")
+        return 1
+    try:
+        items = [item for item in journal["apps"].values() if item["status"] != "skipped"]
+        expiries = [item["expires"] for item in items if item["status"] == "verified"
+                    and type(item.get("expires")) is int and item["expires"] > time.time()]
+    except (KeyError, TypeError, AttributeError):
+        say("ما كدرنا نقرأ نتيجة اليوم.")
+        return 1
+    ok = bool(items and journal.get("exit") == 0 and len(items) == len(expiries)
+              and len(items) == journal.get("total") == journal.get("verified"))
+    message = ("%s · %s · تأكدنا من %d من %d" %
+               ("اكتمل تجديد اليوم" if ok else "التجديد غير مكتمل", stamp[11:16], len(expiries), len(items)))
+    if expiries:
+        message += " · أقرب انتهاء مؤكد " + install.date(min(expiries))
+    if any(item["status"] == "near_expiry" for item in items) or (
+            expiries and min(expiries) <= time.time() + 172800):
+        message += " · تنبيه الصلاحية أقل من يومين"
+        ok = False
+    if journal.get("cleanup") in ("pending", "failed"):
+        message += " · افحص فصل LocalDevVPN"
+        ok = False
+    say(message)
+    return 0 if ok else 1

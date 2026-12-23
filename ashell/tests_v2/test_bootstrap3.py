@@ -1,3 +1,4 @@
+import fcntl
 import hashlib
 import os
 from pathlib import Path
@@ -35,7 +36,19 @@ class Bootstrap(unittest.TestCase):
                     dst.writestr(name, b"short" if name == "engine.zip" else src.read(name))
             self.assertNotEqual(invoke(broken).returncode, 0)
             self.assertEqual(launcher.read_text(), "previous")
+            state = docs / ".siboot"
+            state.mkdir()
+            protected = ["account.plist", "anisette-server", "anisette-choice", "team",
+                         "signing-key.der", "installed.json", "anisette-test.plist", "pairing.plist"]
+            for name in protected:
+                (state / name).write_bytes(b"fixture")
+            with (state / "maintenance.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                self.assertNotEqual(invoke(BUNDLE).returncode, 0)
+                self.assertEqual(launcher.read_text(), "previous")
             result = invoke(BUNDLE)
+            for name in protected:
+                self.assertEqual((state / name).read_bytes(), b"fixture")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("recover", invoke(launcher, "help").stdout)
             self.assertFalse((docs / "RafiBoot-recovery.txt").exists())

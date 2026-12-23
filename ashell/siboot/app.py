@@ -1494,7 +1494,7 @@ class App:
             self.i["apps"] = listed
         return ""
 
-    def refresh(self, only=None, report=None, shared_for_run=None):
+    def refresh(self, only=None, report=None, shared_for_run=None, profile_refresh=None):
         """Refreshes apps siboot installed: a new profile when it's signed with
         the certificate siboot signs with, else signed and installed again
         from the IPA it was installed from. `report(name, bundle_id, ok,
@@ -1508,7 +1508,7 @@ class App:
             raise Failure("siboot didn't install this app, so it has no IPA to sign it again from.")
         session = self.device_for_tool()
         try:
-            on_device = {_text(a, "CFBundleIdentifier") for a in services.installed_apps(session)}
+            on_device = {_text(a, "CFBundleIdentifier"): a for a in services.installed_apps(session)}
         except Exception as error:
             raise Failure("تعذر قراءة قائمة التطبيقات. سجلات التثبيت محفوظة، جرّب بعد ما يتصل LocalDevVPN.") from error
         gone = [entry for entry in entries if entry.bundle_id not in on_device]
@@ -1534,7 +1534,10 @@ class App:
                 if entry.team and entry.team != team.id:
                     raise Failure("التطبيق مرتبط بفريق توقيع ثاني.")
                 try:
-                    expires = install.refresh_profile(ctx, session, sh, entry)
+                    if profile_refresh:
+                        expires = profile_refresh(ctx, session, sh, entry, on_device[entry.bundle_id])
+                    else:
+                        expires = install.refresh_profile(ctx, session, sh, entry)
                 except install.RefreshNeedsSigning as why:
                     log("refresh: %s needs signing again: %s" % (entry.name, why))
                     if not os.path.isfile(entry.ipa):
@@ -1548,7 +1551,8 @@ class App:
                     expires = prepared.expires
                 entry.expires = expires
                 done.append(entry.name)
-                install.remember(entry)
+                if not profile_refresh:  # CLI commits after on-device profile readback.
+                    install.remember(entry)
                 if report is not None:
                     report(entry.name, entry.bundle_id, True, expires)
             except Cancelled:

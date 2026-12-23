@@ -40,6 +40,7 @@ ask is declined and reported instead. And a-Shell must be in front
 while it runs, as with everything: iOS stops it in the background.
 """
 
+import os
 import shlex
 import time
 
@@ -91,6 +92,7 @@ class RenewApp(app_mod.App):
 
     def __init__(self):
         super().__init__()
+        self.automated = False
         self._apple_error = None
         self.minted = False     # resume minted a fresh token this run
 
@@ -104,6 +106,30 @@ class RenewApp(app_mod.App):
     def progress(self, text, pct):
         log("renew: %s %d%%" % (text, pct))
 
+    def portal(self, apple):
+        service = super().portal(apple)
+        if self.automated:
+            # A later 1100 or failed service call cannot clear the on-disk token.
+            service.persist = False
+        return service
+
+    def _daily_session(self, saved):
+        route, team = gsa.saved_route(), app_mod.saved_team()
+        if not route or not team:
+            raise app_mod.Cancelled()
+
+        def verify(gs, account, minted):
+            if account.adsid != saved.adsid or app_mod.saved_team() != team:
+                raise gsa.Cancelled()
+            if minted:
+                teams = portal.Portal(gs, account, persist=False, allow_refresh=False).teams()
+                if not any(t.id == team[0] for t in teams):
+                    raise gsa.Cancelled()
+
+        pair = gsa.resume(recovery_route=route, verify_team=verify)
+        pair[0].route_locked = True
+        return pair
+
     def apple(self):
         with self.apple_lock:
             if self.apple_pair is not None:
@@ -115,7 +141,10 @@ class RenewApp(app_mod.App):
                 self._apple_error = _Dead()
                 raise self._apple_error
             try:
-                pair = gsa.resume()
+                pair = self._daily_session(saved) if self.automated else gsa.resume()
+            except (gsa.Cancelled, app_mod.Cancelled):
+                self._apple_error = app_mod.Cancelled()
+                raise self._apple_error
             except Exception as e:
                 log("renew: the saved sign-in didn't resume (%s)" % e)
                 if isinstance(e, gsa.ActionUnavailable):
@@ -159,12 +188,37 @@ def _same_certificate(entry, profiles, team, sh):
     return False
 
 
+def _matching_profile(live, profiles, team, sh):
+    bid = _text(live, "CFBundleIdentifier")
+    wanted = team.id + "." + bid
+    matches = [p for p in profiles if _text(p.get("Entitlements"), "application-identifier") == wanted]
+    return bool(bid and "*" not in bid and live.get("ProfileValidated") is True
+                and live.get("SignerIdentity") != "Apple iPhone OS Application Signing"
+                and matches and all(_same_certificate(live, [p], team, sh)
+                                    and p.get("DeveloperCertificates") == [sh.cert.der]
+                                    for p in matches))
+
+
 def _profiles(session):
     for blob in services.profiles(session):
         try:
             yield bundle.profile_plist(blob)
         except bundle.BundleError:
             log("renew: skipped unreadable profile")
+
+
+def _ensure_id(ctx, sh, team, bid, name):
+    """Only after matching the device profile, app entitlement, team and certificate."""
+    if any(a.identifier == bid for a in sh.app_ids):
+        return
+    if not bid or "*" in bid:
+        raise install.InstallError("معرّف التطبيق غير محدد")
+    if team.free and len(sh.app_ids) >= portal.FREE_APP_IDS:
+        raise install.InstallError("وصلت حد معرّفات Apple الأسبوعي")
+    restored = ctx.portal.add_app_id(team.id, bid, name)
+    if restored.identifier != bid:
+        raise install.InstallError("المعرّف المستلم مختلف، توقفنا")
+    sh.app_ids.append(restored)
 
 
 def _unregistered(session, ctx, sh, team, registered, report, repair_missing=False, observed=None):
@@ -196,17 +250,15 @@ def _unregistered(session, ctx, sh, team, registered, report, repair_missing=Fal
         if not _same_certificate(entry, profiles, team, sh):
             report(name, bid, None, "another-certificate")
             continue
+        if repair_missing and not _matching_profile(entry, profiles, team, sh):
+            report(name, bid, False, "تعذّر تأكيد شهادة واحدة للتطبيق")
+            continue
         synthetic = install.Installed(bundle_id=bid, name=name, team=team.id, cert_serial=sh.cert.serial)
         try:
             # Explicit daily mode only. The exact ID, team and certificate
             # have been checked against a profile from this phone above.
-            if (repair_missing and "*" not in bid and not any(a.identifier == bid for a in sh.app_ids)):
-                if team.free and len(sh.app_ids) >= portal.FREE_APP_IDS:
-                    raise install.InstallError("وصلت حد معرّفات Apple الأسبوعي")
-                restored = ctx.portal.add_app_id(team.id, bid, name)
-                if restored.identifier != bid:
-                    raise install.InstallError("المعرّف المستلم مختلف، توقفنا")
-                sh.app_ids.append(restored)
+            if repair_missing:
+                _ensure_id(ctx, sh, team, bid, name)
             report(name, bid, True, install.refresh_profile(ctx, session, sh, synthetic))
         except install.RefreshNeedsSigning as error:
             report(name, bid, False, "%s. جرّب rafiboot repair-id %s" % (error, shlex.quote(name)))
@@ -215,7 +267,7 @@ def _unregistered(session, ctx, sh, team, registered, report, repair_missing=Fal
     return True
 
 
-def _seed(app, session, apple, team, sh, results, say):
+def _seed(app, session, apple, team, sh, results, say, *, automated=False):
     """Plants a fresh sign-in seed in RafiSign again, when RafiSign
     itself renewed this run (so the certificate in the seed is the
     one it is signed with). The token is minted for the occasion
@@ -224,6 +276,9 @@ def _seed(app, session, apple, team, sh, results, say):
     host_ids = (payload.BUNDLE_ID, install.new_identifier(payload.BUNDLE_ID, team.id))
     rafisign = next((bid for _name, bid, ok, _detail in results
                      if ok is True and bid in host_ids), None)
+    if automated and rafisign is None:
+        say(SEED_SKIPPED_LINE)
+        return False
     if rafisign is None:
         # With no successful installation this run, require proof
         # that the installed host uses our team and certificate.
@@ -241,7 +296,7 @@ def _seed(app, session, apple, team, sh, results, say):
         return False
     gs, account = apple
     try:
-        if not app.minted:
+        if not app.minted and not automated:
             try:
                 gsa.app_token(gs, account)
             except Exception as e:
@@ -259,14 +314,18 @@ def _seed(app, session, apple, team, sh, results, say):
                     account.save()
                 except OSError:
                     pass
-        if not account.token_fresh():
+        if not account.xcode_token or not account.token_fresh():
             say("تنبيه: التوكن منتهي — ما زرعنا بذرة دخول")
             return False
         with gs.anisette_lock:
             server = gs.anisette.server
         with app.lock:
             udid = app.i["device"]["udid"]
-        handover.place_seed(session, rafisign, account, team, sh.cert, udid, server)
+        args = (session, rafisign, account, team, sh.cert, udid, server)
+        if automated:
+            handover.place_seed(*args, preserve_preferences=True)
+        else:
+            handover.place_seed(*args)
     except Exception as e:
         log("renew: the fresh seed wasn't planted (%s)" % e)
         say(SEED_WARNING_LINE)
@@ -358,14 +417,39 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
         return 1
 
     app = RenewApp()
+    app.automated = repair_missing
     results = []
     shared_state = None
 
     def shared_for_run(ctx):
         nonlocal shared_state
         if shared_state is None:
-            shared_state = install.shared(ctx)
+            if repair_missing:
+                cert = ctx.portal.own_certificate(ctx.team.id)
+                if cert is None:
+                    raise install.InstallError("ما لقينا شهادة التوقيع الحالية. ما غيّرنا أي شهادة.")
+                ctx.portal.ensure_device(ctx.team.id, ctx.udid, ctx.device_name)
+                shared_state = install.Shared(cert, ctx.portal.app_ids(ctx.team.id))
+            else:
+                shared_state = install.shared(ctx)
         return shared_state
+
+    def registered_profile(ctx, device, sh, entry, live):
+        # A stale registry serial or missing IPA cannot establish who signed
+        # the installed app. In daily mode require live evidence for every app.
+        bid = entry.bundle_id
+        if not repair_missing and entry.cert_serial == sh.cert.serial:
+            return install.refresh_profile(ctx, device, sh, entry)
+        if not repair_missing and entry.ipa:
+            if os.path.isfile(entry.ipa):
+                raise install.RefreshNeedsSigning("certificate changed")
+        if not _matching_profile(live, _profiles(device), ctx.team, sh):
+            raise install.InstallError("ما تأكدنا من تطابق شهادة التطبيق على الآيفون. ما أعدنا تثبيته.")
+        if repair_missing:
+            _ensure_id(ctx, sh, ctx.team, bid, entry.name)
+        candidate = install.Installed(bundle_id=bid, name=entry.name, team=ctx.team.id,
+                                      cert_serial=sh.cert.serial)
+        return install.refresh_profile(ctx, device, sh, candidate)
 
     def report(name, bundle_id, ok, detail):
         results.append((name, bundle_id, ok, detail))
@@ -387,6 +471,8 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
         failed = [r for r in results if r[2] is False]
         if outcome is not None:
             outcome.update(verified=len(done), total=len(done) + len(failed))
+            if done:
+                outcome["earliest"] = min(item[3] for item in done)
         if not done and not failed:
             say(NOTHING_LINE)
             return 1
@@ -413,7 +499,7 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
         entries = install.installed()
         if entries and not sync_only:
             try:
-                app.refresh(report=report, shared_for_run=shared_for_run)
+                app.refresh(report=report, shared_for_run=shared_for_run, profile_refresh=registered_profile)
             except _Network:
                 say("تعذّر الاتصال لاستعادة جلسة Apple. شغّل rafiboot doctor وجرّب شبكة ثانية قبل إعادة الدخول.")
                 return 1
@@ -508,11 +594,14 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
                     checkpoint("verify", index + 1, "unverified")
                     say("✗ ما تأكدنا من صلاحية %s على الآيفون" % name)
                     results[index] = (name, bid, False, "unverified")
-                    for entry in install.installed():
-                        if entry.bundle_id == bid and entry.expires == expiry:
-                            entry.expires = 0
-                            install.remember(entry)
                 else:
+                    if any(e.bundle_id == bid for e in entries):
+                        for entry in install.installed():
+                            if entry.bundle_id == bid:
+                                entry.expires = expiry
+                                entry.cert_serial = sh.cert.serial
+                                install.remember(entry)
+                                break
                     if expiry - time.time() >= 2 * 86400:
                         checkpoint("verify", index + 1, "verified", expiry)
                         say("✓ تجدد %s — صالح لين %s" % (name, install.date(expiry)))
@@ -524,7 +613,7 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
             outcome["near_expiry"] = sum(ok is False and detail == "near expiry"
                                          for _, _, ok, detail in results)
         checkpoint("handover")
-        seeded = _seed(app, session, apple, team, sh, results, say)
+        seeded = _seed(app, session, apple, team, sh, results, say, automated=repair_missing)
         if outcome is not None:
             outcome["seeded"] = bool(seeded)
         if not seeded:

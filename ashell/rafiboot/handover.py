@@ -88,7 +88,7 @@ def _assert_phase8(prefs):
     prefs["activePairingProtocol"] = "rppairing"
 
 
-def place_seed(session, bundle_id, account, team, cert, udid, server):
+def place_seed(session, bundle_id, account, team, cert, udid, server, *, preserve_preferences=False):
     """Writes the seed into the just-installed app's container and
     re-asserts the anisette preferences. Raises on failure: the seed
     is the sign-in, and a silent miss would surface as a second
@@ -100,6 +100,8 @@ def place_seed(session, bundle_id, account, team, cert, udid, server):
             raise services.ServiceError("RafiSign's Documents can't be reached")
         handoff.write_checked(afc, path, seed_json(account, team, cert, udid, server).encode())
         log("handover: the sign-in seed is in place (%s)" % path)
+        if preserve_preferences:
+            return
         prefs = handoff.vended(
             "Documents/SideStore/Library/Preferences/com.SideStore.SideStore.plist", whole)
         if prefs:
