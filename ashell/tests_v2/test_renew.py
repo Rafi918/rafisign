@@ -278,6 +278,41 @@ class Renew(unittest.TestCase):
         self.assertTrue(self.preserved)
         self.assertFalse(self.fake.persist)
 
+    def test_daily_multicert_profiles_and_expired_history(self):
+        # Both registered RafiSign and the unregistered guest have the
+        # current cert alongside a second cert and a stale older profile.
+        record = install.installed()[0]
+        record.cert_serial = "OLD"
+        install.save([record])
+        profiles = []
+        for bid in (RAFISIGN_BID, GUEST_BID):
+            p = renew_mod.bundle.profile_plist(profile_blob(bid, self.cert.der))
+            p["DeveloperCertificates"].insert(0, b"second")
+            profiles.append(plistlib.dumps(p))
+            p.update(ExpirationDate=datetime.datetime(2020, 1, 1), DeveloperCertificates=[b"old"])
+            profiles.append(plistlib.dumps(p))
+        self.patch(services, "profiles", lambda s: profiles + self.installed_profiles)
+        self.assertEqual(main_mod.main(["daily"]), 0)
+        self.assertEqual(len(self.installed_profiles), 2)
+        self.assertEqual(len(self.seeds), 1)
+        self.assertEqual(self.mint_calls, 0)
+
+    def test_daily_expired_match_does_not_override_active_foreign_profile(self):
+        old = renew_mod.bundle.profile_plist(profile_blob(RAFISIGN_BID, self.cert.der))
+        old["ExpirationDate"] = datetime.datetime(2020, 1, 1)
+        self.patch(services, "profiles", lambda s: [
+            plistlib.dumps(old), profile_blob(RAFISIGN_BID, b"foreign")])
+        self.assertEqual(main_mod.main(["daily"]), 1)
+        self.assertFalse(self.installed_profiles)
+        self.assertFalse(self.seeds)
+
+    def test_daily_wrong_team_in_profile_is_blocked(self):
+        p = renew_mod.bundle.profile_plist(profile_blob(RAFISIGN_BID, self.cert.der))
+        p["TeamIdentifier"] = ["DIFFERENT"]
+        self.patch(services, "profiles", lambda s: [plistlib.dumps(p)])
+        self.assertEqual(main_mod.main(["daily"]), 1)
+        self.assertFalse(self.installed_profiles)
+
     def test_daily_conflicting_certificate_never_repairs_or_reinstalls(self):
         old = services.profiles
         self.patch(services, "profiles", lambda s: old(s) + [profile_blob(RAFISIGN_BID, b"foreign")])

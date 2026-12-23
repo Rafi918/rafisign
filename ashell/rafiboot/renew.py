@@ -204,15 +204,43 @@ def _same_certificate(entry, profiles, team, sh):
     return False
 
 
-def _matching_profile(live, profiles, team, sh):
+def _profile_problem(live, profiles, team, sh):
+    """Profile-only refresh eligibility. A profile lists allowed certs,
+    not necessarily a singleton or the actual signer of the executable.
+    Never break a tie between conflicting current profiles by list order.
+    """
     bid = _text(live, "CFBundleIdentifier")
     wanted = team.id + "." + bid
+    if (not bid or "*" in bid or live.get("ProfileValidated") is not True
+            or live.get("SignerIdentity") == "Apple iPhone OS Application Signing"
+            or _text(live.get("Entitlements"), "application-identifier") != wanted):
+        return "توقيع التطبيق على الآيفون أو فريقه ما يطابق الحساب."
     matches = [p for p in profiles if _text(p.get("Entitlements"), "application-identifier") == wanted]
-    return bool(bid and "*" not in bid and live.get("ProfileValidated") is True
-                and live.get("SignerIdentity") != "Apple iPhone OS Application Signing"
-                and matches and all(_same_certificate(live, [p], team, sh)
-                                    and p.get("DeveloperCertificates") == [sh.cert.der]
-                                    for p in matches))
+    if not matches:
+        return "ما لقينا ملف توقيع لنفس معرّف التطبيق والفريق على الآيفون."
+    now = time.time()
+    current = []
+    for p in matches:
+        expiry = install._unix(p.get("ExpirationDate"))
+        if not expiry:
+            return "تعذّر قراءة تاريخ انتهاء أحد ملفات التوقيع."
+        if expiry > now:
+            current.append(p)
+    # When all have expired, only unanimous matching history can be used.
+    candidates = current or matches
+    compatible = 0
+    for p in candidates:
+        certs = p.get("DeveloperCertificates")
+        if (not isinstance(certs, list) or not certs
+                or not all(isinstance(c, bytes) and c for c in certs)):
+            return "قائمة شهادات ملف التوقيع ناقصة."
+        if _same_certificate(live, [p], team, sh):
+            compatible += 1
+    if compatible != len(candidates):
+        kind = "سارية" if current else "منتهية"
+        return "ملفات توقيع %s متطابقة مع الفريق والشهادة %d من %d. ما غيّرنا التطبيق." % (
+            kind, compatible, len(candidates))
+    return None
 
 
 def _profiles(session):
@@ -237,7 +265,7 @@ def _ensure_id(ctx, sh, team, bid, name):
     sh.app_ids.append(restored)
 
 
-def _unregistered(session, ctx, sh, team, registered, report, repair_missing=False, observed=None):
+def _unregistered(session, ctx, sh, team, registered, report, repair_missing=False):
     """Renews the sideloaded apps the registry doesn't know, when a
     profile proves they carry this certificate (see _same_certificate):
     the quick refresh only, no re-signing without an IPA. False when
@@ -258,17 +286,17 @@ def _unregistered(session, ctx, sh, team, registered, report, repair_missing=Fal
         if _text(entry, "SignerIdentity") == "Apple iPhone OS Application Signing":
             continue
         bid = _text(entry, "CFBundleIdentifier")
-        if observed is not None and bid:
-            observed[bid] = entry
         if not bid or bid in registered:
             continue
         name = app_mod.display_name(entry)
         if not _same_certificate(entry, profiles, team, sh):
             report(name, bid, None, "another-certificate")
             continue
-        if repair_missing and not _matching_profile(entry, profiles, team, sh):
-            report(name, bid, False, "تعذّر تأكيد شهادة واحدة للتطبيق")
-            continue
+        if repair_missing:
+            problem = _profile_problem(entry, profiles, team, sh)
+            if problem:
+                report(name, bid, False, problem)
+                continue
         synthetic = install.Installed(bundle_id=bid, name=name, team=team.id, cert_serial=sh.cert.serial)
         try:
             # Explicit daily mode only. The exact ID, team and certificate
@@ -459,8 +487,9 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
         if not repair_missing and entry.ipa:
             if os.path.isfile(entry.ipa):
                 raise install.RefreshNeedsSigning("certificate changed")
-        if not _matching_profile(live, _profiles(device), ctx.team, sh):
-            raise install.InstallError("ما تأكدنا من تطابق شهادة التطبيق على الآيفون. ما أعدنا تثبيته.")
+        problem = _profile_problem(live, _profiles(device), ctx.team, sh)
+        if problem:
+            raise install.InstallError(problem)
         if repair_missing:
             _ensure_id(ctx, sh, ctx.team, bid, entry.name)
         candidate = install.Installed(bundle_id=bid, name=entry.name, team=ctx.team.id,
@@ -590,25 +619,34 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
             return 0 if _seed(app, session, apple, team, sh, [], say) else 1
         phase = "scan"
         checkpoint(phase)
-        observed = {}
         scanned = _unregistered(session, ctx, sh, team, {e.bundle_id for e in entries},
-                                report, repair_missing, observed)
+                                report, repair_missing)
         if not scanned:
             say(SCAN_WARNING_LINE)
         checkpoint("verify")
         if any(item[2] is True for item in results):
             try:
                 profiles = list(_profiles(session))
+                # The unregistered scan captured apps before installing their
+                # profiles. Read the phone again to verify after installation.
+                observed = {_text(a, "CFBundleIdentifier"): a for a in services.installed_apps(session)
+                            if a.get("ProfileValidated") is True
+                            and a.get("SignerIdentity") != "Apple iPhone OS Application Signing"}
             except Exception:
                 profiles = []
+                observed = {}
             for index, (name, bid, ok, expiry) in enumerate(results):
                 if ok is not True:
                     continue
-                if not any(_same_certificate(observed.get(bid, {}), [p], team, sh)
-                           and install._unix(p.get("ExpirationDate")) == expiry
-                           and expiry > time.time() for p in profiles):
+                live = observed.get(bid, {})
+                problem = _profile_problem(live, profiles, team, sh) if repair_missing else None
+                if problem or not any(_same_certificate(live, [p], team, sh)
+                                      and install._unix(p.get("ExpirationDate")) == expiry
+                                      and expiry > time.time() for p in profiles):
                     checkpoint("verify", index + 1, "unverified")
                     say("✗ ما تأكدنا من صلاحية %s على الآيفون" % name)
+                    if problem:
+                        say(problem)
                     results[index] = (name, bid, False, "unverified")
                 else:
                     if any(e.bundle_id == bid for e in entries):
