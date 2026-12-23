@@ -61,6 +61,17 @@ def build():
     return hashlib.sha256(data).hexdigest(), len(data)
 
 
+def bundle(sha):
+    """Python zipapp with no shell utilities or second download on the phone."""
+    path = os.path.join(HERE, "bin", "boot3.pyz")
+    with open(os.path.join(HERE, "bootstrap3.py"), "rb") as src, open(OUT, "rb") as engine:
+        with zipfile.ZipFile(path + ".tmp", "w") as z:
+            z.writestr(zipfile.ZipInfo("__main__.py", DATE), src.read())
+            z.writestr(zipfile.ZipInfo("engine.zip", DATE), engine.read())
+            z.writestr(zipfile.ZipInfo("sha256", DATE), sha.encode("ascii"))
+    os.replace(path + ".tmp", path)
+
+
 def stamp(sha, v):
     with open(INSTALL, encoding="utf-8") as f:
         text = f.read()
@@ -86,6 +97,7 @@ if __name__ == "__main__":
     sha, size = build()
     v = version()
     stamp(sha, v)
+    bundle(sha)
     preview = os.path.join(HERE, "install3.sh")
     with open(preview, encoding="utf-8") as f:
         script, found = re.subn(r"^SHA256=\S+$", "SHA256=" + sha, f.read(), flags=re.M)

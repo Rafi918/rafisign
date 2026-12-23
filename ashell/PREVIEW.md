@@ -55,3 +55,17 @@ Documents/RafiBoot-recovery.txt. A failed verification leaves the saved account
 in place. Anisette -45061 triggers at most one reprovision per header request
 using the existing provider-specific keychain identifier. This does not guarantee
 the provider will accept the old identifier or Apple will accept the session.
+
+### Python-only installation for a-Shell
+
+If WebAssembly is unavailable, download the self-contained Python zipapp.
+Run each line separately. The package includes the same engine as install3.sh.
+
+```sh
+curl -fSL https://raw.githubusercontent.com/Rafi918/rafisign/rafiboot-v3/ashell/bin/boot3.pyz -o boot3.pyz
+python3 boot3.pyz
+```
+
+For an explicit one-time recovery, use `python3 boot3.pyz recover` as the second
+line. Installation alone does not contact Apple. The package checks the inner
+archive against its included digest. Only download from a trusted GitHub URL.
