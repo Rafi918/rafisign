@@ -97,7 +97,7 @@ class Renew(unittest.TestCase):
         self.saved = {}
 
         def patch(owner, name, value):
-            self.saved[(owner, name)] = getattr(owner, name)
+            self.saved.setdefault((owner, name), vars(owner).get(name, getattr(owner, name)))
             setattr(owner, name, value)
         self.patch = patch
 
@@ -147,7 +147,7 @@ class Renew(unittest.TestCase):
     def _resume(self, **kwargs):
         if kwargs:
             self.assertEqual(kwargs["recovery_route"], gsa.saved_route())
-            kwargs["verify_team"](self.gs, self.account, False)
+            kwargs["verify_team"](self.gs, self.account)
         self.resume_calls += 1
         return self.gs, self.account
 
@@ -213,6 +213,53 @@ class Renew(unittest.TestCase):
         self.assertEqual(journal["apps"]["1"]["status"], "verified")
         self.assertIn("2 من 2", url)
         self.assertNotIn("Guest", url)
+
+    def test_daily_and_shortcut_real_resume_fresh_token(self):
+        from unittest.mock import patch
+        server = "https://mac-ani.jkcoxson.com"
+        info = {"client_info": "fixture", "user_agent": "fixture"}
+        identity = anisette.Anisette(server, info)
+        identity.adi_pb = b"fixture"
+        identity._save()
+        with patch.object(gsa, "resume", self.saved[gsa, "resume"]), \
+             patch.object(gsa, "saved_route", return_value=(server, anisette.ADVERTISED)), \
+             patch.object(anisette, "chosen", return_value=server), \
+             patch.object(anisette, "advertised", return_value=info), \
+             patch.object(self.account, "save") as save, \
+             patch.object(main_mod.ashell, "_run", return_value=0) as cleanup:
+            for command in ("daily", "shortcut"):
+                self.assertEqual(main_mod.main([command]), 0)
+            self.assertEqual(len(self.installed_profiles), 4)
+            self.assertEqual(self.mint_calls, 0)
+            save.assert_not_called()
+            cleanup.assert_called_once()
+
+    def test_daily_replacement_requires_saved_team_before_commit(self):
+        from unittest.mock import patch, Mock
+        replacement = types.SimpleNamespace(**vars(self.account))
+        replacement.xcode_token = "replacement"
+        replacement.save = Mock()
+        gs = Mock()
+        app = renew_mod.RenewApp()
+        with patch.object(gsa, "resume", self.saved[gsa, "resume"]), \
+             patch.object(gsa, "_resume_saved", return_value=(gs, replacement, True)), \
+             patch.object(gsa, "_save_route"), patch.object(portal, "Portal") as service:
+            service.return_value.teams.return_value = []
+            with self.assertRaises(gsa.Cancelled):
+                app._daily_session(self.account)
+            replacement.save.assert_not_called()
+            service.return_value.teams.return_value = [self.team]
+            app._daily_session(self.account)
+            replacement.save.assert_called_once()
+            self.assertEqual(service.return_value.teams.call_count, 2)
+
+    def test_daily_internal_exception_never_requests_login(self):
+        from unittest.mock import patch
+        with patch.object(gsa, "resume", side_effect=TypeError("private@example.invalid")):
+            self.assertEqual(renew_mod.renew(self.say, self.style, "", repair_missing=True), 1)
+        self.assertNotIn(renew_mod.DEAD_LINE, self.lines)
+        self.assertNotIn("private", str(self.lines))
+        self.assertFalse(self.installed_profiles)
 
     def test_daily_stale_serial_no_ipa_and_missing_registered_id(self):
         record = install.installed()[0]

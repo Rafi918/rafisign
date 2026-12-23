@@ -78,6 +78,13 @@ class _Network(_Dead):
     """A transport failure does not prove the account expired."""
 
 
+class _SessionCheckFailed(Exception):
+    """An unexpected local failure says nothing about credential validity."""
+
+    def __str__(self):
+        return "تعذّر فحص الجلسة داخل RafiBoot. لا تسجّل خروج. " + self.args[0]
+
+
 class _Throttled(Exception):
     """Apple is limiting sign-ins (429): stop at once, wait, no retry."""
 
@@ -118,10 +125,15 @@ class RenewApp(app_mod.App):
         if not route or not team:
             raise app_mod.Cancelled()
 
-        def verify(gs, account, minted):
+        # resume passes only the session and account. Compare against the
+        # original snapshot so a replacement must pass listTeams before save.
+        original = saved.xcode_token, saved.xcode_expiry_ms
+        fresh = bool(saved.xcode_token and saved.token_fresh())
+
+        def verify(gs, account):
             if account.adsid != saved.adsid or app_mod.saved_team() != team:
                 raise gsa.Cancelled()
-            if minted:
+            if not fresh or (account.xcode_token, account.xcode_expiry_ms) != original:
                 teams = portal.Portal(gs, account, persist=False, allow_refresh=False).teams()
                 if not any(t.id == team[0] for t in teams):
                     raise gsa.Cancelled()
@@ -146,7 +158,11 @@ class RenewApp(app_mod.App):
                 self._apple_error = app_mod.Cancelled()
                 raise self._apple_error
             except Exception as e:
-                log("renew: the saved sign-in didn't resume (%s)" % e)
+                log("renew: the saved sign-in didn't resume (%s)" % type(e).__name__)
+                if not isinstance(e, (gsa.LoginError, portal.SignInRequired)) and not gsa._is_transport_error(e):
+                    if not isinstance(e, RuntimeError) or self.automated:
+                        self._apple_error = _SessionCheckFailed(type(e).__name__)
+                        raise self._apple_error from e
                 if isinstance(e, gsa.ActionUnavailable):
                     self._apple_error = e
                     raise
@@ -506,7 +522,7 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
             except (_Dead, portal.SignInRequired):
                 say(DEAD_LINE)
                 return 1
-            except gsa.ActionUnavailable as error:
+            except (gsa.ActionUnavailable, _SessionCheckFailed) as error:
                 say(str(error))
                 return 1
             except _Throttled:
@@ -548,7 +564,7 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
         except (_Dead, portal.SignInRequired):
             say(DEAD_LINE)
             return 1
-        except gsa.ActionUnavailable as error:
+        except (gsa.ActionUnavailable, _SessionCheckFailed) as error:
             say(str(error))
             return 1
         except _Throttled:
