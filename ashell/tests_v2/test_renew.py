@@ -214,6 +214,48 @@ class Renew(unittest.TestCase):
         self.assertIn("2 من 2", url)
         self.assertNotIn("Guest", url)
 
+    def test_smart_current_uses_phone_without_portal_writes(self):
+        self.fake.ensure_device = self.fake.app_ids = lambda *args: self.fail("not due")
+        outcome = {}
+        self.assertEqual(renew_mod.renew(self.say, self.style, "", outcome, smart=True), 0, self.lines)
+        self.assertEqual(outcome["current"], 2)
+        self.assertEqual(outcome["skipped"], 1)
+        self.assertEqual([a["status"] for a in outcome["apps"]], ["current", "current"])
+        self.assertTrue(all(a["expires"] > 0 for a in outcome["apps"]))
+        self.assertFalse(self.installed_profiles)
+        self.assertFalse(self.seeds)
+        self.assertNotIn("Other", str(self.lines))
+
+    def test_smart_due_guest_repairs_exact_id_only(self):
+        ids = self.fake.app_ids(TEAM)
+        self.fake.app_ids = lambda team: []
+        added = []
+        self.fake.add_app_id = lambda team, bid, name: added.append(bid) or ids[1]
+        guest = renew_mod.bundle.profile_plist(profile_blob(GUEST_BID, self.cert.der))
+        guest["ExpirationDate"] = datetime.datetime.now(datetime.timezone.utc).replace(
+            tzinfo=None) + datetime.timedelta(days=5)
+        self.patch(services, "profiles", lambda s: [
+            profile_blob(RAFISIGN_BID, self.cert.der), plistlib.dumps(guest)] + self.installed_profiles)
+        outcome = {}
+        self.assertEqual(renew_mod.renew(self.say, self.style, "", outcome, smart=True), 0, self.lines)
+        self.assertEqual(added, [GUEST_BID])
+        self.assertEqual(len(self.installed_profiles), 1)
+        self.assertEqual([a["status"] for a in outcome["apps"]], ["current", "verified"])
+
+    def test_smart_ignores_stale_registry_and_requires_readback(self):
+        record = install.installed()[0]
+        record.expires = 4102444800
+        install.save([record])
+        host = renew_mod.bundle.profile_plist(profile_blob(RAFISIGN_BID, self.cert.der))
+        host["ExpirationDate"] = datetime.datetime(2020, 1, 1)
+        self.patch(services, "profiles", lambda s: [
+            plistlib.dumps(host), profile_blob(GUEST_BID, self.cert.der)])
+        outcome = {}
+        self.assertEqual(renew_mod.renew(self.say, self.style, "", outcome, smart=True), 1, self.lines)
+        self.assertEqual(len(self.installed_profiles), 1)
+        self.assertEqual([a["status"] for a in outcome["apps"]], ["failed", "current"])
+        self.assertEqual(outcome["apps"][0]["expires"], 0)
+
     def test_daily_and_shortcut_real_resume_fresh_token(self):
         from unittest.mock import patch
         server = "https://mac-ani.jkcoxson.com"
@@ -229,7 +271,7 @@ class Renew(unittest.TestCase):
              patch.object(main_mod.ashell, "_run", return_value=0) as cleanup:
             for command in ("daily", "shortcut"):
                 self.assertEqual(main_mod.main([command]), 0)
-            self.assertEqual(len(self.installed_profiles), 4)
+            self.assertEqual(len(self.installed_profiles), 2)  # daily forces both, shortcut checks only
             self.assertEqual(self.mint_calls, 0)
             save.assert_not_called()
             cleanup.assert_called_once()
@@ -536,7 +578,7 @@ class Dispatch(unittest.TestCase):
         try:
             patch(main_mod, "say", lines.append)
             patch(main_mod.Running, "load", classmethod(lambda cls: None))
-            patch(renew_mod, "renew", lambda say, style, red, sync_only: 7 if not sync_only else 8)
+            patch(renew_mod, "renew", lambda say, style, red, sync_only, outcome: 7 if not sync_only else 8)
             self.assertEqual(main_mod.main(["renew"]), 7)
             self.assertEqual(main_mod.main(["sync"]), 8)
             self.assertEqual(main_mod.main(["--help"]), 0)

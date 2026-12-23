@@ -265,7 +265,7 @@ def _ensure_id(ctx, sh, team, bid, name):
     sh.app_ids.append(restored)
 
 
-def _unregistered(session, ctx, sh, team, registered, report, repair_missing=False):
+def _unregistered(session, ctx, sh, team, registered, report, repair_missing=False, prepare=None):
     """Renews the sideloaded apps the registry doesn't know, when a
     profile proves they carry this certificate (see _same_certificate):
     the quick refresh only, no re-signing without an IPA. False when
@@ -301,7 +301,12 @@ def _unregistered(session, ctx, sh, team, registered, report, repair_missing=Fal
         try:
             # Explicit daily mode only. The exact ID, team and certificate
             # have been checked against a profile from this phone above.
-            if repair_missing:
+            if prepare:
+                expiry = prepare(ctx, sh, entry, profiles, name)
+                if expiry:
+                    report(name, bid, True, expiry)
+                    continue
+            elif repair_missing:
                 _ensure_id(ctx, sh, team, bid, name)
             report(name, bid, True, install.refresh_profile(ctx, session, sh, synthetic))
         except install.RefreshNeedsSigning as error:
@@ -436,12 +441,16 @@ def _repair_id(name, session, ctx, sh, say):
     return 0
 
 
-def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_missing=False):
+def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_missing=False, *, smart=False):
     """`rafiboot renew`: every registered app, every other app signed
     with the same certificate, a fresh seed for RafiSign, one Arabic
     line per app and a summary. The exit code: 0 when everything
     that could renew did, 1 on incomplete renewal or synchronization."""
     sync_only = sync_only or bool(repair)
+    smart = smart and not sync_only
+    repair_missing = repair_missing or smart
+    if outcome is not None:
+        outcome["apps"] = []
     checkpoint = getattr(say, "checkpoint", None) or (lambda *args: None)
     checkpoint("device")
     if flow.load_record() is None:
@@ -464,6 +473,31 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
     app.automated = repair_missing
     results = []
     shared_state = None
+    current = set()
+    near_expiry = {}
+    setup_error = None
+
+    def prepare(ctx, sh, live, profiles, name):
+        # Called only after validating live entitlement, team, and all active
+        # matching certificates. A cached registry date is never sufficient.
+        nonlocal setup_error
+        bid = live["CFBundleIdentifier"]
+        expiry = max((install._unix(p.get("ExpirationDate")) for p in profiles
+                      if _same_certificate(live, [p], ctx.team, sh)), default=0)
+        if expiry > time.time() + 5 * 86400:
+            current.add(bid)
+            return expiry
+        if setup_error:
+            raise install.InstallError(setup_error)
+        if sh.app_ids is None:
+            try:
+                ctx.portal.ensure_device(ctx.team.id, ctx.udid, ctx.device_name)
+                sh.app_ids = ctx.portal.app_ids(ctx.team.id)
+            except Exception as exc:
+                setup_error = "تعذّر تجهيز الجهاز ومعرّفات Apple للتجديد (%s)" % type(exc).__name__
+                raise install.InstallError(setup_error) from exc
+        _ensure_id(ctx, sh, ctx.team, bid, name)
+        return None
 
     def shared_for_run(ctx):
         nonlocal shared_state
@@ -472,8 +506,11 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
                 cert = ctx.portal.own_certificate(ctx.team.id)
                 if cert is None:
                     raise install.InstallError("ما لقينا شهادة التوقيع الحالية. ما غيّرنا أي شهادة.")
-                ctx.portal.ensure_device(ctx.team.id, ctx.udid, ctx.device_name)
-                shared_state = install.Shared(cert, ctx.portal.app_ids(ctx.team.id))
+                if smart:
+                    shared_state = install.Shared(cert, None)
+                else:
+                    ctx.portal.ensure_device(ctx.team.id, ctx.udid, ctx.device_name)
+                    shared_state = install.Shared(cert, ctx.portal.app_ids(ctx.team.id))
             else:
                 shared_state = install.shared(ctx)
         return shared_state
@@ -487,10 +524,15 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
         if not repair_missing and entry.ipa:
             if os.path.isfile(entry.ipa):
                 raise install.RefreshNeedsSigning("certificate changed")
-        problem = _profile_problem(live, _profiles(device), ctx.team, sh)
+        profiles = list(_profiles(device))
+        problem = _profile_problem(live, profiles, ctx.team, sh)
         if problem:
             raise install.InstallError(problem)
-        if repair_missing:
+        if smart:
+            expiry = prepare(ctx, sh, live, profiles, entry.name)
+            if expiry:
+                return expiry
+        elif repair_missing:
             _ensure_id(ctx, sh, ctx.team, bid, entry.name)
         candidate = install.Installed(bundle_id=bid, name=entry.name, team=ctx.team.id,
                                       cert_serial=sh.cert.serial)
@@ -506,6 +548,8 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
             say(style(red, "✗") + " ما تجدد %s" % name)
             if detail:
                 say("  %s" % detail)
+        elif repair_missing:
+            return
         elif detail == "gone":
             say("%s ما موجود على الآيفون — شلناه من السجل" % name)
         else:
@@ -514,14 +558,30 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
     def summary():
         done = [r for r in results if r[2] is True]
         failed = [r for r in results if r[2] is False]
+        skipped = sum(r[2] is None for r in results)
+        if skipped and repair_missing:
+            say("تخطّينا %d من التطبيقات المحذوفة أو الموقّعة بشهادة ثانية" % skipped)
         if outcome is not None:
-            outcome.update(verified=len(done), total=len(done) + len(failed))
+            outcome.update(verified=len(done), total=len(done) + len(failed),
+                           current=sum(r[1] in current for r in done), skipped=skipped)
+            for name, bid, ok, detail in results:
+                if ok is None:
+                    continue
+                if ok:
+                    status = "current" if bid in current else "verified"
+                else:
+                    status = "near_expiry" if bid in near_expiry else "failed"
+                outcome["apps"].append(dict(name=name, status=status,
+                                            expires=int(detail if ok else near_expiry.get(bid, 0))))
             if done:
                 outcome["earliest"] = min(item[3] for item in done)
         if not done and not failed:
             say(NOTHING_LINE)
             return 1
-        say("خلص التجديد: نجح %d من %d" % (len(done), len(done) + len(failed)))
+        if smart:
+            say("تأكدنا من صلاحية %d من %d" % (len(done), len(done) + len(failed)))
+        else:
+            say("خلص التجديد: نجح %d من %d" % (len(done), len(done) + len(failed)))
         return 0 if not failed else 1
 
     try:
@@ -620,7 +680,7 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
         phase = "scan"
         checkpoint(phase)
         scanned = _unregistered(session, ctx, sh, team, {e.bundle_id for e in entries},
-                                report, repair_missing)
+                                report, repair_missing, prepare if smart else None)
         if not scanned:
             say(SCAN_WARNING_LINE)
         checkpoint("verify")
@@ -658,14 +718,19 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
                                 break
                     if expiry - time.time() >= 2 * 86400:
                         checkpoint("verify", index + 1, "verified", expiry)
-                        say("✓ تجدد %s — صالح لين %s" % (name, install.date(expiry)))
+                        prefix = "✓ ما يحتاج تجديد" if bid in current else "✓ تجدد"
+                        say("%s %s — صالح لين %s" % (prefix, name, install.date(expiry)))
                     else:
                         checkpoint("verify", index + 1, "near_expiry", expiry)
                         say("تنبيه: باقي أقل من يومين على %s، افحص تاريخ التوقيع اليوم" % name)
+                        near_expiry[bid] = expiry
                         results[index] = (name, bid, False, "near expiry")
         if outcome is not None:
             outcome["near_expiry"] = sum(ok is False and detail == "near expiry"
                                          for _, _, ok, detail in results)
+        if smart and all(ok is None or (ok and bid in current) for _, bid, ok, _ in results):
+            code = summary()
+            return code if scanned else 1
         checkpoint("handover")
         seeded = _seed(app, session, apple, team, sh, results, say, automated=repair_missing)
         if outcome is not None:

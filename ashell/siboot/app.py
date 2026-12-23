@@ -350,6 +350,8 @@ def livecontainer_certificate_url(data, password):
 class App:
     def __init__(self):
         self.lock = threading.RLock()
+        from . import renew_history
+        self.renewal = renew_history.snapshot()
         self.busy_lock = threading.Lock()
         self.session_lock = threading.Lock()
         self.apple_lock = threading.Lock()
@@ -418,7 +420,7 @@ class App:
                 "refreshing": i["refreshing"], "updates": sources_updates(i["catalog"], entries),
                 "installed": [e.json() for e in entries], "downloads": downloads,
                 "anisette": anisette.chosen() or "", "anisette_servers": anisette.SERVERS,
-                "cards": {"mode": load_cards()["mode"]},
+                "cards": {"mode": load_cards()["mode"]}, "renewal": self.renewal,
             }
 
     # ------------------------------------------------------------ popups

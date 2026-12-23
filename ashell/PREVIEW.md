@@ -76,3 +76,20 @@ In 3.0.8, daily and shortcut use the saved provider and existing signing
 certificate. They verify matching installed profiles before repairing a missing
 identifier. They leave embedded SideStore preferences unchanged, and use the
 current token for handover. Use `rafiboot3 today` for a local same-day summary.
+
+### 3.0.11 · unattended checks
+
+- `rafiboot3 shortcut` uses device readback. It skips profile renewal above
+  five days remaining. The session and certificate are still checked.
+  `daily` forces profile refresh. `renew` retains the manual verbose flow.
+- `rafiboot3 dashboard` and My apps show the last attempt. `history` shows
+  30 attempts including local app names and expiry when known. The callback
+  contains counts and dates only. `alert` prints nothing on a healthy day.
+- `rafiboot3 receipt` reads the installed SideStore receipt over LocalDevVPN.
+  It can confirm a specific new delivery if the guest recorded the matching
+  run, account link and team. It cannot prove current Apple session validity.
+- `rafiboot3 update` uses the most recent successful preview push, validates
+  the digest at its commit, then switches the preview launcher. `rollback`
+  restores the phone-tested 3.0.10 baseline, not user data or installed apps.
+  Reinstall the .pyz to regain these commands. CI checks the authentication
+  modules against session-baseline.sha256 before accepting release builds.

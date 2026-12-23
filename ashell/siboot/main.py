@@ -333,11 +333,11 @@ def main(argv, restarted=False, kept=None):
             if command in ("daily", "shortcut"):
                 from rafiboot import renew as engine
                 report("rafiboot " + command)
-                return engine.renew(report, style, RED, repair_missing=True, outcome=outcome)
-            return renew(report, False)
+                return engine.renew(report, style, RED, repair_missing=True, outcome=outcome, smart=command == "shortcut")
+            return renew(report, False, outcome)
         if command == "shortcut" and not there:
             return maintenance.shortcut(run_renewal, outcome, say)
-        return maintenance.run("renew", run_renewal, say)
+        return maintenance.run("renew", run_renewal, say, outcome=outcome)
     if repair or command in ("sync", "rollback"):
         if there:
             # The page holds the device and the sign-in; renewing
@@ -421,7 +421,7 @@ def update_engine():
     return 0
 
 
-def renew(report=say, sync=False):
+def renew(report=say, sync=False, outcome=None):
     # RafiBoot 2.6.4: `rafiboot renew` renews every app from the
     # saved sign-in, without the page (rafiboot.renew) — the command
     # a Shortcut runs. An engine-only build carries no rafiboot
@@ -437,7 +437,7 @@ def renew(report=say, sync=False):
         say(style(RED, "! rafiboot renew isn't in this build."))
         return 1
     # Keep Shortcuts on the installed build until an explicit update.
-    return renew_mod.renew(report, style, RED, sync_only=sync)
+    return renew_mod.renew(report, style, RED, sync_only=sync, outcome=outcome)
 
 
 def fix_all():

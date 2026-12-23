@@ -111,9 +111,13 @@ def shortcut(action, outcome, say):
     from . import ashell
 
     def finish(code):
-        message = "اكتمل التجديد" if code == 0 else "التجديد غير مكتمل، راجع rafiboot status"
+        message = "اكتمل التجديد" if code == 0 else "التجديد غير مكتمل، راجع rafiboot3 today"
+        if not code and outcome.get("total") and outcome.get("current") == outcome["total"]:
+            message = "التطبيقات صالحة وما احتاجت تجديد"
         if outcome.get("total"):
             message += " · تأكدنا من %d من %d" % (outcome["verified"], outcome["total"])
+        if outcome.get("current"):
+            message += " · %d ما يحتاج تجديد" % outcome["current"]
         if outcome.get("earliest"):
             message += " · أقرب انتهاء مؤكد " + install.date(outcome["earliest"])
         if outcome.get("near_expiry"):
@@ -126,7 +130,7 @@ def shortcut(action, outcome, say):
             return False
         return True
 
-    return run("renew", action, say, finish=finish)
+    return run("renew", action, say, finish=finish, outcome=outcome)
 
 
 class _Renewal:
@@ -151,6 +155,8 @@ class _Renewal:
             if journal:
                 journal["phase"] = "interrupted"
                 state.write_private(state.path("renew-interrupted.json"), json.dumps(journal))
+                from . import renew_history
+                renew_history.save(journal, {})
             state.write_private(state.path("renew-failure.txt"), previous)
             self.say("التجديد السابق انقطع. راح نفحص التطبيقات من جديد.")
         state.write_private(state.path("renew-start.txt"), self.stamp)
@@ -209,7 +215,7 @@ def _journal(stamp):
     return None
 
 
-def run(command, action, say, *, finish=None):
+def run(command, action, say, *, finish=None, outcome=None):
     import fcntl
     os.makedirs(state.home(), exist_ok=True)
     # Same inode as v2, including for serve/update. Never unlink the lock.
@@ -242,6 +248,12 @@ def run(command, action, say, *, finish=None):
                         if report.partition("\n")[0] == renewal.stamp:
                             state.write_private(state.path("last-renew.txt"), report +
                                                 "\nتعذّر إرسال طلب RafiDone\nshortcut_exit=1")
+            if renewal and renewal.data["phase"] == "complete":
+                from . import renew_history
+                try:
+                    renew_history.save(renewal.data, outcome or {})
+                except (ValueError, TypeError, OSError):
+                    say("تعذّر حفظ سجل التجديد الإضافي")
         return code
 
 
@@ -302,7 +314,7 @@ def today(say):
     ok = bool(items and journal.get("exit") == 0 and len(items) == len(expiries)
               and len(items) == journal.get("total") == journal.get("verified"))
     message = ("%s · %s · تأكدنا من %d من %d" %
-               ("اكتمل تجديد اليوم" if ok else "التجديد غير مكتمل", stamp[11:16], len(expiries), len(items)))
+               ("اكتمل فحص اليوم" if ok else "التجديد غير مكتمل", stamp[11:16], len(expiries), len(items)))
     if expiries:
         message += " · أقرب انتهاء مؤكد " + install.date(min(expiries))
     if any(item["status"] == "near_expiry" for item in items) or (

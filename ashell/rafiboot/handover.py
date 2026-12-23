@@ -30,7 +30,7 @@ import json
 import time
 import uuid
 
-from siboot import handoff
+from siboot import handoff, state
 from siboot.device import services
 from siboot.log import line as log
 from siboot.sign import p12
@@ -98,7 +98,11 @@ def place_seed(session, bundle_id, account, team, cert, udid, server, *, preserv
         path = handoff.vended(SEED_DIR + SEED_NAME, whole)
         if path is None:
             raise services.ServiceError("RafiSign's Documents can't be reached")
-        handoff.write_checked(afc, path, seed_json(account, team, cert, udid, server).encode())
+        body = seed_json(account, team, cert, udid, server)
+        # Invalidate the previous receipt before transfer. A failed or interrupted
+        # write must not leave an older import looking current.
+        state.write_private(state.path("handover-run"), json.loads(body)["runId"])
+        handoff.write_checked(afc, path, body.encode())
         log("handover: the sign-in seed is in place (%s)" % path)
         if preserve_preferences:
             return
@@ -135,3 +139,67 @@ def cancel_pending(session, account):
                 afc.remove(path)
         finally:
             afc.close()
+
+
+def import_status(session, bundle_id):
+    """Read guest evidence only. A receipt proves a past import, never
+    a current Apple session. Match the latest local delivery when known.
+    """
+    from contextlib import closing
+    import math
+    import plistlib
+
+    from siboot.app import saved_team
+    from siboot.apple.gsa import Account
+
+    unknown = "ما نكدر نأكد استيراد SideStore."
+    try:
+        afc, whole = handoff._container(session, bundle_id)
+        with closing(afc):
+            # Probe existence without copying token or certificate bytes.
+            path = handoff.vended(SEED_DIR + SEED_NAME, whole)
+            try:
+                handle = afc._fopen(path, services.READ)
+            except services.ServiceError as exc:
+                # Only AFC_E_OBJECT_NOT_FOUND at FILE_OPEN means absence.
+                if str(exc) != "AFC error 8 (operation 0x%X)" % services.OP_OPEN:
+                    return unknown
+            else:
+                afc._fclose(handle)
+                return "ملف التسليم بعده موجود. افتح SideStore داخل RafiSign وتأكد من الحساب."
+            path = handoff.vended("Documents/SideStore/Library/Preferences/com.SideStore.SideStore.plist", whole)
+            prefs = plistlib.loads(afc.read_file(path, 4 << 20))
+
+        events = []
+        for kind in ("Failed", "Skipped", "Imported"):
+            key = "RafiBootHandover%s.v1" % kind
+            if key not in prefs:
+                continue
+            event = prefs[key]
+            timestamp = event.get("importedAt" if kind == "Imported" else "at")
+            if (type(timestamp) not in (int, float) or not math.isfinite(timestamp)
+                    or not 0 < timestamp <= time.time() + 300):
+                return unknown
+            events.append((timestamp, kind, event))
+        if not events:
+            return unknown
+        when, kind, event = max(events, key=lambda item: item[0])
+        if sum(item[0] == when for item in events) != 1:
+            return unknown
+        if kind == "Failed":
+            return "آخر سجل بـ SideStore يبيّن رفض الاستيراد."
+        if kind == "Skipped":
+            if event.get("reason") == "guest-signed-out":
+                return "آخر سجل بـ SideStore يبيّن تخطّي الاستيراد بعد تسجيل الخروج."
+            return "آخر سجل بـ SideStore يبيّن تخطّي الاستيراد."
+        account, team = Account.load(), saved_team()
+        if (not account or account.link_id in ("", "legacy") or not team
+                or event.get("linkID") != account.link_id or event.get("team") != team[0]
+                or not isinstance(event.get("runId"), str) or not event["runId"].strip()):
+            return unknown
+        if state.read_text("handover-run").strip() == event["runId"]:
+            return "✓ تأكد استيراد آخر تسليم بنفس الحساب والفريق. ما اختبرنا صلاحية الجلسة."
+        return "أكو إيصال استيراد سابق لنفس الحساب والفريق. آخر تسليم وصلاحية الجلسة مو مؤكّدين."
+    except Exception:
+        # No raw AFC errors, plist contents or identifiers in diagnostics.
+        return unknown

@@ -1063,7 +1063,7 @@ function render() {
   } else if (r === 'myapps') {
     fill('top', 'top', topBar);
     fill('header', J(myApps()), myAppsHeader);
-    fill('body', J([S.task, S.run.running, S.device.paired, S.apps, S.installed.length, S.catalog.length]), myAppsBody);
+    fill('body', J([S.task, S.run.running, S.device.paired, S.apps, S.installed.length, S.catalog.length, S.renewal]), () => [dailyPanel(), ...myAppsBody()]);
   } else if (r === 'tools') {
     fill('top', 'top', topBar);
     fill('title', 'title', () => h('h1', {class: 'page-title'}, 'Tools'));
@@ -1382,6 +1382,32 @@ function myAppIcon(a) {
   if (ART[a.build]) return h('img', {class: 'appicon', src: appArt(a.build), alt: ''});
   const c = a.original_id && S.catalog.find(x => x.bundle_id === a.original_id);
   return remoteIcon(c && c.icon);
+}
+
+function dailyPanel() {
+  const report = S.renewal;
+  if (!report) return null;
+  const r = report.latest || {};
+  const stamp = (r.run || '').slice(0, 16);
+  const labels = {verified: tr('تجدد', 'Renewed'), current: tr('صالح', 'Current'),
+    failed: tr('ما تأكد', 'Unverified'), near_expiry: tr('قريب الانتهاء', 'Expires soon')};
+  const summary = report.running ? tr('عملية قيد التنفيذ أو منقطعة', 'Running or interrupted')
+    : !stamp ? tr('بانتظار أول فحص', 'Awaiting first check')
+    : r.interrupted ? tr('انقطع التجديد', 'Interrupted')
+    : r.exit ? tr('غير مكتمل', 'Incomplete') : tr('تم التحقق', 'Verified');
+  return card(h('div', {dir: arabic ? 'rtl' : 'ltr'},
+    h('div', {class: 'line'}, icon('refresh'), h('div', {class: 'grow strong'}, tr('التجديد اليومي', 'Daily refresh')),
+      h('span', {class: report.running || r.exit ? 'warning' : stamp ? 'positive' : 'muted'}, summary)),
+    stamp && meta(tr('آخر محاولة مسجلة', 'Last recorded attempt') + ' · ' + stamp + ' · ' + r.verified + '/' + r.total),
+    (r.apps || []).map(a => h('div', {class: 'row'}, h('div', {class: 'grow text'},
+      h('div', {class: 'strong ellipsis', dir: 'auto'}, a.name),
+      !!a.expires && meta(new Date(a.expires * 1000).toLocaleString(arabic ? 'ar-IQ' : 'en-GB',
+        {dateStyle: 'medium', timeStyle: 'short'}))),
+      h('span', {class: !a.expires || a.expires * 1000 - Date.now() <= 172800000 ? 'warning' : 'positive'},
+        a.expires ? Math.max(0, Math.ceil((a.expires - Date.now()/1000)/86400)) + tr(' يوم · ', 'd · ') + labels[a.status] : labels[a.status]))),
+    report.success && meta(tr('آخر نجاح', 'Last success') + ' · ' + report.success),
+    report.failure && meta(tr('آخر فشل', 'Last failure') + ' · ' + report.failure),
+    meta(tr('الصلاحية حسب آخر قراءة من الآيفون', 'Expiry at last device check'))));
 }
 
 function myAppsBody() {

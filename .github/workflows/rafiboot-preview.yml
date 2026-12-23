@@ -20,6 +20,7 @@ jobs:
       - name: Verify preview archive and both digest stamps
         working-directory: ashell
         run: |
+          sha256sum -c session-baseline.sha256
           python -m pip install cryptography
           python - <<'PY'
           import hashlib, pathlib, zipfile, build
@@ -34,3 +35,9 @@ jobs:
           PY
           dash -n install3.sh
           for t in tests/test_*.py tests_v2/test_*.py; do python -I "$t"; done
+      - name: Store tested Python installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: RafiBoot-preview
+          path: ashell/bin/boot3.pyz
+          if-no-files-found: error

@@ -150,9 +150,52 @@ def check_session(say, progress=None, diagnostic_server=None):
     return 0
 
 
+def check_import(say):
+    from rafiboot import handover, payload
+    from . import app, install
+    from .device import services
+    team = app.saved_team()
+    if not team:
+        say("ماكو فريق محفوظ.")
+        return 1
+    client = app.App()
+    try:
+        session = client.device()
+        expected = (payload.BUNDLE_ID, install.new_identifier(payload.BUNDLE_ID, team[0]))
+        hosts = [a.get("CFBundleIdentifier") for a in services.installed_apps(session)
+                 if a.get("CFBundleIdentifier") in expected
+                 and (a.get("Entitlements") or {}).get("application-identifier") ==
+                 team[0] + "." + a["CFBundleIdentifier"]]
+        if len(hosts) != 1:
+            say("ما تأكدنا من تطبيق RafiSign وفريقه.")
+            return 1
+        message = handover.import_status(session, hosts[0])
+        say(message)
+        return 0 if message.startswith("✓") else 1
+    except Exception:
+        say("تعذّر فحص إيصال SideStore. تأكد من LocalDevVPN والاقتران.")
+        return 1
+    finally:
+        client.drop_session()
+
+
 def run(args, say=print):
     from . import launcher
     command = args[0] if args else None
+    if command in ("update", "rollback") and len(args) == 1:
+        from . import preview_update
+        return maintenance.run("preview-" + command, lambda: preview_update.run(command, say), say)
+    if command in ("dashboard", "history") and len(args) == 1:
+        from . import renew_history
+        return renew_history.show(say, history=command == "history")
+    if args == ["receipt"]:
+        return maintenance.run("receipt", lambda: check_import(say), say)
+    if args == ["alert"]:
+        # Shortcuts can branch on empty output. Never connect or renew here.
+        lines = []
+        if maintenance.today(lines.append):
+            say(" ".join(lines))
+        return 0
     if args == ["today"]:
         return maintenance.today(say)
     if args == ["recover"]:
@@ -185,6 +228,6 @@ def run(args, say=print):
         say("هذا أمر يغيّر النسخة المستقرة. استخدم rafiboot لإدارة 2.x.")
         return 2
     if command in ("help", "-h", "--help"):
-        say("rafiboot3 [today | recover | routes | report | report-iloader | wifi | check-session | doctor | status | renew | daily | shortcut | sync | repair-id NAME | log]")
+        say("rafiboot3 [update | rollback | dashboard | history | receipt | alert | today | recover | routes | report | report-iloader | wifi | check-session | doctor | status | renew | daily | shortcut | sync | repair-id NAME | log]")
         return 0
     return launcher.run(args)
