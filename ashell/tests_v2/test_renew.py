@@ -226,6 +226,17 @@ class Renew(unittest.TestCase):
         self.assertFalse(self.seeds)
         self.assertNotIn("Other", str(self.lines))
 
+    def test_daily_without_host_verifies_guest_without_handover(self):
+        apps = services.installed_apps
+        self.patch(services, "installed_apps", lambda s: [
+            a for a in apps(s) if a["CFBundleIdentifier"] != RAFISIGN_BID])
+        outcome = {}
+        self.assertEqual(renew_mod.renew(self.say, self.style, "", outcome, repair_missing=True), 0, self.lines)
+        self.assertEqual(outcome["verified"], 1)
+        self.assertFalse(self.seeds)
+        self.assertEqual(self.mint_calls, 0)
+        self.assertNotIn("seeded", outcome)
+
     def test_smart_due_guest_repairs_exact_id_only(self):
         ids = self.fake.app_ids(TEAM)
         self.fake.app_ids = lambda team: []

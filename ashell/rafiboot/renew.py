@@ -684,14 +684,19 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
         if not scanned:
             say(SCAN_WARNING_LINE)
         checkpoint("verify")
+        host_absent = False
         if any(item[2] is True for item in results):
             try:
                 profiles = list(_profiles(session))
                 # The unregistered scan captured apps before installing their
                 # profiles. Read the phone again to verify after installation.
-                observed = {_text(a, "CFBundleIdentifier"): a for a in services.installed_apps(session)
+                inventory = list(services.installed_apps(session))
+                observed = {_text(a, "CFBundleIdentifier"): a for a in inventory
                             if a.get("ProfileValidated") is True
                             and a.get("SignerIdentity") != "Apple iPhone OS Application Signing"}
+                ids = {_text(a, "CFBundleIdentifier") for a in inventory}
+                host_absent = bool(ids) and all(ids) and ids.isdisjoint(
+                    (payload.BUNDLE_ID, install.new_identifier(payload.BUNDLE_ID, team.id)))
             except Exception:
                 profiles = []
                 observed = {}
@@ -731,6 +736,9 @@ def renew(say, style, red, outcome=None, sync_only=False, repair=None, repair_mi
         if smart and all(ok is None or (ok and bid in current) for _, bid, ok, _ in results):
             code = summary()
             return code if scanned else 1
+        if host_absent and scanned and any(ok is True for _, _, ok, _ in results):
+            say("RafiSign مو مثبت، تخطّينا تسليم الجلسة.")
+            return summary()
         checkpoint("handover")
         seeded = _seed(app, session, apple, team, sh, results, say, automated=repair_missing)
         if outcome is not None:
