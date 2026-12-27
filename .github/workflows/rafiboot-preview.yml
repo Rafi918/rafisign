@@ -3,6 +3,9 @@ on:
   push:
     branches: [rafiboot-v3]
     paths: ['ashell/**', '.github/workflows/rafiboot-preview.yml']
+  pull_request:
+    branches: [rafiboot-v3]
+    paths: ['ashell/**', '.github/workflows/rafiboot-preview.yml']
 permissions:
   contents: read
 concurrency:
