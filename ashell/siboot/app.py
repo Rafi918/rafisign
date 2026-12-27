@@ -372,6 +372,7 @@ class App:
             "question": None, "next_id": 0, "pairing": None, "versions": None, "madeira_stable": None,
             "apps": None, "certs": None, "targets": None, "app_ids": None, "jit_apps": None,
             "catalog": sources.cached_catalog(), "sources": sources.sources(), "refreshing": False,
+            "slots": None,
         }
         record = flow.load_record()
         if record is not None:
@@ -391,15 +392,19 @@ class App:
     @staticmethod
     def _run(build):
         return {"build": "", "name": "", "running": False, "steps": steps_for(build), "status": "",
-                "progress": None, "error": "", "guide": None, "done": None}
+                "progress": None, "error": "", "guide": None, "done": None, "warning": ""}
 
     # ------------------------------------------------------------ the page
 
     def snapshot(self):
         entries = install.installed()
+        needed = {os.path.basename(e.ipa) for e in entries if e.ipa}
         downloads = [{"file": os.path.basename(p), "name": k.get("name") or catalog.NAMES[k["build"]],
                       "channel": k.get("channel"),
-                      "version": k.get("version"), "size": k.get("size")} for p, k in catalog.all_kept()]
+                      "version": k.get("version"), "size": k.get("size"),
+                      "needed": os.path.basename(p) in needed} for p, k in catalog.all_kept()]
+        from . import renew_history
+        renewal = renew_history.snapshot()
         with self.lock:
             i = self.i
             choice = i["choice"] or {"build": catalog.LIVECONTAINER, "channel": catalog.STABLE, "version": None}
@@ -419,8 +424,10 @@ class App:
                 "sources": i["sources"], "suggested": sources.suggested(i["sources"]), "catalog": i["catalog"],
                 "refreshing": i["refreshing"], "updates": sources_updates(i["catalog"], entries),
                 "installed": [e.json() for e in entries], "downloads": downloads,
+                "downloads_size": catalog.kept_total_size(),
+                "slots": i.get("slots"),
                 "anisette": anisette.chosen() or "", "anisette_servers": anisette.SERVERS,
-                "cards": {"mode": load_cards()["mode"]}, "renewal": self.renewal,
+                "cards": {"mode": load_cards()["mode"]}, "renewal": renewal,
             }
 
     # ------------------------------------------------------------ popups
@@ -1004,8 +1011,15 @@ class App:
         os.makedirs(d, exist_ok=True)
         dest = os.path.join(d, "Custom.ipa")
         part = os.path.join(d, "Custom.part")
-        _, sha = catalog.fetch(url, part, lambda done, total: self.progress(
-            "Downloading %d of %d MB" % (done // 1000000, total // 1000000), done * 100 // max(total, 1)))
+        try:
+            catalog.require_space(d, 1)
+        except catalog.CatalogError as error:
+            raise Failure(str(error))
+        try:
+            _, sha = catalog.fetch(url, part, lambda done, total: self.progress(
+                "Downloading %d of %d MB" % (done // 1000000, total // 1000000), done * 100 // max(total, 1)))
+        except catalog.CatalogError as error:
+            raise Failure(str(error))
         if sha256 and sha256.lower() != sha:
             os.remove(part)
             raise Failure("The download doesn't match its source's checksum.")
@@ -1021,6 +1035,9 @@ class App:
     def custom_from_link(self, url):
         if not url.startswith(("https://", "http://")):
             raise Failure("Paste the IPA's full https:// link.")
+        problem = catalog.custom_link_problem(url)
+        if problem:
+            raise Failure(problem)
         custom = self._downloaded_custom(url)
         return "%s is ready to install." % (custom["name"] or "The IPA")
 
@@ -1166,6 +1183,23 @@ class App:
                 self.set_step("sign", ACTIVE)
         return install.sign(ctx, sh, ipa, known, record), sh.cert
 
+    def _signed_slots(self, apps, team_id):
+        signed = set()
+        for app in apps:
+            bid = _text(app, "CFBundleIdentifier")
+            entitlements = app.get("Entitlements")
+            if (bid and app.get("ProfileValidated") is True and isinstance(entitlements, dict)
+                    and entitlements.get("get-task-allow") is True
+                    and entitlements.get("application-identifier") == "%s.%s" % (team_id, bid)):
+                signed.add(bid)
+        return signed
+
+    def _remember_slots(self, used, warning=""):
+        with self.lock:
+            self.i["slots"] = {"used": int(used), "max": 3}
+            if warning and self.i["run"].get("running"):
+                self.i["run"]["warning"] = warning
+
     def check_install_slot(self, session, team, ipa):
         if not team.free:
             return
@@ -1173,16 +1207,15 @@ class App:
             apps = services.installed_apps(session)
         except (OSError, services.ServiceError) as error:
             log("install: skip slot preflight (%s)" % type(error).__name__)
+            warning = ("تعذّر قراءة التطبيقات المثبتة، لذلك تخطينا فحص حد التطبيقات الثلاثة. "
+                       "إذا فشل التثبيت بسبب الحد، احذف تطبيقاً من Tools › Sideloaded apps ثم أعد المحاولة.")
+            with self.lock:
+                if self.i["run"].get("running"):
+                    self.i["run"]["warning"] = warning
             return
         ids = {_text(app, "CFBundleIdentifier") for app in apps}
-        signed = set()
-        for app in apps:
-            bid = _text(app, "CFBundleIdentifier")
-            entitlements = app.get("Entitlements")
-            if (bid and app.get("ProfileValidated") is True and isinstance(entitlements, dict)
-                    and entitlements.get("get-task-allow") is True
-                    and entitlements.get("application-identifier") == "%s.%s" % (team.id, bid)):
-                signed.add(bid)
+        signed = self._signed_slots(apps, team.id)
+        self._remember_slots(len(signed))
         if len(signed) >= 3:
             target = install.new_identifier(bundle.peek(ipa).id, team.id)
             if target in ids:
@@ -1449,13 +1482,16 @@ class App:
                     p12.pkcs12(certificate.der, certificate.key, certificate.machine_id, "siboot"), certificate.machine_id)
             except Exception as e:
                 log("install: no certificate link for LiveContainer: %s" % e)
-        return {"title": "%s is installed" % prepared.name, "notes": notes, "trust": first,
+        done = {"title": "%s is installed" % prepared.name, "notes": notes, "trust": first,
                 "open": catalog.URL_SCHEMES.get(prepared.build) if prepared.build else None,
                 "lc_certificate": lc_certificate,
                 # IMP-3: the done popup's final summary (design §4.4) reads
                 # these; the trust block heads the popup when trust is due.
                 "version": prepared.version, "expires": prepared.expires,
                 "explain": {"lines": list(A_TRUST_LINES)} if first and self._cards_on() else None}
+        if build == catalog.CUSTOM:
+            done["increased_memory"] = getattr(prepared, "increased_memory", None)
+        return done
 
     # ------------------------------------------------------------ Tools
 
@@ -1492,6 +1528,9 @@ class App:
                            "by_siboot": record is not None, "build": record.build if record else "",
                            "original_id": record.original_id if record else ""})
         listed.sort(key=lambda a: (a["expires"], a["name"]))
+        team = saved_team()
+        if team:
+            self._remember_slots(len(self._signed_slots(apps, team[0])))
         with self.lock:
             self.i["apps"] = listed
         return ""
@@ -1790,6 +1829,17 @@ class App:
         with self.lock:
             self.i["sources"] = sources.sources()
         self.refresh_catalog()
+
+    def kept_needed_for_renewal(self, name):
+        """Whether a currently installed app still points at this kept IPA."""
+        if "/" in name or not name.endswith(".ipa"):
+            return False
+        path = os.path.abspath(os.path.join(catalog.downloads_dir(), name))
+        for entry in install.installed():
+            if entry.ipa and (os.path.basename(entry.ipa) == name
+                              or os.path.abspath(entry.ipa) == path):
+                return True
+        return False
 
     def source_download(self, key, index):
         """Downloads a source's version, then sets it up as Custom for the

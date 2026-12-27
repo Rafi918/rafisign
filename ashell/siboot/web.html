@@ -1055,9 +1055,9 @@ function render() {
   if (r === 'install') {
     fill('top', 'top', topBar);
     fill('header', J([S.device, S.run.running]), installHeader);
-    fill('app', J([S.choice, S.builds, S.custom, S.run.running, taskFor('install'), ui.picker, ui.upload, busy()]), appCard);
+    fill('app', J([S.choice, S.builds, S.custom, S.run.running, taskFor('install'), ui.picker, ui.upload, busy(), S.slots, S.device]), appCard);
     fill('req', J([S.device.vpn, S.run.running]), requirement);
-    fill('surface', J([S.run, S.choice, S.custom, busy(), !!ui.upload, S.builds, ui.runPopup]), surface);
+    fill('surface', J([S.run, S.choice, S.custom, busy(), !!ui.upload, S.builds, ui.runPopup, S.renewal]), surface);
     fill('advanced', J([ui.advanced, S.choice, S.versions, S.builds, S.run.running]), advanced);
     fill('footer', 'footer', () => h('p', {class: 'footer'}, 'RAFI · dev-rafi.me'));
   } else if (r === 'myapps') {
@@ -1174,25 +1174,30 @@ function importControl() {
   const c = S.custom, up = ui.upload;
   const getLink = () => {
     const url = ui.link.trim();
-    if (!url) return toast('Paste a link first.', true);
+    if (!url) return toast(tr('الصق رابطاً أولاً.', 'Paste a link first.'), true);
     act('custom_link', {url});
   };
   const file = h('input', {type: 'file', disabled: busy() || !!up, onchange: e => { upload(e.target.files[0]); e.target.value = ''; }});
+  const slots = S.slots;
+  const showSlots = slots && typeof slots.used === 'number';
   return [
     c && h('div', {class: 'field', 'data-k': 'picked'}, icon('file', 'accent'), h('div', {class: 'grow text'},
       h('div', {class: 'strong ellipsis'}, c.name + (c.version ? ' ' + c.version : '')),
       h('div', {class: 'meta ellipsis'}, [c.bundle_id, fmtSize(c.size)].filter(Boolean).join(' · ')),
       c.extensions > 0 && h('div', {class: 'meta'}, 'إضافات أو تطبيقات مضمّنة قد تحتاج معرّفات إضافية · ' + c.extensions),
       c.recognized && h('div', {class: 'meta'}, 'Set up as ' + buildOf(c.recognized).name))),
+    showSlots && h('div', {class: 'meta', dir: 'auto'}, tr('المستخدم: ' + slots.used + '/' + slots.max,
+                                                          'Used: ' + slots.used + '/' + slots.max)),
     h('label', {class: 'field pick', 'data-k': 'choose'}, file, icon(c ? 'refresh' : 'file', 'muted'),
-      h('span', {class: 'grow'}, up ? 'Sending ' + up.name : c ? 'Choose another IPA' : 'Choose an IPA'),
+      h('span', {class: 'grow'}, up ? tr('جاري إرسال ', 'Sending ') + up.name
+        : c ? tr('اختر ملف IPA آخر', 'Choose another IPA') : tr('اختر ملف IPA', 'Choose an IPA')),
       up && h('span', {class: 'meta'}, up.pct + '%')),
     up && bar(up.pct),
-    h('div', {class: 'or'}, 'or'),
+    h('div', {class: 'or'}, tr('أو', 'or')),
     h('div', {class: 'linkrow'},
-      textInput('link', {type: 'url', placeholder: 'Paste a download link', value: ui.link, inputmode: 'url', enterkeyhint: 'go',
+      textInput('link', {type: 'url', placeholder: tr('الصق رابط التحميل', 'Paste a download link'), value: ui.link, inputmode: 'url', enterkeyhint: 'go',
                          oninput: e => { ui.link = e.target.value; }, onkeydown: e => { if (e.key === 'Enter') getLink(); }}),
-      secondary('Get', getLink, {disabled: busy()})),
+      secondary(tr('جلب', 'Get'), getLink, {disabled: busy()})),
   ];
 }
 
@@ -1226,9 +1231,36 @@ function requirement() {
     h('button', {class: 'linkish', type: 'button', onclick: () => act('check', null, true)}, icon('refresh'), 'Check again'))));
 }
 
+function lastRenewalCard() {
+  const report = S.renewal;
+  if (!report) return null;
+  const r = report.latest || {};
+  const stamp = (r.run || '').slice(0, 16);
+  const labels = {verified: tr('تجدد', 'Renewed'), current: tr('صالح', 'Current'),
+    failed: tr('ما تأكد', 'Unverified'), near_expiry: tr('قريب الانتهاء', 'Expires soon')};
+  const summary = report.running ? tr('عملية قيد التنفيذ أو منقطعة', 'Running or interrupted')
+    : !stamp ? tr('بانتظار أول فحص', 'Awaiting first check')
+    : r.interrupted ? tr('انقطع التجديد', 'Interrupted')
+    : r.exit ? tr('غير مكتمل', 'Incomplete') : tr('تم التحقق', 'Verified');
+  return card(h('div', {dir: arabic ? 'rtl' : 'ltr'},
+    h('div', {class: 'line'}, icon('refresh'), h('div', {class: 'grow strong'}, tr('آخر تجديد', 'Last renewal')),
+      h('span', {class: report.running || r.exit ? 'warning' : stamp ? 'positive' : 'muted'}, summary)),
+    stamp && meta(stamp + ' · ' + r.verified + '/' + r.total),
+    (r.apps || []).map(a => h('div', {class: 'row'}, h('div', {class: 'grow text'},
+      h('div', {class: 'strong ellipsis', dir: 'auto'}, a.name),
+      !!a.expires && meta(new Date(a.expires * 1000).toLocaleString(arabic ? 'ar-IQ' : 'en-GB',
+        {dateStyle: 'medium', timeStyle: 'short'}))),
+      h('span', {class: !a.expires || a.expires * 1000 - Date.now() <= 172800000 ? 'warning' : 'positive'},
+        a.expires ? Math.max(0, Math.ceil((a.expires - Date.now()/1000)/86400)) + tr(' يوم · ', 'd · ') + labels[a.status] : labels[a.status]))),
+    report.success && meta(tr('آخر نجاح', 'Last success') + ' · ' + report.success),
+    report.failure && meta(tr('آخر فشل', 'Last failure') + ' · ' + report.failure)));
+}
+
 function surface() {
   const r = S.run;
   const out = [];
+  const renewal = lastRenewalCard();
+  if (renewal) out.push(renewal);
   if (r.running || r.error || r.done) out.push(progressCard(r));
   if (!r.running) out.push(installButton());
   return out;
@@ -1306,6 +1338,7 @@ function progressCard(r) {
           sub && h('div', {class: 'sub', dir: 'rtl', lang: 'ar'}, full ? sub[1] : sub[0])));
     })),
     r.running && h('div', {class: 'status'}, meta(r.status || 'Working'), bar(r.progress)),
+    r.warning && h('p', {class: 'msg warning', dir: 'auto'}, r.warning),
     !r.running && r.error && !stopped && h('p', {class: 'error'}, r.error),
     authStopped(r) && primary(reconnectLabel, reconnect, {disabled: busy()}),
     stopped && S.engineBusy && meta(tr('جاري إيقاف العملية…', 'Waiting for the current operation to stop…')));
@@ -1397,7 +1430,7 @@ function dailyPanel() {
     : r.interrupted ? tr('انقطع التجديد', 'Interrupted')
     : r.exit ? tr('غير مكتمل', 'Incomplete') : tr('تم التحقق', 'Verified');
   return card(h('div', {dir: arabic ? 'rtl' : 'ltr'},
-    h('div', {class: 'line'}, icon('refresh'), h('div', {class: 'grow strong'}, tr('التجديد اليومي', 'Daily refresh')),
+    h('div', {class: 'line'}, icon('refresh'), h('div', {class: 'grow strong'}, tr('آخر تجديد', 'Last renewal')),
       h('span', {class: report.running || r.exit ? 'warning' : stamp ? 'positive' : 'muted'}, summary)),
     stamp && meta(tr('آخر محاولة مسجلة', 'Last recorded attempt') + ' · ' + stamp + ' · ' + r.verified + '/' + r.total),
     (r.apps || []).map(a => h('div', {class: 'row'}, h('div', {class: 'grow text'},
@@ -1738,7 +1771,7 @@ function drawSheet() {
     el.getBoundingClientRect();
     el.classList.add('show');
   }
-  const sig = JSON.stringify([S.account, S.anisette, S.anisette_servers, S.device, S.downloads, ui.log,
+  const sig = JSON.stringify([S.account, S.anisette, S.anisette_servers, S.device, S.downloads, S.downloads_size, ui.log,
                              taskFor('settings'), taskFor('about'), S.version, busy(), S.cards]);
   if (el._body._sig !== sig) {
     const at = el._body._sig === undefined ? null : measure(el._body);
@@ -1789,10 +1822,18 @@ function settingsBody() {
         d.paired && secondary('Forget pairing', () => localPopup({title: 'Forget the pairing?', ok: 'Forget', danger: true,
           message: 'siboot pairs again next time.', onok: () => act('forget_pairing')}), {danger: true, disabled: busy()}))),
     card(sectionTitle('file', 'Downloads'),
+      S.downloads.length ? meta(tr('الحجم الكلي: ', 'Total size: ') + (fmtSize(S.downloads_size) || '0')) : null,
       S.downloads.length ? h('div', {class: 'rows'}, S.downloads.map(f => h('div', {class: 'row', 'data-k': f.file},
         h('div', {class: 'grow text'}, h('div', {class: 'strong'}, f.name + ' ' + f.version),
           h('div', {class: 'meta'}, [cap(f.channel), fmtSize(f.size)].filter(Boolean).join(' · '))),
-        secondary('Delete', () => act('delete_download', {file: f.file}), {small: true, danger: true, disabled: busy()}))))
+        secondary('Delete', () => {
+          const go = extra => act('delete_download', Object.assign({file: f.file}, extra || {}));
+          if (f.needed) localPopup({title: tr('حذف ملف محفوظ؟', 'Delete kept IPA?'),
+            message: tr('هذا الملف قد يحتاجه التجديد لاحقاً. حذفه قد يمنع إعادة توقيع التطبيق المثبت.',
+                        'Renewal may need this file. Deleting it can prevent re-signing the installed app.'),
+            ok: tr('احذف', 'Delete'), danger: true, onok: () => go({confirm: true})});
+          else go();
+        }, {small: true, danger: true, disabled: busy()}))))
       : meta('No downloads yet.')),
     card(sectionTitle('list', 'Log'),
       meta('Never includes passwords or codes.'),
@@ -2069,6 +2110,10 @@ function runPopup() {
                                'Tap your Apple ID under Developer App, then Trust.',
                                'Open ' + r.name + '.']),
              notes(d.notes),
+             d.increased_memory === true && h('p', {class: 'msg', dir: 'auto'},
+               tr('حد الذاكرة الإضافي: مفعّلة', 'Increased Memory Limit: on')),
+             d.increased_memory === false && h('p', {class: 'msg', dir: 'auto'},
+               tr('حد الذاكرة الإضافي: غير متاحة للحساب المجاني', 'Increased Memory Limit: not available for a free account')),
              summary,
              d.lc_certificate && h('p', {class: 'msg'}, 'LiveContainer needs siboot’s certificate for JIT-less mode.')],
       actions: [d.open && primary('Open ' + r.name, () => open(d.open), {icon: 'out'}),

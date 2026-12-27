@@ -21,6 +21,27 @@ _RAW = "https://raw.githubusercontent.com/Rafi918/rafisign/{}/ashell/"
 _BASELINE = ("ca9c21d10739ff7c0e36f8f73d33995394d3077b",
              "5c2db6a9ba6945217d9cd05c7d990b2be71443a3147b18bdd97a90b8970ee4da")
 _LIMIT = 8 << 20
+_DIGEST = re.compile(r"^[0-9a-f]{64}\.zip$")
+
+
+def prune_packages(store, active_digest):
+    """Drop old `<digest>.zip` packages, keeping the active one and the pinned rollback."""
+    keep = {str(active_digest) + ".zip", _BASELINE[1] + ".zip"}
+    try:
+        names = list(Path(store).iterdir())
+    except OSError:
+        return
+    for path in names:
+        if path.is_symlink() or not path.is_file() or not _DIGEST.fullmatch(path.name):
+            continue
+        if path.name in keep:
+            continue
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
 _LAUNCHER = """#!/usr/bin/env python3
 import hashlib, sys
 from pathlib import Path
@@ -124,6 +145,7 @@ def run(command, say):
                 os.replace(staged / "engine.zip", target)
             _write(staged / "rafiboot3", (_LAUNCHER % digest).encode(), 0o755)
             os.replace(staged / "rafiboot3", launcher)
+        prune_packages(store, digest)
     except (http.HttpError, OSError, ValueError, KeyError, IndexError, TypeError, SyntaxError,
             zipfile.BadZipFile, zlib.error, RuntimeError, EOFError) as error:
         say("تعذّر %s · %s" % (step, type(error).__name__))

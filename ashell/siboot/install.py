@@ -358,7 +358,8 @@ def sign(ctx, sh, ipa_path, build, record):
     return Prepared(ipa=out, source=ipa_path, bundle_id=main_new, original_id=main.id, name=main.name,
                     version=main.version, build=build, expires=expires, cert_serial=cert.serial,
                     info=dict(main.info), executable="%s/%s" % (main.dir, main.executable),
-                    sidestore_executable="%s/%s" % (framework.dir, framework.executable) if framework else None)
+                    sidestore_executable="%s/%s" % (framework.dir, framework.executable) if framework else None,
+                    increased_memory=increased_memory)
 
 
 def signed_path():
@@ -374,7 +375,7 @@ def install(session, prepared, status):
     except (services.ServiceError, OSError, Exception) as e:
         m = str(e).lower()
         if "maximum number of installed apps" in m or "maximum number of apps for free" in m:
-            raise InstallError("A free Apple Account can have 3 apps at once. Delete one, then try again.")
+            raise InstallError("الحساب المجاني يسمح بثلاثة تطبيقات في الوقت نفسه. احذف تطبيقاً ثم حاول مرة ثانية.")
         if "applicationverificationfailed" in m:
             raise InstallError("iOS refused the app's signature (%s). Try again." % e)
         raise InstallError("iOS wouldn't install the app (%s)." % e)
