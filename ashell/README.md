@@ -1,5 +1,7 @@
 # siboot for a-Shell
 
+> **Note:** This file is upstream `siboot` documentation. For RafiBoot v3 install and update commands, see [`PREVIEW.md`](PREVIEW.md) and the repository root [`README.md`](../README.md).
+
 SideInstaller, from a terminal. siboot installs SideInstaller, SideStore,
 LiveContainer + SideStore, Madeira, AltStore or any IPA onto the iPhone it
 runs on, signed with your own Apple Account, from
