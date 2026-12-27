@@ -58,6 +58,8 @@ sys.exit(run(sys.argv[1:]))
 """ % digest)
         launcher.chmod(0o755)
         os.replace(launcher, base / "bin" / "rafiboot3")
+        from siboot.preview_update import prune_packages
+        prune_packages(store, digest)
     return v3
 
 

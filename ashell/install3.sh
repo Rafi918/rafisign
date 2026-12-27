@@ -1,7 +1,7 @@
 #!/bin/sh
 # RafiBoot 3 preview. Installed next to the existing v2 command.
 set -eu
-SHA256=1ed1f637349ee2e953588160b76feda7b25ed2a5c43ac7a6549e83b2e38a9bcf
+SHA256=3530fee35bffa62202217b855bcfcecb4f46187d97c98bc4482a112e21f372bc
 base="https://raw.githubusercontent.com/Rafi918/rafisign/rafiboot-v3/ashell"
 dir="$HOME/Documents/.siboot/v3"
 mkdir -p "$dir" "$HOME/Documents/bin"
@@ -9,6 +9,7 @@ work=$(mktemp -d "$dir/install.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 curl -fsSL --connect-timeout 15 --max-time 100 -o "$work/engine.zip" "$base/bin/siboot.zip"
 cat >"$work/place.py" <<'PY'
+import fcntl
 import hashlib
 import os
 import sys
@@ -22,13 +23,22 @@ if hashlib.sha256(source.read_bytes()).hexdigest() != digest:
 with zipfile.ZipFile(source) as z:
     if z.testzip() or "siboot/v3.py" not in z.namelist():
         sys.exit("Incomplete RafiBoot 3 package")
-sys.path.insert(0, str(source))
-from siboot import v3
-target = source.parent.parent / (digest + ".zip")
-source.chmod(0o600)
-os.replace(source, target)
-launcher = source.parent / "rafiboot3"
-launcher.write_text("""#!/usr/bin/env python3
+store = source.parent.parent
+lock_path = store.parent / "maintenance.lock"
+lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+with lock_path.open("a") as lock:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit("أكو عملية ثانية شغالة. ما غيّرنا النسخة.")
+    sys.path.insert(0, str(source))
+    from siboot import v3
+    from siboot.preview_update import prune_packages
+    target = store / (digest + ".zip")
+    source.chmod(0o600)
+    os.replace(source, target)
+    launcher = source.parent / "rafiboot3"
+    launcher.write_text("""#!/usr/bin/env python3
 import hashlib, sys
 from pathlib import Path
 package = Path(__file__).resolve().parents[1] / '.siboot' / 'v3' / '%s.zip'
@@ -38,9 +48,10 @@ sys.path.insert(0, str(package))
 from siboot.v3 import run
 sys.exit(run(sys.argv[1:]))
 """ % digest)
-launcher.chmod(0o755)
-os.replace(launcher, target.parents[2] / "bin" / "rafiboot3")
-print("RafiBoot", v3.VERSION, "preview · rafiboot3")
+    launcher.chmod(0o755)
+    os.replace(launcher, target.parents[2] / "bin" / "rafiboot3")
+    prune_packages(store, digest)
+    print("RafiBoot", v3.VERSION, "preview · rafiboot3")
 PY
 python3 "$work/place.py" "$SHA256"
 if [ "${1:-}" = "recover" ]; then

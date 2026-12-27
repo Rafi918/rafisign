@@ -133,7 +133,7 @@ def import_upstream_state():
 
 if not build():
     print("rafiboot isn't installed whole. Paste its install line again:")
-    print("curl -fsSL https://raw.githubusercontent.com/Rafi918/rafisign/main/ashell/install.sh | sh")
+    print("curl -fsSL https://raw.githubusercontent.com/Rafi918/rafisign/rafiboot-v3/ashell/install3.sh | sh")
     sys.exit(1)
 sys.path.insert(0, build())
 import_upstream_pairing()

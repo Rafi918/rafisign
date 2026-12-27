@@ -272,6 +272,10 @@ class Handler(BaseHTTPRequestHandler):
             n = 0
         if n <= 0:
             return {"ok": False, "message": "The file is empty."}
+        try:
+            catalog.require_space(catalog.downloads_dir(), n)
+        except catalog.CatalogError as error:
+            return {"ok": False, "message": str(error)}
         if not app.busy_lock.acquire(blocking=False):
             return {"ok": False, "message": app_mod.BUSY}
         try:
@@ -284,6 +288,10 @@ class Handler(BaseHTTPRequestHandler):
     def _receive_ipa(self, app, n):
         d = catalog.downloads_dir()
         os.makedirs(d, exist_ok=True)
+        try:
+            catalog.require_space(d, n)
+        except catalog.CatalogError as error:
+            return {"ok": False, "message": str(error)}
         part, dest = os.path.join(d, "Custom.part"), os.path.join(d, "Custom.ipa")
         try:
             return self._write_ipa(app, n, part, dest)
@@ -310,6 +318,11 @@ class Handler(BaseHTTPRequestHandler):
                     failure = "Couldn't save the file (is the iPhone full?)."
                     break
                 received += len(piece)
+                try:
+                    catalog.require_space(part, n, received)
+                except catalog.CatalogError as error:
+                    failure = str(error)
+                    break
         if failure is None and not catalog.is_zip(part):
             failure = "That file isn't an IPA."
         if failure:
@@ -518,7 +531,11 @@ def action(app, r, web):
             anisette.choose(_s(r, "url"))
             return ok
         if a == "delete_download":
-            catalog.delete_kept(_s(r, "file"))
+            name = _s(r, "file")
+            if app.kept_needed_for_renewal(name) and r.get("confirm") is not True:
+                return {"ok": False, "needs_confirm": True,
+                        "message": "هذا الملف قد يحتاجه التجديد لاحقاً. أكّد الحذف إذا كنت متأكداً."}
+            catalog.delete_kept(name)
             return ok
         if a in ("devmode_show", "devmode_on"):
             on = a == "devmode_on"

@@ -35,6 +35,51 @@ class CatalogError(RuntimeError):
     pass
 
 
+# Custom IPA download/sign needs the IPA plus a signed copy and unpacking room.
+SPACE_NUM, SPACE_DEN = 5, 2  # ~2.5× the file size
+NO_SPACE = ("ماكو مساحة كافية على الجهاز لتنزيل وتوقيع ملف IPA. "
+            "فرّغ مساحة ثم حاول مرة ثانية.")
+DIRECT_IPA = "استخدم رابط التحميل المباشر لملف ‎.ipa."
+
+
+def space_needed(size):
+    size = int(size or 0)
+    return (size * SPACE_NUM + SPACE_DEN - 1) // SPACE_DEN if size > 0 else 0
+
+
+def free_bytes(path):
+    folder = path if os.path.isdir(path) else (os.path.dirname(path) or ".")
+    try:
+        st = os.statvfs(folder)
+    except OSError:
+        return None
+    return st.f_bavail * st.f_frsize
+
+
+def require_space(path, size, already=0):
+    """Fail cleanly when ~2.5× `size` minus bytes already written won't fit."""
+    need = space_needed(size) - int(already or 0)
+    if need <= 0:
+        return
+    free = free_bytes(path)
+    if free is not None and free < need:
+        raise CatalogError(NO_SPACE)
+
+
+def custom_link_problem(url):
+    """Arabic error when `url` is an obvious non-direct IPA link, else None."""
+    raw = (url or "").strip()
+    path = raw.split("?", 1)[0].split("#", 1)[0]
+    lower = path.lower()
+    if lower.endswith(".iso"):
+        return "هذا الرابط لملف ISO وليس IPA. " + DIRECT_IPA
+    host = host_of(raw).lower()
+    if host in ("github.com", "www.github.com") and (
+            "/releases/tag/" in lower or "/blob/" in lower):
+        return "هذه صفحة GitHub وليست رابط تحميل مباشر. " + DIRECT_IPA
+    return None
+
+
 SIDEINSTALLER, SIDESTORE, LIVECONTAINER, MADEIRA, ALTSTORE, CUSTOM = (
     "sideinstaller", "sidestore", "livecontainer", "madeira", "altstore", "custom")
 ALL = (SIDEINSTALLER, SIDESTORE, LIVECONTAINER, MADEIRA, ALTSTORE, CUSTOM)
@@ -202,6 +247,11 @@ def all_kept():
             if k and k.get("build") in ALL:
                 out.append((p, k))
     return out
+
+
+def kept_total_size():
+    """Bytes of every kept IPA Settings lists."""
+    return sum(int(k.get("size") or 0) for _, k in all_kept())
 
 
 def delete_kept(name):
@@ -538,6 +588,13 @@ def fetch(url, dest, progress):
         r.read()
         raise CatalogError("%s answered HTTP %d" % (host_of(url), r.status))
     total = r.content_length() or 0
+    folder = os.path.dirname(dest) or "."
+    try:
+        if total:
+            require_space(folder, total)
+    except CatalogError:
+        r.read()
+        raise
     digest = hashlib.sha256()
     received = 0
     try:
@@ -552,11 +609,15 @@ def fetch(url, dest, progress):
                 received += len(piece)
                 pending.append(piece)
                 held += len(piece)
+                require_space(folder, max(total, received), received)
                 if held >= 4 << 20:
                     f.write(b"".join(pending))
                     pending, held = [], 0
                 progress(received, max(total, received))
             f.write(b"".join(pending))
+    except CatalogError:
+        _remove(dest)
+        raise
     except http.HttpError as e:
         _remove(dest)
         raise CatalogError("The download broke off: %s" % e)
